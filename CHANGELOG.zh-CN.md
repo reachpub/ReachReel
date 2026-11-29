@@ -6,6 +6,18 @@
 
 ### 新增
 
+- 使用 `reachreel tune --trim-black` 预览或裁掉原片首尾黑场。JSON 输出建议的原片时段和原因。
+- `script.md` 和 `review.md` 同时显示原片镜头时间码与成片旁白时间。
+
+### 修复
+
+- 对照镜头事实复核自动生成的旁白，拒绝超出关联镜头预计朗读时长的改写。
+- 微调成片或续跑时沿用任务中明确指定的 `--no-bgm`。
+
+## [0.6.0] - 2026-11-28
+
+### 新增
+
 - 新增本地可视化微调面板服务 `reachreel serve [workdir] [--port 8760] [--open]`，提供深色交互时间轴（旁白段横向拖动锁定入点、源片硬切切分与删除、镜头缩略图跳转）、视频实时字幕叠加预览、单段即点试听与音频上传替换、SRT/混音/导入/导出检视器、`.history/` 撤销、HTTP Range 拖动播放、会话 Token 鉴权以及 SSE 实时日志，底层 100% 复用 `Pipeline`。
 - 新增命令行精细微调命令 `reachreel tune <workdir>`，支持单段旁白微调（文本、音色、语速、语气指令、锁定出现时间 `start_override`、单段增益 `gain_db`、`--enable`/`--disable`、`--clear-audio-override`）、轻量非破坏性源片硬切裁剪 `cuts.json`（`--cut`/`--keep`/`--reset-cuts`）以及 `.history/` 快照撤销（`--undo`）；同步为 `reachreel resume` 补齐 `--subtitle-*` 全局字幕布局覆盖选项。
 - 新增 `reachreel import <workdir>`，支持校验并导回外部修改的脚本（`script.json`/`script.md`）、SRT 字幕、整轨或单段配音音频（`--narration`、`--segment-audio ID=PATH`）、替换 BGM、`cuts.json`，以及从 Premiere / DaVinci Resolve / Final Cut Pro 导回的 FCP7 XML / FCPXML 时间线（`--timeline`）；配套为 `reachreel export` 新增 `--narration-mode segments` 按段导出模式。

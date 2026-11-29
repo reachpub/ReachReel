@@ -19,7 +19,7 @@ from ..prompts import load_prompt, text
 
 LOG = logging.getLogger("reachreel.engines.vlm")
 
-PROMPT_VERSION = "vf-vlm-3"
+PROMPT_VERSION = "vf-vlm-4"
 
 
 class OllamaError(RuntimeError):
@@ -155,6 +155,8 @@ def analyze_scene(
             "text": load_prompt(content_language, "vlm").format(
                 n=len(frames),
                 context=context_line,
+                start=scene.start,
+                end=scene.end,
             ),
         }
     )

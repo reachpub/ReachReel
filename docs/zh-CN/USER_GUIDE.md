@@ -552,6 +552,7 @@ output/<视频名>_<时间戳>/
 
 - 视频信息；
 - 本次模型、音色、BGM；
+- `no_bgm`（此任务是否明确禁用 BGM）；
 - 场景数、旁白段数、字数；
 - 旁白时间轴；
 - `render_settings`（`render` 命令会复用）；
@@ -601,6 +602,8 @@ reachreel run video.mp4 \
 reachreel run video.mp4 --no-bgm
 ```
 
+工作目录会为 `resume` 和 `tune --apply` 保留这项设置。需要重新添加音乐时，运行 `reachreel mix output/xxx --bgm track.wav` 或导入一条 BGM。
+
 ### 9.7 只要字幕，不要配音
 
 目前没有单独的“只出字幕”命令；可以：
@@ -625,7 +628,7 @@ CRF 越大文件越小、画质越低。默认 18，建议 20–23。
 
 ### 10.1 改文案
 
-加上 `--review-script` 会生成 `script.md`，其中包含文案和关联的镜头证据。缺少证据的段落可对照原片或 `brief` 核实。需要调整旁白时，编辑下面的文件。
+加上 `--review-script` 会生成 `script.md`。开始和结束列显示预计成片旁白时间。证据列显示关联镜头事实和原片时间码，裁剪后也可按原片时间回查。自动生成的旁白要求每个分句匹配关联镜头或 `brief` 的事实原文。镜头事实本身由模型提取，确认初稿前请按时间码核对原片。需要调整时，编辑下面的文件。
 
 ```text
 output/xxx/script.json
@@ -643,6 +646,8 @@ reachreel run video.mp4 --workdir output/xxx
 - 读取你改过的 `script.json`；
 - 按新文本重新 TTS；
 - 重做时间轴、字幕、混音、渲染。
+
+渲染完成后，`review.md` 并排显示实测的成片旁白时间和原片镜头时间码。
 
 也可以分步做，避免一次跑完整条：
 
@@ -751,9 +756,15 @@ reachreel tune output/my-job --cut 0-2.0,34.5-41.0 --apply
 reachreel tune output/my-job --keep 2.0-34.5,41.0-88.0 --apply
 reachreel tune output/my-job --reset-cuts --apply
 
+# 先预览原片首尾黑场，再应用建议裁剪
+reachreel tune output/my-job --trim-black --dry-run --json
+reachreel tune output/my-job --trim-black --apply
+
 # 撤销上一次微调（从 .history/ 恢复 script.json 与 cuts.json）
 reachreel tune output/my-job --undo --apply
 ```
+
+`--trim-black` 检测原片首尾持续至少 0.5 秒的黑场，保留已有的裁剪和原片中段。预览 JSON 的 `cut_suggestions` 提供建议的原片时间范围与原因。应用后，保留范围写入 `cuts.json`。
 
 全局字幕样式与混音参数仍走现有阶段命令（`subtitle` / `mix` / `render`）或 `reachreel resume output/my-job --subtitle-size 52 --bgm-volume 0.14`，与 `tune` 职责完全不重叠。
 

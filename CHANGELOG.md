@@ -2,6 +2,18 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Preview or remove source-edge black frames with `reachreel tune --trim-black`. JSON output lists the proposed source ranges and reasons.
+- Show original scene timecodes alongside output narration timestamps in `script.md` and `review.md`.
+
+### Fixed
+
+- Check generated narration against scene facts and reject revisions that exceed the estimated speaking budget of their linked scenes.
+- Keep an explicit `--no-bgm` selection when applying edits or resuming the job.
+
 ## [0.6.0] - 2026-11-28
 
 ### Added

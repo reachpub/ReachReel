@@ -9,6 +9,7 @@ from unittest.mock import patch
 from reachreel.cli.main import _workdir_context, build_parser
 from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json, read_json
+from reachreel.domain.cuts import build_remove_cuts, save_cuts
 from reachreel.domain.models import NarrationSegment, Scene, VideoInfo
 from reachreel.i18n import t
 from reachreel.pipeline.orchestrator import Pipeline
@@ -76,6 +77,28 @@ class GeneratedScriptTest(unittest.TestCase):
         self.pipeline.write_review()
         review = (self.pipeline.workdir / "review.md").read_text(encoding="utf-8")
         self.assertIn(t("review.shot_overflow", id=1, seconds=2.0), review)
+
+    def test_script_review_keeps_source_times_after_cuts(self):
+        self.pipeline._scenes = [Scene(1, 4.0, 8.0, summary="The subject opens a door.")]
+        self.pipeline._segments = [
+            NarrationSegment(1, [1], "The door opens.", audio_path="voice.wav", start=2.0, end=7.0),
+        ]
+        save_cuts(self.pipeline.cuts_path, build_remove_cuts([(0, 2)], 10))
+        preview = self.pipeline.write_script_md().read_text(encoding="utf-8")
+        self.assertIn("| 1 | 1 | 2.0 |", preview)
+        self.assertIn("4.000-8.000", preview)
+        self.pipeline.write_review()
+        final = (self.pipeline.workdir / "review.md").read_text(encoding="utf-8")
+        self.assertIn("4.000-8.000", final)
+        self.assertIn(t("review.shot_overflow", id=1, seconds=1.0), final)
+
+    def test_script_excludes_failed_scene_analysis_from_evidence(self):
+        self.pipeline._scenes.append(Scene(2, 4.0, 8.0, summary="Unverified model response."))
+        atomic_write_json(self.pipeline.manifest_path, {
+            "quality_flags": [{"code": "vlm.unparsed", "params": {"scene": 2}}],
+        })
+        self.pipeline.write_script()
+        self.assertEqual([scene.id for scene in self.generate.call_args.args[0]], [1])
 
 
 class WorkdirSettingsTest(unittest.TestCase):

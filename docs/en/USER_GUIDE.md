@@ -550,6 +550,7 @@ Records:
 
 - video information;
 - the models, voice, and BGM used for this run;
+- `no_bgm` (whether the job explicitly disables BGM);
 - scene count, narration segment count, and character count;
 - the narration timeline;
 - `render_settings` (reused by the `render` command);
@@ -599,6 +600,8 @@ reachreel run video.mp4 \
 reachreel run video.mp4 --no-bgm
 ```
 
+The work directory remembers this choice for `resume` and `tune --apply`. Run `reachreel mix output/xxx --bgm track.wav` or import a BGM track to enable music again.
+
 ### 9.7 Subtitles only, no voiceover
 
 There is currently no dedicated "subtitles only" command. You can:
@@ -623,7 +626,7 @@ The higher the CRF, the smaller the file and the lower the quality. The default 
 
 ### 10.1 Change the script
 
-Use `--review-script` to get a `script.md` preview with evidence from the referenced scenes. Check any segment flagged for missing evidence against the footage or your `brief`. Edit the narration text in this file.
+Use `--review-script` to get a `script.md` preview. The start and end columns estimate where the narration plays in the output. The evidence column lists the linked scene facts and their original timestamps, even after a cut. Automatically generated clauses must match the wording of a fact from the linked scenes or your `brief`. The scene facts are themselves produced by a model, so check them against the footage before approving the script. Edit the narration text in this file.
 
 ```text
 output/xxx/script.json
@@ -641,6 +644,8 @@ The program will:
 - read your edited `script.json`;
 - re-run TTS on the new text;
 - redo the timeline, subtitles, mixing, and rendering.
+
+After rendering, `review.md` shows the measured output narration times next to their original scene timecodes.
 
 You can also do it step by step instead of running the whole pipeline at once:
 
@@ -749,9 +754,15 @@ reachreel tune output/my-job --cut 0-2.0,34.5-41.0 --apply
 reachreel tune output/my-job --keep 2.0-34.5,41.0-88.0 --apply
 reachreel tune output/my-job --reset-cuts --apply
 
+# Preview the black frames at the source edges, then apply the suggested cuts
+reachreel tune output/my-job --trim-black --dry-run --json
+reachreel tune output/my-job --trim-black --apply
+
 # Undo the previous fine-tuning edit (restores script.json and cuts.json from .history/)
 reachreel tune output/my-job --undo --apply
 ```
+
+`--trim-black` detects black spans of at least 0.5 seconds at the start or end of the source. It preserves existing cuts and leaves interior footage in place. Preview JSON includes `cut_suggestions` with source time ranges and reasons. Applying an edit saves the resulting keep ranges in `cuts.json`.
 
 Global subtitle layout and audio mix settings stay on the existing stage commands (`subtitle`, `mix`, `render`) and `reachreel resume output/my-job --subtitle-size 52 --bgm-volume 0.14`, keeping `tune` strictly focused on local segment and cut-list edits.
 

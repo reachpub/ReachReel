@@ -79,20 +79,16 @@ def _normalise_segments(
     content_language: str = "zh",
 ) -> list[NarrationSegment]:
     valid_ids = {scene.id for scene in scenes}
-    max_id = max(valid_ids) if valid_ids else 1
     result: list[NarrationSegment] = []
-    cursor = 1
     for item in raw_segments:
-        text = str(item.get("text") or "").strip()
-        if content_language == "en":
-            text = re.sub(r"\s+", " ", text).strip()
-        else:
-            text = re.sub(r"\s+", "", text)
+        text = _normalise_spacing(str(item.get("text") or ""), content_language)
         if not text:
             continue
         scene_ids_raw = item.get("scene_ids") or item.get("scenes") or []
         if isinstance(scene_ids_raw, (int, str)):
             scene_ids_raw = [scene_ids_raw]
+        if not isinstance(scene_ids_raw, list):
+            continue
         scene_ids: list[int] = []
         for value in scene_ids_raw:
             try:
@@ -102,9 +98,8 @@ def _normalise_segments(
             if number in valid_ids and number not in scene_ids:
                 scene_ids.append(number)
         if not scene_ids:
-            scene_ids = [min(cursor, max_id)]
+            continue
         scene_ids.sort()
-        cursor = max(scene_ids) + 1
         instruct = str(item.get("instruct") or "").strip()
         voice = str(item.get("voice") or "").strip()
         try:
@@ -126,63 +121,144 @@ def _normalise_segments(
 
 def _fallback_segments(
     scenes: list[Scene],
-    target_chars: int,
     content_language: str = "zh",
 ) -> list[NarrationSegment]:
-    """If the LLM fails, build a conservative script from the scene descriptions."""
-    english = content_language == "en"
-    group_char_limit = 180 if english else 55
-    groups: list[list[Scene]] = []
-    current: list[Scene] = []
-    current_len = 0
+    """Use only observed scene summaries and omit repeated descriptions."""
+    seen: set[str] = set()
+    segments = []
     for scene in scenes:
-        text = (scene.hint or scene.summary or "").strip()
-        length = len(text)
-        if current and (
-            current_len + length > group_char_limit or scene.start - current[0].start > 8.0
-        ):
-            groups.append(current)
-            current = []
-            current_len = 0
-        current.append(scene)
-        current_len += length
-    if current:
-        groups.append(current)
+        summary = _clean_text(scene.summary.strip(), content_language)
+        if summary and summary not in seen:
+            segments.append(NarrationSegment(len(segments) + 1, [scene.id], summary))
+            seen.add(summary)
+    return segments
 
-    segments: list[NarrationSegment] = []
-    total = 0
-    for group in groups:
-        pieces = []
-        for scene in group:
-            piece = (scene.hint or scene.summary or "").strip()
-            if piece and piece not in pieces:
-                pieces.append(piece)
-        script_text = (", " if english else "，").join(pieces)
-        if not script_text:
-            script_text = text(content_language, "script.fallback_intro")
-        if english:
-            if not script_text.endswith((".", "!", "?")):
-                script_text += "."
-        elif not script_text.endswith(("。", "！", "？")):
-            script_text += "。"
-        if total + len(script_text) > target_chars * 1.15 and segments:
-            break
-        segments.append(
-            NarrationSegment(
-                id=len(segments) + 1,
-                scene_ids=[scene.id for scene in group],
-                text=script_text,
-            )
+
+def _fit_segments(
+    segments: list[NarrationSegment], scenes: dict[int, Scene], *,
+    duration: float, cps: float, target_chars: int,
+    start_offset: float, tail_padding: float, min_gap_seconds: float,
+) -> list[NarrationSegment]:
+    """Keep whole segments that fit their linked scene windows at normal speaking speed."""
+    anchored = [
+        (min(scenes[sid].start for sid in segment.scene_ids), segment)
+        for segment in segments
+    ]
+    fitted = []
+    cursor = start_offset
+    remaining = target_chars
+    for anchor, segment in sorted(anchored, key=lambda item: item[0]):
+        start = max(anchor, cursor)
+        end = min(duration - tail_padding, max(scenes[sid].end for sid in segment.scene_ids))
+        count = len(segment.text)
+        spoken = max(1.0, count / max(0.1, cps))
+        if count <= remaining and start + spoken <= end + 0.001:
+            fitted.append(segment)
+            cursor = start + spoken + min_gap_seconds
+            remaining -= count
+    return fitted
+
+
+def _scene_facts(scene_ids: list[int], scenes: dict[int, Scene]) -> list[str]:
+    facts = []
+    for sid in scene_ids:
+        scene = scenes[sid]
+        facts.extend((scene.summary, *scene.actions, *scene.details, *scene.subjects))
+    return list(dict.fromkeys(fact for fact in facts if fact))
+
+
+def _clauses(*values: str) -> set[str]:
+    return {
+        " ".join(part.casefold().split())
+        for value in values
+        for raw in re.split(r"[。！？；，!?;,]|\.\s+", value)
+        if (part := raw.strip(". \t\n"))
+    }
+
+
+def _grounded_segments(
+    client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene],
+    brief: str, language: str,
+) -> list[NarrationSegment]:
+    evidence = {}
+    payload = []
+    for index, segment in enumerate(segments, start=1):
+        sources = _scene_facts(segment.scene_ids, scenes)
+        evidence[index] = set(sources)
+        payload.append({"id": index, "text": segment.text, "scene_facts": sources})
+    if not payload:
+        return []
+    prompt = text(language, "script.grounding_instruction", brief=brief) + json.dumps(
+        payload, ensure_ascii=False,
+    )
+    try:
+        raw = client.chat(
+            [{"role": "user", "content": prompt}], temperature=0.0,
+            max_tokens=max(1000, sum(len(segment.text) for segment in segments) * 3),
         )
-        total += len(script_text)
-    if not segments:
-        segments.append(
-            NarrationSegment(
-                id=1,
-                scene_ids=[scenes[0].id] if scenes else [1],
-                text=text(content_language, "script.fallback_start"),
-            )
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Narration evidence check failed: %s", exc)
+        return []
+    accepted = set()
+    for row in _extract_json_array(raw):
+        index, quotes = row.get("id"), row.get("evidence")
+        if type(index) is not int or index not in evidence or not isinstance(quotes, list) or not quotes:
+            continue
+        if all(
+            isinstance(quote, str) and bool(quote) and (
+                quote in evidence[index] or (len(quote.strip()) >= 4 and quote in brief)
+            ) for quote in quotes
+        ) and _clauses(segments[index - 1].text) <= _clauses(*quotes):
+            accepted.add(index)
+    return [segment for index, segment in enumerate(segments, start=1) if index in accepted]
+
+
+def _select_scene_facts(
+    client: OllamaClient, scenes: list[Scene], target_chars: int, min_segments: int, language: str,
+) -> list[NarrationSegment]:
+    facts_by_scene = {
+        scene.id: list(dict.fromkeys(
+            fact for fact in (scene.summary, *scene.actions, *scene.details) if fact.strip()
+        ))
+        for scene in scenes
+    }
+    payload = [
+        {
+            "scene_id": scene.id, "start": scene.start, "end": scene.end,
+            "facts": [
+                {"fact": index, "text": fact}
+                for index, fact in enumerate(facts_by_scene[scene.id], start=1)
+            ],
+        }
+        for scene in scenes if facts_by_scene[scene.id]
+    ]
+    if not payload:
+        return []
+    prompt = text(
+        language, "script.select_instruction", count=min_segments, target_chars=target_chars,
+    ) + json.dumps(payload, ensure_ascii=False)
+    try:
+        raw = client.chat(
+            [{"role": "user", "content": prompt}], temperature=0.0, max_tokens=1200,
         )
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Narration fact selection failed: %s", exc)
+        return []
+    segments = []
+    used_scenes: set[int] = set()
+    seen: set[str] = set()
+    for row in _extract_json_array(raw):
+        scene_id, fact = row.get("scene_id"), row.get("fact")
+        if type(scene_id) is not int or scene_id in used_scenes or type(fact) is not int:
+            continue
+        candidates = facts_by_scene.get(scene_id, [])
+        if not 1 <= fact <= len(candidates):
+            continue
+        selected = _clean_text(candidates[fact - 1], language)
+        if selected and selected not in seen:
+            segments.append(NarrationSegment(len(segments) + 1, [scene_id], selected))
+            used_scenes.add(scene_id)
+            seen.add(selected)
     return segments
 
 
@@ -200,25 +276,6 @@ def _condense_prompt(
         )
         + json.dumps(payload, ensure_ascii=False, indent=2)
         + text(content_language, "script.condense_ending")
-    )
-
-
-def _expand_prompt(
-    segments: list[NarrationSegment],
-    target_chars: int,
-    duration: float,
-    content_language: str = "zh",
-) -> str:
-    payload = [{"scene_ids": s.scene_ids, "text": s.text} for s in segments]
-    return (
-        text(
-            content_language,
-            "script.expand_instruction",
-            target_chars=target_chars,
-            duration=duration,
-        )
-        + json.dumps(payload, ensure_ascii=False, indent=2)
-        + text(content_language, "script.expand_ending")
     )
 
 
@@ -262,6 +319,8 @@ def _rewrite_segments(
         LOG.warning("%s failed; keeping the previous script: %s", label, exc)
         return None
     revised = _normalise_segments(_extract_json_array(raw), scenes, content_language)
+    for segment in revised:
+        segment.text = _clean_text(segment.text, content_language)
     return revised or None
 
 
@@ -279,6 +338,9 @@ def generate_script(
     density: float = 0.62,
     temperature: float = 0.6,
     content_language: str = "zh",
+    start_offset: float = 0.7,
+    tail_padding: float = 0.8,
+    min_gap_seconds: float = 0.28,
 ) -> list[NarrationSegment]:
     target_chars = max(12, int(duration * cps * clamp(density, 0.2, 1.0)))
     min_segments = max(1, min(10, round(duration / 14)))
@@ -322,46 +384,40 @@ def generate_script(
         temperature=temperature,
         max_tokens=max(1200, target_chars * 3),
     )
-    segments = _normalise_segments(_extract_json_array(raw), scenes, content_language)
-    used_fallback = False
-    if not segments:
-        LOG.warning("LLM output could not be parsed; using the scene summary fallback. Raw output: %s", raw[:300])
-        segments = _fallback_segments(scenes, target_chars, content_language)
-        used_fallback = True
+    by_id = {scene.id: scene for scene in scenes}
 
-    total_chars = sum(len(segment.text) for segment in segments)
-    if total_chars > target_chars * 1.22 and total_chars > 40:
-        LOG.info("Narration is too long (%d chars); asking the LLM to compress to about %d...", total_chars, target_chars)
+    def fit(segments: list[NarrationSegment]) -> list[NarrationSegment]:
+        return _fit_segments(
+            segments, by_id, duration=duration, cps=cps, target_chars=target_chars,
+            start_offset=start_offset, tail_padding=tail_padding, min_gap_seconds=min_gap_seconds,
+        )
+
+    draft = _normalise_segments(_extract_json_array(raw), scenes, content_language)
+    for segment in draft:
+        segment.text = _clean_text(segment.text, content_language)
+    segments = fit(draft)
+    if len(segments) < len(draft):
+        total_chars = sum(len(segment.text) for segment in draft)
+        LOG.info(
+            "Draft does not fit the scene or overall budget (%d characters, cap %d); requesting shorter lines...",
+            total_chars, target_chars,
+        )
         condensed = _rewrite_segments(
             client,
-            _condense_prompt(segments, target_chars, content_language),
+            _condense_prompt(draft, target_chars, content_language),
             temperature=0.3,
             max_tokens=max(1000, target_chars * 3),
             scenes=scenes,
             content_language=content_language,
             label="Compression",
         )
-        if condensed:
-            segments = condensed
-
-    total_chars = sum(len(segment.text) for segment in segments)
-    if duration > 25 and total_chars < target_chars * 0.72:
-        LOG.info("Narration is too short (%d chars); asking the LLM to expand to about %d...", total_chars, target_chars)
-        expanded = _rewrite_segments(
-            client,
-            _expand_prompt(segments, target_chars, duration, content_language),
-            temperature=0.6,
-            max_tokens=max(1200, target_chars * 3),
-            scenes=scenes,
-            content_language=content_language,
-            label="Expansion",
-        )
-        if expanded and sum(len(s.text) for s in expanded) > total_chars:
-            segments = expanded
+        fitted = fit(condensed) if condensed else []
+        if len(fitted) >= max(1, len(segments)):
+            segments = fitted
 
     if (
         oral_polish
-        and not used_fallback
+        and segments
         and not custom_style
         and style_preset in {"oral", "casual", "commentary"}
     ):
@@ -375,12 +431,32 @@ def generate_script(
             content_language=content_language,
             label="Oral polish",
         )
-        if polished:
+        if (
+            polished
+            and [segment.scene_ids for segment in polished] == [segment.scene_ids for segment in segments]
+            and len(fit(polished)) == len(polished)
+            and all(
+                _clauses(segment.text) <= _clauses(*_scene_facts(segment.scene_ids, by_id))
+                for segment in polished
+            )
+        ):
             segments = polished
+
+    checked = _grounded_segments(client, segments, by_id, brief, content_language)
+    if len(checked) != len(segments):
+        LOG.warning("Narration evidence check retained %d of %d segments", len(checked), len(segments))
+    segments = checked
+    if not segments:
+        LOG.warning("No generated narration passed review; selecting existing scene facts")
+        segments = fit(_select_scene_facts(client, scenes, target_chars, min_segments, content_language))
+    if not segments:
+        LOG.warning("No selected facts fit; trying observed scene summaries")
+        segments = fit(_fallback_segments(scenes, content_language))
+    if not segments:
+        raise RuntimeError("No grounded narration fits the video. Review the scene analysis, increase the available time, or import a script.")
 
     for index, segment in enumerate(segments, start=1):
         segment.id = index
-        segment.text = _clean_text(segment.text, content_language)
     LOG.info(
         "Narration complete: %d segments, %d characters (target %d)",
         len(segments),
@@ -390,13 +466,17 @@ def generate_script(
     return segments
 
 
+def _normalise_spacing(value: str, language: str) -> str:
+    value = re.sub(r"\s+", " ", value).strip()
+    return value if language == "en" else re.sub(r"(?<![A-Za-z0-9]) | (?![A-Za-z0-9])", "", value)
+
+
 def _clean_text(text: str, content_language: str = "zh") -> str:
+    text = _normalise_spacing(text, content_language)
     if content_language == "en":
-        text = re.sub(r"\s+", " ", text).strip()
         if text and not text.endswith((".", "!", "?", '."', '!"', '?"', ".”", "!”", "?”")):
             text += "."
         return text
-    text = re.sub(r"\s+", "", text)
     text = text.replace("..", "。").replace("，，", "，")
     if text and not text.endswith(("。", "！", "？", "…")):
         text += "。"

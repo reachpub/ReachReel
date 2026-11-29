@@ -540,6 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
     tune_cuts.add_argument("--cut", default=None, metavar="RANGES", help=t("cli.tune_cut"))
     tune_cuts.add_argument("--keep", default=None, metavar="RANGES", help=t("cli.tune_keep"))
     tune_cuts.add_argument("--reset-cuts", action="store_true", help=t("cli.tune_reset_cuts"))
+    tune_cuts.add_argument("--trim-black", action="store_true", help=t("cli.tune_trim_black"))
 
     tune_exec = tune.add_argument_group(t("cli.tune_group_exec"))
     tune_exec.add_argument("--undo", action="store_true", help=t("cli.tune_undo"))
@@ -1245,6 +1246,7 @@ def main(argv: list[str] | None = None) -> int:
                     cut_ranges=cut_ranges,
                     keep_ranges=keep_ranges,
                     reset_cuts=args.reset_cuts,
+                    trim_black=args.trim_black,
                     undo=args.undo,
                     dry_run=args.dry_run,
                 )

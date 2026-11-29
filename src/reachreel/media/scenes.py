@@ -71,6 +71,40 @@ def probe_video(path: Path) -> VideoInfo:
     )
 
 
+def detect_black_intervals(
+    path: Path,
+    *,
+    min_seconds: float = 0.5,
+    pixel_threshold: float = 0.10,
+    check: bool = True,
+) -> list[tuple[float, float]]:
+    """Find black intervals in the source video timeline."""
+    proc = run(
+        [
+            ffmpeg_bin(),
+            "-hide_banner",
+            "-nostdin",
+            "-i",
+            str(path),
+            "-vf",
+            f"blackdetect=d={min_seconds:.2f}:pix_th={pixel_threshold:.3f}",
+            "-an",
+            "-f",
+            "null",
+            "-",
+        ],
+        check=check,
+        timeout=900,
+    )
+    intervals: list[tuple[float, float]] = []
+    for match in re.finditer(
+        r"black_start:([0-9.]+)\s+black_end:([0-9.]+)\s+black_duration:([0-9.]+)",
+        proc.stderr or "",
+    ):
+        intervals.append((float(match.group(1)), float(match.group(2))))
+    return intervals
+
+
 def _detect_cuts(path: Path, threshold: float) -> list[float]:
     """Use ffmpeg's scene score to find hard cuts. Returns timestamps in seconds."""
     expr = f"select='gt(scene,{threshold})',showinfo"

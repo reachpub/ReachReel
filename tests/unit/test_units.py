@@ -36,7 +36,7 @@ from reachreel.engines.tts import (
     tts_cache_key,
     validate_ref_audio,
 )
-from reachreel.engines.vlm import analyze_scenes
+from reachreel.engines.vlm import OllamaClient, analyze_scene, analyze_scenes
 from reachreel.engines.vlm import settings_key as vlm_settings_key
 from reachreel.generation.script import (
     _clean_text,
@@ -488,6 +488,16 @@ class UnitTests(unittest.TestCase):
             self.assertNotEqual(video_key(first), video_key(second))
             self.assertEqual(len(video_key(first)), 20)
 
+    def test_vlm_prompt_identifies_source_range(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frame = Path(tmp) / "frame.jpg"
+            frame.write_bytes(b"frame")
+            scene = Scene(1, 12.25, 18.5, frames=[str(frame)])
+            with patch.object(OllamaClient, "chat", return_value='{"summary":"Snow slope."}') as chat:
+                analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en")
+        prompt = chat.call_args.args[0][0]["content"][-1]["text"]
+        self.assertIn("12.250–18.500s", prompt)
+
     def test_vlm_shared_cache_reuse(self):
         scene_settings = {
             "base_url": "http://127.0.0.1:1",
@@ -629,6 +639,11 @@ class UnitTests(unittest.TestCase):
     def test_clean_text_english_preserves_closing_quotes(self):
         self.assertEqual(_clean_text('He said, "Hold on."', "en"), 'He said, "Hold on."')
         self.assertEqual(_clean_text("Mist rises over the water", "en"), "Mist rises over the water.")
+
+    def test_chinese_script_preserves_spaces_in_english_names(self):
+        raw = [{"scene_ids": [1], "text": "远处 有 Fun Slope 拱门"}]
+        segments = _normalise_segments(raw, [Scene(1, 0, 10)], "zh")
+        self.assertEqual(_clean_text(segments[0].text, "zh"), "远处有Fun Slope拱门。")
 
     def test_kokoro_validates_voice_before_segment_retries(self):
         settings = Settings(content_language="en", voice="zf_xiaoxiao")
@@ -828,7 +843,10 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(custom.resolved_style(), "东北老铁唠嗑风格")
         self.assertIn("指定风格", custom.resolved_style_guidance())
 
-        scenes = [Scene(id=1, start=0.0, end=8.0, summary="小孩在雪地里滑行")]
+        scenes = [Scene(
+            id=1, start=0.0, end=8.0, summary="孩童于雪中滑行",
+            actions=["小朋友在雪地里滑过去了"],
+        )]
 
         class FakeClient:
             def __init__(self):
@@ -836,9 +854,11 @@ class UnitTests(unittest.TestCase):
 
             def chat(self, messages, **_kwargs):
                 self.prompts.append(messages[0]["content"])
+                if "scene_facts" in self.prompts[-1]:
+                    return '[{"id":1,"evidence":["孩童于雪中滑行","小朋友在雪地里滑过去了"]}]'
                 if len(self.prompts) == 1:
-                    return '[{"scene_ids":[1],"text":"少年踩雪而行，如画中人。"}]'
-                return '[{"scene_ids":[1],"text":"小朋友刚踏上雪道，脚底下还有点打滑。"}]'
+                    return '[{"scene_ids":[1],"text":"孩童于雪中滑行。"}]'
+                return '[{"scene_ids":[1],"text":"小朋友在雪地里滑过去了。"}]'
 
         # Default oral preset runs the spoken polish pass.
         oral_client = FakeClient()
@@ -850,9 +870,9 @@ class UnitTests(unittest.TestCase):
             style_preset="oral",
             oral_polish=True,
         )
-        self.assertEqual(len(oral_client.prompts), 2)
+        self.assertEqual(len(oral_client.prompts), 3)
         self.assertIn("口语", oral_client.prompts[0])
-        self.assertEqual(segs[0].text, "小朋友刚踏上雪道，脚底下还有点打滑。")
+        self.assertEqual(segs[0].text, "小朋友在雪地里滑过去了。")
 
         # Literary preset skips the oral polish pass.
         lit_client = FakeClient()
@@ -864,8 +884,8 @@ class UnitTests(unittest.TestCase):
             style_preset="literary",
             oral_polish=True,
         )
-        self.assertEqual(len(lit_client.prompts), 1)
-        self.assertEqual(segs_lit[0].text, "少年踩雪而行，如画中人。")
+        self.assertEqual(len(lit_client.prompts), 2)
+        self.assertEqual(segs_lit[0].text, "孩童于雪中滑行。")
 
         # Custom style also skips automatic oral rewriting.
         custom_client = FakeClient()
@@ -877,7 +897,7 @@ class UnitTests(unittest.TestCase):
             style_preset="oral",
             oral_polish=True,
         )
-        self.assertEqual(len(custom_client.prompts), 1)
+        self.assertEqual(len(custom_client.prompts), 2)
         self.assertIn("文言游记", custom_client.prompts[0])
 
     def test_normalise_segments_preserves_optional_tts_overrides(self):
@@ -898,6 +918,65 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(segments[0].voice, "Vivian")
         self.assertEqual(segments[0].instruct, "语气兴奋一点")
         self.assertAlmostEqual(segments[0].speed, 1.1)
+
+    def test_script_rejects_oversized_polish_and_checks_the_kept_draft(self):
+        scenes = [Scene(1, 0, 12, summary="A skier crosses the slope.")]
+        draft = [{"scene_ids": [1], "text": "A skier crosses the slope."}]
+        long_rewrite = [{"scene_ids": [1], "text": "Birds fly through the forest. " * 20}]
+        with patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=[
+            json.dumps(draft), json.dumps(long_rewrite),
+            '[{"id": 1, "evidence": ["A skier crosses the slope."]}]',
+        ]) as chat:
+            segments = generate_script(
+                scenes, duration=12, client=OllamaClient("http://localhost", "fake"),
+                style="", cps=10, content_language="en",
+            )
+        self.assertEqual([segment.text for segment in segments], [draft[0]["text"]])
+        self.assertIn(scenes[0].summary, chat.call_args.args[0][0]["content"])
+        self.assertNotIn("Birds fly", chat.call_args.args[0][0]["content"])
+        self.assertEqual(chat.call_count, 3)
+
+    def test_script_replaces_unsupported_or_unanchored_draft_with_scene_summary(self):
+        scenes = [Scene(7, 0, 12, summary="A skier crosses the slope.")]
+        raw = '[{"scene_ids":[7],"text":"Birds fly."},{"scene_ids":[99],"text":"It is snowing."}]'
+        with patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=[
+            raw, '[{"id": 1, "evidence": ["Birds fly."]}]',
+            '[]',
+        ]) as chat:
+            segments = generate_script(
+                scenes, duration=12, client=OllamaClient("http://localhost", "fake"),
+                style="Plain", cps=10, content_language="en",
+            )
+        self.assertNotIn("It is snowing", chat.call_args_list[1].args[0][0]["content"])
+        self.assertEqual([(item.scene_ids, item.text) for item in segments], [([7], scenes[0].summary)])
+
+    def test_script_drops_a_new_claim_even_if_model_approves_the_line(self):
+        scene = Scene(1, 0, 12, summary="A skier crosses the slope.")
+        mixed = '[{"scene_ids":[1],"text":"A skier crosses the slope. Their skis sparkle."}]'
+        approved = '[{"id":1,"evidence":["A skier crosses the slope."]}]'
+        with patch.object(OllamaClient, "chat", side_effect=[mixed, approved, '[]']):
+            segments = generate_script(
+                [scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                style="Plain", cps=10, content_language="en",
+            )
+        self.assertEqual([segment.text for segment in segments], [scene.summary])
+
+    def test_script_recovers_with_selected_scene_facts_without_freeform_text(self):
+        scenes = [
+            Scene(4, 0, 8, summary="A skier crosses the slope.", details=["Purple light falls on the snow"]),
+            Scene(8, 8, 16, summary="A skier holds two poles.", details=["A fence lines the slope"]),
+        ]
+        draft = '[{"scene_ids":[4],"text":"A bird lands."}]'
+        selections = '[{"scene_id":4,"fact":2,"text":"Fake"},{"scene_id":8,"fact":1},{"scene_id":8,"fact":2}]'
+        with patch.object(OllamaClient, "chat", side_effect=[draft, '[]', selections]):
+            segments = generate_script(
+                scenes, duration=16, client=OllamaClient("http://localhost", "fake"),
+                style="Plain", cps=10, content_language="en",
+            )
+        self.assertEqual(
+            [(segment.scene_ids, segment.text) for segment in segments],
+            [([4], "Purple light falls on the snow."), ([8], scenes[1].summary)],
+        )
 
     def test_tts_table_in_config_and_ref_audio_resolution(self):
         with tempfile.TemporaryDirectory() as tmp:

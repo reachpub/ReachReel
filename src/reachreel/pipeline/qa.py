@@ -27,6 +27,7 @@ from ..domain.cuts import load_cuts
 from ..domain.models import QualityFlag, merge_quality_flags
 from ..i18n import t
 from ..languages import PROFILES, profile_for
+from ..media.scenes import detect_black_intervals
 from ..media.subtitles import SUBTITLE_PRESETS
 from .stage_inputs import RENDER_STAGES, StageInputs
 
@@ -205,37 +206,6 @@ def _loudness(path: Path) -> dict[str, Any] | None:
         return json.loads(match.group(0))
     except ValueError:
         return None
-
-
-def _black_intervals(
-    path: Path,
-    *,
-    min_seconds: float = 0.5,
-    pixel_threshold: float = 0.10,
-) -> list[tuple[float, float]]:
-    proc = run(
-        [
-            ffmpeg_bin(),
-            "-hide_banner",
-            "-nostdin",
-            "-i",
-            str(path),
-            "-vf",
-            f"blackdetect=d={min_seconds:.2f}:pix_th={pixel_threshold:.3f}",
-            "-an",
-            "-f",
-            "null",
-            "-",
-        ],
-        check=False,
-    )
-    intervals: list[tuple[float, float]] = []
-    for match in re.finditer(
-        r"black_start:([0-9.]+)\s+black_end:([0-9.]+)\s+black_duration:([0-9.]+)",
-        proc.stderr or "",
-    ):
-        intervals.append((float(match.group(1)), float(match.group(2))))
-    return intervals
 
 
 def _freeze_intervals(
@@ -826,10 +796,11 @@ def run_qa(
                 },
             )
 
-    black = _black_intervals(
+    black = detect_black_intervals(
         output,
         min_seconds=thresholds.black_min_seconds,
         pixel_threshold=thresholds.black_pixel_threshold,
+        check=False,
     )
     if black:
         longest = max(end - start for start, end in black)

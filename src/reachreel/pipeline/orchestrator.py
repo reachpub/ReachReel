@@ -27,6 +27,7 @@ from ..core.util import (
     sha1_text,
 )
 from ..domain.cuts import (
+    MIN_CLIP_SECONDS,
     CutList,
     build_keep_cuts,
     build_remove_cuts,
@@ -56,6 +57,7 @@ from ..media.audio import (
 from ..media.edit_export import NARRATION_MODES
 from ..media.render import output_dimensions, render
 from ..media.scenes import (
+    detect_black_intervals,
     detect_scenes,
     extract_frames,
     load_scenes,
@@ -174,6 +176,7 @@ class Pipeline:
         self.bgm_source: Path | None = None
         self.bgm_metadata: dict[str, Any] | None = None
         self.bgm_disabled = False
+        self._no_bgm: bool | None = None
         self.qa_report = None
         self.burned_subtitles: bool | None = None
         self.quality_flags: list[QualityFlag] = []
@@ -345,11 +348,20 @@ class Pipeline:
         projected, _ = cuts.project_scenes(self._scenes)
         return projected or self._scenes
 
+    def _degraded_scene_ids(self) -> set[int]:
+        manifest = _read_dict_json(self.manifest_path)
+        return {
+            flag.get("params", {}).get("scene")
+            for flag in manifest.get("quality_flags") or []
+            if str(flag.get("code", "")).startswith("vlm.")
+        }
+
     def write_script(self, *, reuse: bool = True) -> None:
         assert self._scenes is not None
         settings = self.settings
         language = settings.content_language
-        active_scenes = self.effective_scenes()
+        degraded = self._degraded_scene_ids()
+        active_scenes = [scene for scene in self.effective_scenes() if scene.id not in degraded]
         duration = self.effective_duration()
         options = {
             "duration": duration,
@@ -360,6 +372,9 @@ class Pipeline:
             "brief": settings.brief,
             "cps": settings.resolved_speech_chars_per_second(),
             "density": settings.narration_density,
+            "start_offset": settings.start_offset,
+            "tail_padding": settings.tail_padding,
+            "min_gap_seconds": settings.min_gap_seconds,
             "temperature": settings.llm_temperature,
             "content_language": language,
         }
@@ -394,6 +409,8 @@ class Pipeline:
                 return
             if segments:
                 LOG.info("Narration inputs changed; regenerating script")
+        if not active_scenes:
+            raise RuntimeError("No usable scene analysis. Rerun visual analysis or import a script.")
         client = OllamaClient(settings.ollama_url, settings.llm_model)
         segments = generate_script(active_scenes, client=client, **options)
         serialized = [segment.to_dict() for segment in segments]
@@ -505,6 +522,11 @@ class Pipeline:
             has_ambient=info.has_audio,
             settings=self.settings,
             cuts=cuts,
+        )
+
+    def _resolve_no_bgm(self, no_bgm: bool, bgm_file: Path | None) -> bool:
+        return no_bgm or (
+            bgm_file is None and _read_dict_json(self.manifest_path).get("no_bgm") is True
         )
 
     def render_final(self, *, burn: bool) -> bool:
@@ -998,6 +1020,7 @@ class Pipeline:
             manifest = _read_dict_json(self.manifest_path)
             manifest["bgm_source"] = str(dst_bgm)
             manifest["bgm_metadata"] = self.bgm_metadata
+            manifest["no_bgm"] = False
             artifact_inputs = manifest.get("artifact_inputs")
             if not isinstance(artifact_inputs, dict):
                 artifact_inputs = {}
@@ -1024,6 +1047,38 @@ class Pipeline:
             "timeline": timeline_plan.to_dict() if timeline_plan is not None else None,
         }
 
+    def _trim_black_edges(self, info: VideoInfo) -> tuple[CutList | None, list[dict[str, Any]]]:
+        if not self.video.is_file():
+            raise RuntimeError(t("error.tune_trim_source", path=self.video))
+        duration = round(info.duration, 3)
+        edge_tolerance = max(0.05, 1.0 / info.fps) if info.fps > 0 else 0.05
+        black = detect_black_intervals(self.video)
+        head = max((end for start, end in black if start <= edge_tolerance), default=0.0)
+        tail = min((start for start, end in black if end >= duration - edge_tolerance), default=duration)
+        head, tail = round(head, 3), round(tail, 3)
+        if not black or (head <= 0 and tail >= duration):
+            return None, []
+        if tail - head < MIN_CLIP_SECONDS:
+            raise ValueError(t("error.tune_trim_all_black"))
+        cuts = self.load_cuts() or build_keep_cuts([(0.0, duration)], duration)
+        kept = []
+        suggestions = []
+        for clip in cuts.clips:
+            start, end = max(clip.start, head), min(clip.end, tail)
+            if clip.start < min(clip.end, head):
+                suggestions.append({"start": clip.start, "end": min(clip.end, head), "reason": "leading_black"})
+            if max(clip.start, tail) < clip.end:
+                suggestions.append({"start": max(clip.start, tail), "end": clip.end, "reason": "trailing_black"})
+            if end - start >= MIN_CLIP_SECONDS:
+                kept.append(replace(clip, start=start, end=end))
+            elif end > start:
+                raise ValueError(t("error.tune_trim_short_clip", id=clip.id))
+        if not suggestions:
+            return None, []
+        result = CutList(kept, duration)
+        result.validate(duration)
+        return result, suggestions
+
     def tune(
         self,
         *,
@@ -1039,6 +1094,7 @@ class Pipeline:
         cut_ranges: list[tuple[float, float]] | None = None,
         keep_ranges: list[tuple[float, float]] | None = None,
         reset_cuts: bool = False,
+        trim_black: bool = False,
         undo: bool = False,
         dry_run: bool = False,
     ) -> dict[str, Any]:
@@ -1051,11 +1107,11 @@ class Pipeline:
             for value in (text, voice, instruct, speed, start, gain_db, enabled)
         ) or clear_audio_override
         has_cut_edit = bool(cut_ranges or keep_ranges or reset_cuts)
-        if not has_seg_edit and not has_cut_edit:
+        if not has_seg_edit and not has_cut_edit and not trim_black:
             raise ValueError(t("error.tune_nothing"))
         if has_seg_edit and segment_id is None:
             raise ValueError(t("error.tune_needs_segment"))
-        if sum(bool(x) for x in (cut_ranges, keep_ranges, reset_cuts)) > 1:
+        if sum(bool(x) for x in (cut_ranges, keep_ranges, reset_cuts, trim_black)) > 1:
             raise ValueError(t("error.tune_cuts_conflict"))
 
         info = self._saved_video_info()
@@ -1116,7 +1172,18 @@ class Pipeline:
             script_mutated = True
 
         new_cuts: CutList | None = None
-        if cut_ranges:
+        cut_result = {}
+        if trim_black:
+            new_cuts, suggestions = self._trim_black_edges(info)
+            cut_result["cut_suggestions"] = suggestions
+            if new_cuts is not None:
+                has_cut_edit = True
+                cut_result["cuts"] = new_cuts.to_dict()
+                changes.extend(
+                    t(f"tune.{item['reason']}", start=item["start"], end=item["end"])
+                    for item in suggestions
+                )
+        elif cut_ranges:
             new_cuts = build_remove_cuts(cut_ranges, info.duration)
             changes.append(
                 f"cuts: removed {len(cut_ranges)} range(s), kept {len(new_cuts.clips)} clip(s) "
@@ -1156,9 +1223,11 @@ class Pipeline:
                 "changes": changes,
                 "warnings": warnings,
                 "affected_stages": predicted,
+                **cut_result,
             }
 
-        self._save_history_snapshot("tune")
+        if has_cut_edit or script_mutated:
+            self._save_history_snapshot("tune")
         if script_mutated:
             self._write_script_data(segments, existing_script_data)
         if new_cuts is not None:
@@ -1179,6 +1248,7 @@ class Pipeline:
             "next_stage": status["next_stage"],
             "next_command": status["next_command"],
             "resume_command": status["resume_command"],
+            **cut_result,
         }
 
     # ---------- stage commands ----------
@@ -1400,6 +1470,8 @@ class Pipeline:
             return self.output_path
 
         started = time.time()
+        effective_no_bgm = self._resolve_no_bgm(no_bgm, bgm_file)
+        self._no_bgm = effective_no_bgm
         explicit = selected is not None
         non_qa_stages = [stage for stage in stages if stage != "qa"]
         self.executed_stages = []
@@ -1408,7 +1480,7 @@ class Pipeline:
             started=started,
             asr_engine=asr_engine,
             bgm_file=bgm_file,
-            no_bgm=no_bgm,
+            no_bgm=effective_no_bgm,
             burn=burn,
             explicit=explicit,
             force_selected=force_selected,
@@ -1524,7 +1596,7 @@ class Pipeline:
                 "burn": burn,
             },
             "bgm": {
-                "enabled": not no_bgm,
+                "enabled": not self._resolve_no_bgm(no_bgm, bgm_file),
                 "file": str(bgm_file) if bgm_file else (settings.bgm_file or None),
                 "dir": str(settings.resolved_bgm_dir()),
             },
@@ -1767,22 +1839,20 @@ class Pipeline:
             t("script_md.table_header"),
             "|---|---|---|---|---|---|",
         ]
-        manifest = read_json(self.manifest_path, {}) or {}
-        degraded = {
-            flag.get("params", {}).get("scene")
-            for flag in manifest.get("quality_flags", [])
-            if str(flag.get("code", "")).startswith("vlm.")
-        }
+        degraded = self._degraded_scene_ids()
         by_id = {scene.id: scene for scene in scenes}
+        source_by_id = {scene.id: scene for scene in self._scenes or []}
         for segment in estimates:
             scene_ids = ", ".join(str(scene_id) for scene_id in segment.scene_ids)
             evidence = []
             for scene_id in segment.scene_ids:
                 scene = by_id.get(scene_id)
                 summary = "" if scene is None or scene_id in degraded else " ".join(
-                    part for part in (scene.summary, *scene.actions, *scene.details) if part
+                    part for part in (scene.summary, *scene.actions, *scene.details, *scene.subjects) if part
                 )
-                evidence.append(f"{scene_id}: {summary or t('script_md.missing_evidence')}")
+                source = source_by_id.get(scene_id)
+                source_range = t("script_md.source_range", start=source.start, end=source.end) if source else ""
+                evidence.append(f"{scene_id}{source_range}: {summary or t('script_md.missing_evidence')}")
             lines.append(
                 f"| {segment.id} | {scene_ids} | {segment.start:.1f} | "
                 f"{segment.end:.1f} | {_markdown_cell(segment.text)} | "
@@ -1803,6 +1873,15 @@ class Pipeline:
     def write_review(self) -> None:
         info = self.load_video()
         segments = self._segments or []
+        scenes = self._scenes
+        if scenes is None:
+            with suppress(OSError, ValueError, KeyError, TypeError):
+                cached_info, cached_scenes = load_scenes(self.scenes_path)
+                if Path(cached_info.path).resolve() == self.video:
+                    scenes = cached_scenes
+        source_scenes = {scene.id: scene for scene in scenes or []}
+        cuts = self.load_cuts()
+        projected = cuts.project_scenes(scenes)[0] if cuts is not None and scenes else scenes
         lines = [
             f"# {self.video.stem}",
             "",
@@ -1811,7 +1890,7 @@ class Pipeline:
                 name=self.output_path.name,
                 width=info.width,
                 height=info.height,
-                duration=info.duration,
+                duration=cuts.edited_duration if cuts is not None else info.duration,
             ),
             t("review.subtitles"),
             t(
@@ -1826,20 +1905,18 @@ class Pipeline:
             t("review.section_narration"),
             "",
             t("review.table_header"),
-            "|---|---|---|",
+            "|---|---|---|---|",
         ]
         for segment in segments:
+            ranges = ", ".join(
+                f"{source_scenes[sid].start:.3f}-{source_scenes[sid].end:.3f}s"
+                for sid in segment.scene_ids if sid in source_scenes
+            )
             lines.append(
                 f"| {segment.id} | {segment.start:.1f}-{segment.end:.1f}s | "
-                f"{_markdown_cell(segment.text)} |"
+                f"{_markdown_cell(segment.text)} | {ranges} |"
             )
-        scenes = self._scenes
-        if scenes is None:
-            with suppress(OSError, ValueError, KeyError, TypeError):
-                cached_info, cached_scenes = load_scenes(self.scenes_path)
-                if Path(cached_info.path).resolve() == self.video:
-                    scenes = cached_scenes
-        shot_ends = {scene.id: scene.end for scene in scenes or []}
+        shot_ends = {scene.id: scene.end for scene in projected or []}
         overflow = []
         for segment in segments:
             ends = [shot_ends[scene_id] for scene_id in segment.scene_ids if scene_id in shot_ends]
@@ -1943,6 +2020,8 @@ class Pipeline:
         }
         if artifact_inputs and "vlm" in artifact_inputs:
             data["analysis_settings_key"] = self._analysis_settings_key()
+        if self._no_bgm is not None:
+            data["no_bgm"] = self._no_bgm
         if artifact_inputs and "render" in artifact_inputs:
             settings = self.settings
             data["render_settings"] = {
