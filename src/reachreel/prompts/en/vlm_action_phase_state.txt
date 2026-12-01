@@ -1,0 +1,6 @@
+For {target}, judge only the relation between these two visible parts: {moving_part} and {reference_part}. Use the exact letter before each image. Judge each image on its own.
+
+Use initial for this directly visible relation: {initial_state}
+Use active for this directly visible relation: {active_state}
+Use {result_label} for this directly visible relation: {result_state}
+Use initial_and_result if both endpoint descriptions name the same visibly supported relation in this picture, disregarding words like "again" that refer to other times. Use unknown if either part is unclear, the relation cannot be determined, or it could also match the active state. Shadows, glare, apparent overlap, and framing alone do not establish contact or separation. State the visible relation in evidence for each image.

@@ -8,7 +8,10 @@ from typing import Any
 
 from ..core.cache import video_key
 from ..core.util import read_json, sha1_file, sha1_text
+from ..domain.models import load_narration_segments
+from ..generation.script import narration_clause_sources
 from ..i18n import t
+from ..media.scenes import load_scenes
 
 STAGE_ARTIFACTS = {
     "probe": "manifest.json",
@@ -23,15 +26,28 @@ STAGE_ARTIFACTS = {
 
 NARRATION_STAGES = ("vlm", "tts")
 RENDER_STAGES = (*NARRATION_STAGES, "subtitles", "mix")
+NARRATION_OMITTED = "no_grounded_narration"
 
 _INPUT_FILES = {
     "tts": ("script.json", "scenes.json", "cuts.json"),
     "subtitles": ("narration.wav", "timeline.json"),
-    "mix": ("narration.wav", "cuts.json"),
+    "mix": ("narration.wav", "timeline.json", "cuts.json"),
     "render": ("mix.wav", "subtitles.srt", "timeline.json", "cuts.json"),
 }
 _SOURCE_STAGES = {"vlm", "tts", "mix", "render"}
 _CUTS_STAGES = {"tts", "mix", "render"}
+
+
+def script_omits_narration(data: Any) -> bool:
+    if not isinstance(data, dict) or data.get("segments") != []:
+        return False
+    generation = data.get("generation")
+    return (isinstance(generation, dict) and generation.get("status") == NARRATION_OMITTED
+            and generation.get("segments_key") == sha1_text("[]"))
+
+
+def is_empty_timeline(data: Any) -> bool:
+    return isinstance(data, dict) and data.get("segments") == [] and data.get("total_chars") == 0
 
 
 class StageInputs:
@@ -58,7 +74,28 @@ class StageInputs:
                 keys[name] = key
         if stage in _SOURCE_STAGES and (source := self.source_key()) is not None:
             keys["source"] = source
+        if stage == "tts" and (timing := self._narration_timing_key()) is not None:
+            keys["narration_timing"] = timing
         return keys
+
+    def _narration_timing_key(self) -> str | None:
+        segments = load_narration_segments(read_json(self.workdir / "script.json", {}))
+        active = [segment for segment in segments if segment.enabled]
+        if not active:
+            return None
+        try:
+            _, scenes = load_scenes(self.workdir / "scenes.json")
+            by_scene = {scene.id: scene for scene in scenes}
+            occurrences = [
+                (
+                    segment.id,
+                    sorted(next(iter(clauses.values()))) if len(clauses) == 1
+                    else [(claim, sorted(ranges)) for claim, ranges in clauses.items()],
+                ) for segment in active if (clauses := narration_clause_sources(segment, by_scene))
+            ]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return f"1:{sha1_text(json.dumps(occurrences))}" if occurrences else None
 
     def rendered_key(self) -> str | None:
         return self._artifact_key(self.workdir / STAGE_ARTIFACTS["render"], media=True)
@@ -71,7 +108,9 @@ class StageInputs:
         for stage in stages:
             saved = recorded.get(stage)
             if not isinstance(saved, dict) or not saved:
-                if self._legacy_inputs_changed(manifest, stage):
+                if (stage == "tts" and self._narration_timing_key() is not None) or self._legacy_inputs_changed(
+                    manifest, stage
+                ):
                     return stage
                 continue
             current = self.capture(stage)
@@ -84,6 +123,8 @@ class StageInputs:
             if any(current.get(name) != key for name, key in saved.items()):
                 return stage
             if stage in _CUTS_STAGES and "cuts.json" not in saved and current.get("cuts.json"):
+                return stage
+            if stage == "tts" and "narration_timing" in current and "narration_timing" not in saved:
                 return stage
         return None
 

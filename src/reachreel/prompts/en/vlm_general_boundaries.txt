@@ -1,0 +1,7 @@
+Follow one occurrence of "{action}" for "{target}" across the {count} numbered frames. Label each frame in order using phases:
+- before: the subject is visible and the described change has not started.
+- active: the same subject is visibly carrying out the described change. If the change is already underway in the first frame, start with active.
+- complete: a visible outcome shows that this same occurrence has just ended. For a change of posture or interaction, look for the new posture or object state to settle. For continuous travel, use complete only if the described movement actually ends.
+- later: the subject is carrying out a subsequent occurrence.
+- unknown: visibility, identity, or the action phase is uncertain.
+Follow the subject's posture, contact, or relationship to nearby objects. A camera move, change of framing, or disappearance alone cannot show when the action starts or ends. A description with several changes requires evidence for the described occurrence. Once it ends, do not label another occurrence active. Return one JSON object with phases and brief end_evidence describing the visible difference between the last active and first complete frames. Leave end_evidence empty when the ending cannot be seen.

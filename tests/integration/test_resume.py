@@ -2,18 +2,22 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import tempfile
 import unittest
+import wave
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from reachreel.cli.main import main
+from reachreel.core.config import Settings
 from reachreel.core.util import (
     atomic_write_json,
     ffmpeg_bin,
+    ffprobe_duration,
     ffprobe_json,
     find_ffmpeg,
     find_ffprobe,
@@ -22,7 +26,10 @@ from reachreel.core.util import (
     sha1_file,
 )
 from reachreel.domain.models import NarrationSegment
+from reachreel.generation.script import generate_script
 from reachreel.i18n import current_language, set_language
+from reachreel.media.audio import mix_audio
+from reachreel.pipeline.stage_inputs import StageInputs
 
 
 @unittest.skipUnless(os.environ.get("REACHREEL_INTEGRATION") == "1", "set REACHREEL_INTEGRATION=1")
@@ -123,8 +130,849 @@ class ResumeTest(unittest.TestCase):
         self.cli("render", self.job, "--no-burn")
         return self.job / "final.mp4"
 
+    def test_applying_an_edit_with_no_enabled_narration_renders_without_subtitles(self) -> None:
+        self.start_script("--only", "vlm,script", "--no-bgm")
+        self.cli("tune", self.job, "--segment", "1", "--disable", "--apply", "--asr", "none", "--qa-strict")
+        segment, = read_json(self.job / "timeline.json")["segments"]
+        self.assertFalse(segment["enabled"])
+        self.assertEqual((self.job / "subtitles.srt").read_text(encoding="utf-8").strip(), "")
+        self.assertTrue((self.job / "final.mp4").is_file())
+        self.assertEqual(read_json(self.job / "qa.json")["summary"]["status"], "pass")
+        self.synthesize.assert_not_called()
+
+    def test_generated_empty_script_resumes_and_delivers_without_synthesis(self) -> None:
+        with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]) as generate:
+            self.start_script("--only", "vlm", "--no-bgm")
+            self.cli("tune", self.job, "--keep", "0.000-0.800")
+            self.cli("script", self.job)
+            script = read_json(self.job / "script.json")
+            self.assertEqual(script["segments"], [])
+            self.assertEqual(script["generation"]["status"], "no_grounded_narration")
+            status = json.loads(self.cli("status", self.job, "--json"))
+            self.assertEqual(status["next_stage"], "tts")
+            self.cli("resume", self.job, "--asr", "none", "--qa-strict")
+        generate.assert_called_once()
+        self.synthesize.assert_not_called()
+        self.assertEqual(read_json(self.job / "timeline.json")["segments"], [])
+        self.assertEqual((self.job / "subtitles.srt").read_text(encoding="utf-8").strip(), "")
+        self.assertTrue((self.job / "final.mp4").is_file())
+        with wave.open(str(self.job / "mix.wav"), "rb") as mix:
+            self.assertEqual(mix.getnframes(), 38_400)
+            self.assertFalse(any(mix.readframes(mix.getnframes())))
+        self.assertEqual(read_json(self.job / "qa.json")["summary"]["status"], "pass")
+        status = json.loads(self.cli("status", self.job, "--json"))
+        self.assertTrue(status["complete"])
+        self.assertEqual(status["narration_status"], "no_grounded_narration")
+
+    def test_mix_with_ducked_music_preserves_the_requested_edit_duration(self) -> None:
+        narration = self.job.parent / "test-narration.wav"
+        music = self.job.parent / "test-music.wav"
+        target = 7.716
+        for path, frequency, duration, audio_filter in (
+            (narration, 550, 8.216, "volume=0:enable='gte(t,2.7)'"),
+            (music, 230, target, "anull"),
+        ):
+            run([
+                ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
+                f"sine=frequency={frequency}:sample_rate=48000:duration={duration}",
+                "-af", audio_filter, str(path),
+            ], timeout=30)
+        mixed = self.job.parent / "test-mix.wav"
+        mix_audio(
+            video=self.source, narration_wav=narration, bgm_wav=music, out_wav=mixed,
+            duration=target, has_ambient=False, settings=Settings(),
+        )
+        self.assertAlmostEqual(ffprobe_duration(mixed), target, places=3)
+
+    def test_cut_render_keeps_vfr_join_and_delayed_ambient_on_the_edit_clock(self) -> None:
+        source = self.job.parent / "offset-vfr.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=6",
+            "-itsoffset", "0.6", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4.9",
+            "-vf", "select='eq(n,0)+eq(n,5)+eq(n,7)+eq(n,10)+eq(n,14)+eq(n,15)+eq(n,20)+eq(n,21)+gte(n,24)'",
+            "-fps_mode:v", "passthrough", "-output_ts_offset", "3", "-c:v", "libx264", "-c:a", "aac", str(source),
+        ], timeout=30)
+        self.cli("run", source, "--workdir", self.job, "--content-language", "en", "--tts", "say", "--only", "vlm")
+        self.cli("tune", self.job, "--keep", "0.180-0.460,0.580-3.940")
+        with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
+            self.cli("script", self.job)
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--crf", "0", "--no-qa")
+        final = self.job / "final.mp4"
+        ffprobe = find_ffprobe()
+        assert ffprobe is not None
+        decoded = run([ffprobe, "-v", "error", "-select_streams", "v:0", "-show_frames",
+                       "-show_entries", "frame=pts_time", "-of", "json", str(final)], timeout=30)
+        times = [round(float(frame["pts_time"]), 3) for frame in json.loads(decoded.stdout)["frames"]]
+        self.assertEqual(times[:7], [0.000, .112, .237, .280, .325, .533, .575])
+
+        def video_hashes(path: Path) -> list[str]:
+            result = run([ffmpeg_bin(), "-v", "error", "-i", str(path), "-map", "0:v:0",
+                          "-fps_mode:v", "passthrough", "-f", "framehash", "-"], timeout=30)
+            return [row.rsplit(",", 1)[-1].strip() for row in result.stdout.splitlines() if not row.startswith("#")]
+
+        originals = video_hashes(source)
+        actual = video_hashes(final)
+        self.assertEqual(actual[:7], originals[1:8])
+        self.assertEqual(actual[-1], originals[78])
+        qa = json.loads(self.cli("qa", self.job, "--json"))
+        frame_check = next((check for check in qa["checks"] if check["id"] == "cut_frame_timing"), None)
+        self.assertIsNotNone(frame_check, "QA must report measured cut frame timing")
+        assert frame_check is not None
+        self.assertEqual(frame_check["status"], "pass")
+        first, second = frame_check["details"]["clips"]
+        self.assertAlmostEqual(first["source_first_pts"], 5 / 24, places=5)
+        self.assertAlmostEqual(first["source_last_pts"], 10 / 24, places=5)
+        self.assertAlmostEqual(second["source_first_pts"], 14 / 24, places=5)
+        self.assertAlmostEqual(second["output_first_pts"], .280, places=5)
+        self.assertAlmostEqual(second["source_last_pts"], 94 / 24, places=5)
+        decoded_audio = self.job.parent / "final-audio.wav"
+        run([ffmpeg_bin(), "-v", "error", "-i", str(final), "-map", "0:a:0",
+             "-c:a", "pcm_s16le", str(decoded_audio)], timeout=30)
+        with wave.open(str(self.job / "mix.wav"), "rb") as mix:
+            self.assertEqual(mix.getnframes(), 174_720)
+        for path in (self.job / "mix.wav", decoded_audio):
+            with self.subTest(track=path.name), wave.open(str(path), "rb") as track:
+                samples = memoryview(track.readframes(track.getnframes())).cast("h")
+                onset = next(index // track.getnchannels() for index, sample in enumerate(samples) if abs(sample) > 100)
+                self.assertAlmostEqual(onset / track.getframerate(), .300, delta=.015)
+
+        shifted = self.job.parent / "shifted.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", final,
+            "-vf", "settb=AVTB,setpts='PTS+if(eq(N,3),18000,0)'",
+            "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000",
+            "-c:v", "libx264", "-c:a", "copy", shifted,
+        ], timeout=30)
+        flipped = self.job.parent / "flipped.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", final, "-vf", "hflip",
+            "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000",
+            "-c:v", "libx264", "-c:a", "copy", flipped,
+        ], timeout=30)
+        local_change = self.job.parent / "local-change.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", final,
+            "-vf", "drawbox=x=40:y=24:w=72:h=42:color=white:t=fill:enable='eq(n,4)'",
+            "-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000",
+            "-c:v", "libx264", "-c:a", "copy", local_change,
+        ], timeout=30)
+        # Record the deliberately faulty encode as current to exercise QA past the stale-file gate.
+        def replace_render(path: Path) -> None:
+            path.replace(final)
+            manifest = read_json(self.job / "manifest.json")
+            manifest["artifact_inputs"]["render"]["output"] = StageInputs(self.job, source).rendered_key()
+            atomic_write_json(self.job / "manifest.json", manifest)
+
+        replace_render(flipped)
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
+        self.assertEqual(checks["cut_frame_timing"]["status"], "pass")
+        content = checks["cut_frame_content"]
+        self.assertEqual(content["status"], "fail")
+        self.assertEqual(content["details"]["first_mismatch"]["clip_id"], 1)
+        self.assertEqual(content["details"]["first_mismatch"]["output_pts"], 0.0)
+        verified_content = next(check for check in qa["checks"] if check["id"] == "cut_frame_content")
+        self.assertEqual(verified_content["status"], "pass")
+
+        replace_render(local_change)
+        self.cli("qa", self.job, "--json", expected=1)
+        checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
+        self.assertEqual(checks["cut_frame_timing"]["status"], "pass")
+        self.assertEqual(checks["cut_frame_content"]["status"], "fail")
+        mismatch = checks["cut_frame_content"]["details"]["first_mismatch"]
+        self.assertEqual(mismatch["clip_id"], 2)
+        self.assertEqual(mismatch["output_frame_index"], 4)
+        self.assertAlmostEqual(mismatch["source_pts"], 15 / 24, places=5)
+        self.assertLess(mismatch["mean_rgb_error"], 9)
+        self.assertGreater(mismatch["local_rgb_error"], 24)
+        x, y, w, h = mismatch["local_region"]
+        self.assertTrue(0 <= x < x + w <= 1 and 0 <= y < y + h <= 1)
+
+        replace_render(shifted)
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
+        self.assertEqual(checks["duration_match"]["status"], "pass")
+        self.assertEqual(checks["cut_frame_timing"]["status"], "fail")
+        mismatch = checks["cut_frame_timing"]["details"]["first_mismatch"]
+        self.assertEqual(mismatch["clip_id"], 2)
+        self.assertAlmostEqual(mismatch["expected_pts"], .280, places=5)
+        self.assertAlmostEqual(mismatch["observed_pts"], .298, places=5)
+
+    def test_cut_audio_alignment_rejects_shifted_ambient_with_unchanged_video(self) -> None:
+        source = self.job.parent / "ambient.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=24:duration=6",
+            "-f", "lavfi", "-i", "anoisesrc=sample_rate=48000:duration=6:seed=42:amplitude=0.25",
+            "-c:v", "libx264", "-c:a", "aac", str(source),
+        ], timeout=30)
+        self.cli("analyze", source, "--workdir", self.job, "--content-language", "en", "--tts", "say")
+        self.cli("tune", self.job, "--keep", "0.200-1.900,2.450-5.750")
+        with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
+            self.cli("script", self.job)
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-qa")
+        report = json.loads(self.cli("qa", self.job, "--json"))
+        baseline = next(row for row in report["checks"] if row["id"] == "cut_audio_alignment")
+        self.assertEqual(baseline["status"], "pass", baseline)
+        self.assertEqual(baseline["details"]["measured_windows"], 2)
+        self.assertLess(abs(baseline["details"]["windows"][0]["offset_ms"]), 10)
+
+        final = self.job / "final.mp4"
+        shifted = self.job.parent / "shifted-ambient.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", final, "-map", "0:v", "-map", "0:a",
+            "-af", "adelay=65:all=1,atrim=duration=5", "-c:v", "copy", "-c:a", "aac", shifted,
+        ], timeout=30)
+        shifted.replace(final)
+        manifest = read_json(self.job / "manifest.json")
+        manifest["artifact_inputs"]["render"]["output"] = StageInputs(self.job, source).rendered_key()
+        atomic_write_json(self.job / "manifest.json", manifest)
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        report = read_json(self.job / "qa.json")
+        checks = {row["id"]: row for row in report["checks"]}
+        for check_id in ("cut_frame_timing", "cut_frame_content", "av_duration_match"):
+            self.assertEqual(checks[check_id]["status"], "pass")
+        check = checks["cut_audio_alignment"]
+        self.assertEqual(check["status"], "fail", check)
+        mismatch = check["details"]["first_mismatch"]
+        original = baseline["details"]["windows"][0]
+        self.assertEqual((mismatch["clip_id"], mismatch["side"], mismatch["join_seconds"]), (1, "outgoing", 1.7))
+        self.assertAlmostEqual(mismatch["offset_ms"] - original["offset_ms"], 65, delta=2)
+
+    def test_cut_preview_resolves_rounded_action_witnesses_on_both_edges(self) -> None:
+        source = self.job.parent / "ntsc.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=24000/1001:duration=6",
+            "-output_ts_offset", "3", "-c:v", "libx264", source,
+        ], timeout=30)
+        fact = "The pattern moves."
+        self.analyze_scene.return_value = {"summary": fact, "timed_actions": [{
+            "text": fact, "start": 1.335, "end": 1.919, "from_frame": 1, "to_frame": 2,
+            "motion_evidence": {"before": 1.335, "after": 1.919},
+        }]}
+        self.cli("analyze", source, "--workdir", self.job, "--content-language", "en")
+        shutil.copyfile(self.voice, self.job / "voice.wav")
+        script = {"content_language": "en", "segments": [{
+            "id": 1, "text": fact, "scene_ids": [1], "audio_override": "voice.wav", "action_evidence": {
+                "narration": fact, "witnesses": [{
+                    "scene_id": 1, "claim": "the pattern moves", "fact": fact, "start": 1.335, "end": 1.919,
+                }],
+            },
+        }]}
+        atomic_write_json(self.job / "script.json", script)
+        unsafe = json.loads(self.cli("tune", self.job, "--keep", "1.335-5.900", "--dry-run", "--json"))
+        self.assertEqual([item["segment_id"] for item in unsafe["narration_evidence_lost"]], [1])
+        self.assertEqual(read_json(self.job / "script.json"), script)
+        self.assertFalse((self.job / "cuts.json").exists())
+        safe = json.loads(self.cli("tune", self.job, "--keep", "1.334-1.919", "--dry-run", "--json"))
+        self.assertEqual(safe["narration_evidence_lost"], [])
+        applied = json.loads(self.cli("tune", self.job, "--keep", "1.335-5.900", "--json"))
+        self.assertEqual(applied["narration_evidence_lost"], unsafe["narration_evidence_lost"])
+        self.assertFalse(read_json(self.job / "script.json")["segments"][0]["enabled"])
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        self.assertEqual((self.job / "subtitles.srt").read_text().strip(), "")
+        self.assertFalse(any(stream["codec_type"] == "subtitle" for stream in
+                             ffprobe_json(self.job / "final.mp4")["streams"]))
+        self.cli("qa", self.job, "--strict", "--json")
+
+        # Simulate an existing cut saved before the preview checked native timestamps.
+        atomic_write_json(self.job / "script.json", script)
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
+        self.assertEqual(checks["cut_frame_timing"]["status"], "pass")
+        self.assertEqual(checks["narration_cut_evidence"]["status"], "fail")
+        self.assertEqual(checks["narration_cut_evidence"]["details"]["lost"], unsafe["narration_evidence_lost"])
+
+    def test_resume_anchors_audio_and_subtitles_to_the_cited_second_occurrence(self) -> None:
+        source = self.job.parent / "repeated-action.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
+            "testsrc2=size=320x180:rate=24000/1001:duration=6", "-c:v", "libx264", source,
+        ], timeout=30)
+        fact = "The pattern moves."
+        self.analyze_scene.return_value = {"summary": fact, "timed_actions": [{
+            "text": fact, "start": start, "end": end, "from_frame": 1, "to_frame": 2,
+            "motion_evidence": {"before": start, "after": end},
+        } for start, end in ((.209, .834), (1.335, 1.919))]}
+        self.cli("analyze", source, "--workdir", self.job, "--content-language", "en")
+        shutil.copyfile(self.voice, self.job / "voice.wav")
+        atomic_write_json(self.job / "script.json", {"content_language": "en", "segments": [{
+            "id": 1, "text": fact, "scene_ids": [1], "audio_override": "voice.wav", "action_evidence": {
+                "narration": fact, "witnesses": [{
+                    "scene_id": 1, "claim": "the pattern moves", "fact": fact, "start": 1.335, "end": 1.919,
+                }],
+            },
+        }]})
+        self.cli("tune", self.job, "--keep", "0-0.900,1.334-5.900")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        segment, = read_json(self.job / "timeline.json")["segments"]
+        self.assertEqual(segment["start"], .900)
+        self.assertIn("00:00:00,900 --> 00:00:03,900", (self.job / "subtitles.srt").read_text())
+        with wave.open(str(self.job / "narration.wav"), "rb") as track:
+            samples = memoryview(track.readframes(track.getnframes())).cast("h")
+            onset = next(index for index, value in enumerate(samples) if abs(value) > 100)
+            self.assertAlmostEqual(onset / track.getframerate(), .900, delta=.015)
+        qa = json.loads(self.cli("qa", self.job, "--strict", "--json"))
+        timing = next((check for check in qa["checks"] if check["id"] == "narration_evidence_timing"), None)
+        self.assertIsNotNone(timing)
+        assert timing is not None
+        self.assertEqual(timing["status"], "pass")
+
+        manifest = read_json(self.job / "manifest.json")
+        manifest["artifact_inputs"]["tts"].pop("narration_timing", None)
+        atomic_write_json(self.job / "manifest.json", manifest)
+        status = json.loads(self.cli("status", self.job, "--json"))
+        self.assertEqual(status["next_stage"], "tts")
+        resumed = json.loads(self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa", "--json"))
+        self.assertEqual(resumed["stages_executed"], ["tts", "subtitles", "mix", "render"])
+
+        self.cli("tune", self.job, "--segment", "1", "--start", ".300")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        locked, = read_json(self.job / "timeline.json")["segments"]
+        self.assertEqual(locked["start"], .300)
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
+        self.assertEqual(checks["narration_cut_evidence"]["status"], "pass")
+        self.assertEqual(checks["narration_evidence_timing"]["status"], "warn")
+
+        self.cli("tune", self.job, "--segment", "1", "--start", "auto", "--keep", "0-0.900,1.334-3.900")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
+        self.assertEqual(checks["narration_evidence_timing"]["details"]["tail_overruns"], [{
+            "segment_id": 1, "end": 3.9, "edit_end": 3.466,
+        }])
+
+    def test_generated_repeated_action_lines_follow_their_own_source_occurrences(self) -> None:
+        fact = "She jumps, then lands."
+        self.analyze_scene.return_value = {"summary": "The same athlete is visible.", "timed_actions": [{
+            "text": fact, "start": active, "end": after, "from_frame": 1, "to_frame": 2,
+            "phase_evidence": {"before": before, "active": active, "after": after, "context_end": context,
+                               "observations": ["Approach.", "Airborne.", "On the ground."], "identity": "Same athlete."},
+        } for before, active, after, context in ((.5, .75, 1., 3.25), (3., 3.25, 3.5, 5.75))]}
+        self.cli("analyze", self.source, "--workdir", self.job, "--content-language", "en")
+        config = self.job.parent / "repeated-action-narration.toml"
+        config.write_text("script_oral_polish = false\n", encoding="utf-8")
+        responses = ([{"scene_ids": [1], "text": fact}], [{"id": 1, "evidence": [fact]}])
+        with (
+            patch("reachreel.pipeline.orchestrator.generate_script", new=generate_script),
+            patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=map(json.dumps, responses)),
+        ):
+            self.cli("script", self.job, "--config", config)
+        segments = read_json(self.job / "script.json")["segments"]
+        self.assertEqual([line["text"] for line in segments], [fact, fact])
+        self.assertEqual([
+            {(row["start"], row["end"]) for row in line["action_evidence"]["witnesses"]} for line in segments
+        ], [{(.5, 1.)}, {(3., 3.5)}])
+        recorded = self.job.parent / "one-second.wav"
+        run([ffmpeg_bin(), "-v", "error", "-i", self.voice, "-t", "1", recorded], timeout=30)
+        self.cli("import", self.job, "--segment-audio", f"1={recorded}", "--segment-audio", f"2={recorded}")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        timeline = read_json(self.job / "timeline.json")["segments"]
+        self.assertEqual([line["start"] for line in timeline if line.get("enabled", True)], [1., 3.5])
+        subtitles = (self.job / "subtitles.srt").read_text(encoding="utf-8")
+        self.assertIn("00:00:01,000 --> 00:00:02,000", subtitles)
+        self.assertIn("00:00:03,500 --> 00:00:04,500", subtitles)
+        self.cli("qa", self.job, "--strict")
+        preview = json.loads(self.cli("tune", self.job, "--keep", ".6-6", "--dry-run", "--json"))
+        self.assertEqual({row["segment_id"] for row in preview["narration_evidence_lost"]}, {1})
+
+    def test_generated_sentences_follow_separate_actions_and_manual_compound_lines_are_flagged(self) -> None:
+        first, second = "The cup is set down.", "The hand moves again."
+        self.analyze_scene.return_value = {"summary": first, "timed_actions": [
+            {"text": first, "start": 1., "end": 1.5, "from_frame": 1, "to_frame": 2,
+             "placement_evidence": {"support": "table", "rest_confirmed_at": 1.667}},
+            {"text": second, "start": 4., "end": 4.75, "from_frame": 3, "to_frame": 4,
+             "motion_evidence": {"before": 4., "after": 4.75}},
+        ]}
+        self.cli("analyze", self.source, "--workdir", self.job, "--content-language", "en")
+        config = self.job.parent / "sentence-anchors.toml"
+        config.write_text("script_oral_polish = false\n", encoding="utf-8")
+        replies = [
+            [{"scene_ids": [1], "text": first + " " + second}],
+            [{"id": 1, "evidence": [first, second]}],
+        ]
+        with (
+            patch("reachreel.pipeline.orchestrator.generate_script", new=generate_script),
+            patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=map(json.dumps, replies)),
+        ):
+            self.cli("script", self.job, "--config", config)
+        script = read_json(self.job / "script.json")
+        self.assertEqual([segment["text"] for segment in script["segments"]], [first, second])
+        recorded = self.job.parent / "one-second.wav"
+        run([ffmpeg_bin(), "-v", "error", "-i", self.voice, "-t", "1", recorded], timeout=30)
+        self.cli("import", self.job, "--segment-audio", f"1={recorded}", "--segment-audio", f"2={recorded}")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        qa = json.loads(self.cli("qa", self.job, "--strict", "--json"))
+        timeline = read_json(self.job / "timeline.json")["segments"]
+        self.assertEqual([line["start"] for line in timeline], [1.5, 4.])
+        self.assertIn("00:00:04,000 --> 00:00:05,000", (self.job / "subtitles.srt").read_text())
+        self.assertEqual(next(row["status"] for row in qa["checks"] if row["id"] == "narration_evidence_timing"), "pass")
+
+        narration = first + " " + second
+        combined = self.job.parent / "manual-compound.json"
+        atomic_write_json(combined, {"content_language": "en", "segments": [{
+            "id": 1, "scene_ids": [1], "text": narration, "action_evidence": {
+                "narration": narration,
+                "witnesses": [line["action_evidence"]["witnesses"][0] for line in script["segments"]],
+            },
+        }]})
+        self.cli("import", self.job, "--script", combined, "--segment-audio", f"1={recorded}")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        self.assertEqual([line["text"] for line in read_json(self.job / "script.json")["segments"]], [narration])
+        self.cli("qa", self.job, "--strict", "--json", expected=1)
+        checks = {row["id"]: row for row in read_json(self.job / "qa.json")["checks"]}
+        conflict, = checks["narration_evidence_timing"]["details"]["disjoint_clauses"]
+        self.assertEqual(conflict["segment_id"], 1)
+        self.assertEqual(list(conflict["clause_windows"].values()), [[[1.5, 1.667]], [[4., 4.75]]])
+
+    def test_suggest_cuts_checks_video_holds_and_protects_audible_source_edges(self) -> None:
+        silent = self.job.parent / "holds.mp4"
+        audible = self.job.parent / "audible holds.mp4"
+        audible_head = self.job.parent / "audible head.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", self.source, "-t", "7",
+            "-vf", "trim=duration=3,tpad=start_mode=clone:start_duration=2:stop_mode=clone:stop_duration=2",
+            "-c:v", "libx264", silent,
+        ], timeout=30)
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", silent, "-f", "lavfi", "-i", "sine=duration=7",
+            "-c:v", "copy", "-c:a", "aac", audible,
+        ], timeout=30)
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", audible, "-af", "volume=0:enable='gte(t,1)'",
+            "-c:v", "copy", "-c:a", "aac", audible_head,
+        ], timeout=30)
+        self.analyze_scene.return_value = {"summary": "The pattern moves.", "timed_actions": [{
+            "text": "The pattern moves.", "start": 2.3, "end": 4.7, "from_frame": 1, "to_frame": 2,
+            "motion_evidence": {"before": 2.3, "after": 4.7},
+        }]}
+        results = {}
+        for source in (silent, audible, audible_head):
+            with self.subTest(source=source):
+                job = self.job.parent / source.stem
+                analysis = json.loads(self.cli("analyze", source, "--workdir", job, "--suggest-cuts", "--json"))
+                tune = json.loads(self.cli("tune", job, "--suggest-cuts", "--json"))
+                self.assertEqual(tune["cut_suggestions"], analysis["cut_suggestions"])
+                self.assertEqual(tune["source_revision"], analysis["source_revision"])
+                self.assertFalse((job / "cuts.json").exists())
+                results[source] = tune
+        cut_result = results[silent]
+        head, tail = cut_result["cut_suggestions"]
+        self.assertEqual((head["reason"], tail["reason"]), ("stationary_leadin", "stationary_tail"))
+        self.assertLess(head["end"], 1.6)
+        self.assertGreater(tail["start"], 5.5)
+        self.assertGreater(cut_result["seconds_saved"], 2)
+        self.assertEqual(results[audible]["cut_suggestions"], [])
+        self.assertIsNone(results[audible]["proposed_cuts"])
+        quiet_tail, = results[audible_head]["cut_suggestions"]
+        self.assertEqual(quiet_tail["reason"], "stationary_tail")
+        complete = self.analyze_scene.return_value
+        for note, start, end, expected in (
+            ("head", .333, 1.25, ["tail"]),
+            ("tail", 5.833, 6.5, ["head"]),
+        ):
+            with self.subTest(frame_fact=note):
+                job = self.job.parent / f"frame-fact-{note}"
+                result = {**complete, "frame_facts": [{
+                    "text": "The color bars are visible.", "start": start, "end": end,
+                }]}
+                with patch("reachreel.engines.vlm.analyze_scene", return_value=result):
+                    preview = json.loads(self.cli("analyze", silent, "--workdir", job, "--suggest-cuts", "--json"))
+                self.assertFalse((job / "script.json").exists())
+                self.assertEqual([row["id"] for row in preview["cut_suggestions"]], expected)
+        for name, track, expected in (
+            ("uncertain-head", [(0.5, "tracking_lost"), (1.75, "reappeared")], ["tail"]),
+            ("uncertain-tail", [(5.25, "occluded")], ["head"]),
+            ("recovered-before-tail", [(4.85, "tracking_lost"), (5.0, "reappeared")], ["head", "tail"]),
+        ):
+            with self.subTest(visibility=name):
+                job = self.job.parent / name
+                visibility = {"target": "pattern", "anchor_frame": 1, "observations": [], "short_track": [
+                    {"time": time, "state": state} for time, state in track
+                ]}
+                with patch("reachreel.engines.vlm.analyze_scene", return_value={**complete, "visibility": visibility}):
+                    partial = json.loads(self.cli("analyze", silent, "--workdir", job, "--suggest-cuts", "--json"))
+                self.assertEqual([row["id"] for row in partial["cut_suggestions"]], expected)
+                if name == "recovered-before-tail":
+                    _, recovered_tail = partial["cut_suggestions"]
+                    self.assertGreaterEqual(recovered_tail["start"], 6.0)
+                    self.assertEqual(recovered_tail["evidence"]["protected_visibility"], [[4.85, 5.0]])
+        self.assertEqual(quiet_tail["evidence"]["audio"], "silent_below_minus_50_db")
+
+        job = self.job.parent / silent.stem
+        preview_file = self.job.parent / "approved-preview.json"
+        contract = json.loads(self.cli("contract", "--json"))["workflows"]["analyze_and_deliver"]
+        values = {"<video>": str(silent), "<workdir>": str(job), "<scene_id>": "1",
+                  "<preview_file>": str(preview_file), "<cut_id>": head["id"]}
+
+        def argv(name: str) -> list[str]:
+            return [values.get(word, word) for word in contract["steps"][name]["argv"]]
+
+        def execute(name: str, *options: str) -> dict:
+            result = json.loads(self.cli(*argv(name), *options))
+            self.assertTrue(set(contract["steps"][name]["json_fields"]) <= result.keys(), name)
+            return result
+
+        tail_job = self.job.parent / audible_head.stem
+        tail_preview = self.job.parent / "tail-preview.json"
+        atomic_write_json(tail_preview, results[audible_head])
+        tail_argv = {"<workdir>": str(tail_job), "<cut_id>": quiet_tail["id"], "<preview_file>": str(tail_preview)}
+        tail_review = json.loads(self.cli(*(tail_argv.get(word, word) for word in contract["steps"]["review_cut"]["argv"])))
+        self.assertTrue(tail_review["source_audio"])
+        self.assertEqual(tail_review["removed_source_range"], [quiet_tail["start"], quiet_tail["end"]])
+        self.assertIsNone(tail_review["after"]["join_time"])
+        for excerpt in (tail_review["before"], tail_review["after"]):
+            self.assertTrue(any(stream["codec_type"] == "audio" for stream in ffprobe_json(Path(excerpt["path"]))["streams"]))
+            self.assertAlmostEqual(excerpt["duration"], excerpt["planned_duration"], delta=0.060)
+        self.assertFalse((tail_job / "cuts.json").exists())
+
+        self.assertEqual(Path(execute("analyze")["output"]), job / "scenes.json")
+        self.assertTrue(Path(execute("evidence")["index"]).is_file())
+        shutil.copyfile(self.voice, job / "edge-voice.wav")
+        script_path = job / "script.json"
+        atomic_write_json(script_path, {"content_language": "en", "segments": [{
+            "id": 1, "scene_ids": [1], "text": "The pattern moves.", "start_override": 2,
+            "audio_override": "edge-voice.wav",
+        }]})
+        combined = execute("suggest_cuts")
+        self.assertEqual(combined["narration_timing"]["status"], "conflict")
+        atomic_write_json(preview_file, combined)
+        self.assertTrue(execute("preview_selection")["can_apply"])
+        both = execute("preview_selection", "--accept-cut", tail["id"])
+        self.assertFalse(both["can_apply"])
+        self.assertFalse((job / "cuts.json").exists())
+        script_path.unlink()
+
+        with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
+            self.assertEqual(execute("script")["narration_status"], "no_grounded_narration")
+        manifest = job / "manifest.json"
+        before = sha1_file(manifest)
+        preview = execute("suggest_cuts")
+        atomic_write_json(preview_file, preview)
+        dry = execute("preview_selection")
+        self.assertEqual(dry["accepted_cut_ids"], ["head"])
+        self.assertFalse((job / "cuts.json").exists())
+        self.assertEqual(sha1_file(manifest), before)
+        self.assertTrue(Path(execute("review_cut")["index"]).is_file())
+        committed = execute("accept_selection")
+        self.assertEqual(committed["cuts"]["clips"], [{"id": 1, "start": head["end"], "end": 7.0}])
+        self.assertIn("cuts_revision", self.cli(*argv("accept_selection")[:-1], expected=1))
+        delivered = execute("resume", "--no-bgm")
+        self.assertTrue(Path(delivered["output"]).is_file())
+        self.assertEqual(execute("qa")["summary"]["exit_code"], 0)
+        delivery_review = execute("review_rendered_cuts")
+        head_review, = delivery_review["items"]
+        self.assertEqual((head_review["kind"], head_review["output_time"]), ("head", 0.0))
+        self.assertIsNone(head_review["before_source_range"])
+        self.assertEqual(head_review["after_source_range"], [head["end"], 7.0])
+        self.assertEqual(head_review["output_range"], [0.0, 1.0])
+        self.assertTrue(Path(head_review["path"]).is_file())
+        self.cli("tune", job, "--undo")
+        self.assertFalse((job / "cuts.json").exists())
+
+    def test_suggest_cuts_can_shorten_the_silent_remainder_of_an_audible_tail(self) -> None:
+        footage = self.job.parent / "audible-tail.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", self.source, "-f", "lavfi", "-i", "sine=duration=0.25",
+            "-filter_complex",
+            ("[0:v]trim=end=2,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=5.5[v];"
+             "[1:a]adelay=4250,apad[audio]"),
+            "-map", "[v]", "-map", "[audio]", "-c:v", "libx264", "-c:a", "aac", "-t", "7.5", footage,
+        ], timeout=30)
+        self.analyze_scene.return_value = {"summary": "The pattern moves and stops.", "timed_actions": [{
+            "text": "The pattern moves.", "start": .25, "end": 1.75, "from_frame": 1, "to_frame": 2,
+            "motion_evidence": {"before": .25, "after": 1.75},
+        }]}
+        options = (footage, "--workdir", self.job, "--content-language", "en")
+        preview = json.loads(self.cli("analyze", *options, "--suggest-cuts", "--json"))
+        tail, = preview["cut_suggestions"]
+        self.assertEqual(tail["id"], "tail")
+        self.assertGreaterEqual(tail["start"], 5.0)
+        self.assertGreater(tail["seconds_saved"], 2)
+
+    def test_suggest_cuts_keeps_a_local_sound_and_review_item_inside_a_long_pause(self) -> None:
+        fixture = self.job.parent / "local-protection.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", self.source, "-f", "lavfi", "-i", "sine=duration=0.25",
+            "-filter_complex",
+            ("[0:v]split=2[a][b];[a]trim=end=1.5,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=6.8[hold];"
+             "[b]trim=start=1.5:end=3,setpts=PTS-STARTPTS[next];[hold][next]concat=n=2:v=1:a=0[v];"
+             "[1:a]adelay=4850,apad[audio]"),
+            "-map", "[v]", "-map", "[audio]", "-c:v", "libx264", "-c:a", "aac", "-shortest", fixture,
+        ], timeout=30)
+        self.analyze_scene.return_value = {"summary": "The pattern moves twice.", "timed_actions": [{
+            "text": "The pattern moves.", "start": start, "end": end, "from_frame": 1, "to_frame": 2,
+            "motion_evidence": {"before": start, "after": end},
+        } for start, end in ((.25, 1.25), (8.5, 9.25))]}
+        config = self.job.parent / "analysis.toml"
+        config.write_text("max_scene_seconds = 12\n", encoding="utf-8")
+        options = (fixture, "--workdir", self.job, "--content-language", "en", "--config", config)
+        preview = json.loads(self.cli("analyze", *options, "--suggest-cuts", "--json"))
+        first, second = preview["cut_suggestions"]
+        self.assertEqual((first["reason"], second["reason"]), ("stationary_pause", "stationary_pause"))
+        self.assertLessEqual(first["end"], 4.35)
+        self.assertGreaterEqual(second["start"], 5.60)
+        self.assertGreater(preview["seconds_saved"], 3)
+
+        path = self.job / "scenes.json"
+        data = json.loads(path.read_text())
+        data["scenes"][0]["timed_actions"].append({
+            "text": "A possible movement is under review.", "start": 3.25, "end": 3.65,
+            "from_frame": 1, "to_frame": 2, "cut_review": {"peak": 3.45, "residual": 4.0},
+        })
+        atomic_write_json(path, data)
+        preview = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        first, second = preview["cut_suggestions"]
+        self.assertLessEqual(first["end"], 2.75)
+        self.assertGreaterEqual(second["start"], 5.60)
+        self.assertEqual(first["evidence"]["protected_in_pause"], [[3.25, 3.65]])
+        saved_preview = self.job.parent / "protected-preview.json"
+        atomic_write_json(saved_preview, preview)
+        trial = json.loads(self.cli("tune", self.job, "--cut-preview", saved_preview, "--accept-cut", first["id"],
+                                    "--accept-cut", second["id"], "--dry-run", "--json"))
+        self.assertTrue(trial["can_apply"])
+        data["scenes"][0]["frame_facts"] = [{
+            "text": "The color bars are visible.", "start": 6.958, "end": 7.208,
+        }]
+        atomic_write_json(path, data)
+        protected = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        first, second = protected["cut_suggestions"]
+        self.assertFalse((self.job / "script.json").exists())
+        self.assertEqual(second["evidence"]["protected_in_pause"], [[3.25, 3.65], [6.958, 7.208]])
+        self.assertLessEqual(second["end"], 6.458)
+
+    def test_trim_black_preserves_fades_without_running_visual_analysis(self) -> None:
+        video = self.job.parent / "fades.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=c=0x505050:s=320x180:r=24:d=4.5",
+            "-vf", "fade=t=in:st=0.75:d=0.75,fade=t=out:st=2.25:d=0.75",
+            "-c:v", "libx264", video,
+        ], timeout=30)
+        self.cli("run", video, "--workdir", self.job, "--only", "probe", "--json")
+        options = ("tune", self.job, "--trim-black", "--json")
+        preview = json.loads(self.cli(*options, "--dry-run"))
+        head, tail = preview["cut_suggestions"]
+        self.assertGreaterEqual(head["end"], .65)
+        self.assertLessEqual(head["end"], .75)
+        self.assertGreaterEqual(tail["start"], 3.0)
+        self.assertLessEqual(tail["start"], 3.1)
+        self.assertFalse((self.job / "cuts.json").exists())
+        applied = json.loads(self.cli(*options))
+        self.assertEqual(applied["cut_suggestions"], preview["cut_suggestions"])
+        kept, = read_json(self.job / "cuts.json")["clips"]
+        self.assertEqual((kept["start"], kept["end"]), (head["end"], tail["start"]))
+        self.analyze_scene.assert_not_called()
+
+    def test_suggest_cuts_measures_and_applies_a_quiet_pause_between_actions(self) -> None:
+        quiet = self.job.parent / "interior-hold.mp4"
+        audible = self.job.parent / "audible-hold.mp4"
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", self.source, "-filter_complex",
+            ("[0:v]split=2[a][b];[a]trim=end=1.5,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=2.8[hold];"
+             "[b]trim=start=1.5:end=3,setpts=PTS-STARTPTS[next];[hold][next]concat=n=2:v=1:a=0"),
+            "-c:v", "libx264", quiet,
+        ], timeout=30)
+        run([
+            ffmpeg_bin(), "-v", "error", "-i", quiet, "-f", "lavfi", "-i", "sine=duration=0.20",
+            "-af", "adelay=2700,apad", "-shortest", "-c:v", "copy", "-c:a", "aac", audible,
+        ], timeout=30)
+        self.analyze_scene.return_value = {"summary": "The pattern moves twice.", "timed_actions": [{
+            "text": fact, "start": start, "end": end, "from_frame": 1, "to_frame": 2,
+            "motion_evidence": {"before": start, "after": end},
+        } for fact, start, end in (
+            ("The pattern moves first.", .25, 1.25), ("The pattern moves again.", 4.5, 5.417)
+        )]}
+        analysis_preview = json.loads(self.cli(
+            "analyze", quiet, "--workdir", self.job, "--content-language", "en", "--suggest-cuts", "--json",
+        ))
+        preview = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(preview["cut_suggestions"], analysis_preview["cut_suggestions"])
+        self.assertEqual([row["reason"] for row in preview["cut_suggestions"]], ["stationary_pause"])
+        pause, = preview["cut_suggestions"]
+        self.assertGreater(pause["seconds_saved"], .75)
+        self.assertGreaterEqual(pause["start"], 1.75)
+        self.assertLessEqual(pause["end"], 4.0)
+        self.assertEqual(pause["evidence"]["protected_actions"], [[.25, 1.25], [4.5, 5.417]])
+        partial_job = self.job.parent / "unavailable-review"
+        with patch("reachreel.engines.vlm.analyze_scene",
+                   return_value={**self.analyze_scene.return_value, "review_failures": 1}):
+            partial = json.loads(self.cli("analyze", quiet, "--workdir", partial_job, "--content-language", "en",
+                                          "--suggest-cuts", "--json"))
+        flag, = partial.get("quality_flags", [])
+        self.assertEqual(flag, {"code": "vlm.review_incomplete", "params": {"scene": 1, "count": 1},
+                                "severity": "warning"})
+        self.assertEqual(read_json(partial_job / "manifest.json")["quality_flags"], [flag])
+        self.assertEqual(read_json(partial_job / "vlm_cache.json")["scenes"], {})
+        self.assertEqual(partial["cut_suggestions"], [])
+        self.assertEqual(json.loads(self.cli("tune", partial_job, "--suggest-cuts", "--json"))["cut_suggestions"], [])
+        self.assertTrue(json.loads(self.cli("evidence", partial_job, "--scene", "1", "--json"))["items"])
+        self.assertTrue(json.loads(self.cli("script", partial_job, "--json"))["ok"])
+        recovered = json.loads(self.cli("analyze", quiet, "--workdir", partial_job, "--content-language", "en",
+                                        "--suggest-cuts", "--json"))
+        self.assertEqual(recovered["quality_flags"], [])
+        self.assertEqual([row["id"] for row in recovered["cut_suggestions"]], [pause["id"]])
+        held_audio = json.loads(self.cli("analyze", audible, "--workdir", self.job.parent / "audible",
+                                        "--suggest-cuts", "--json"))
+        self.assertEqual(held_audio["cut_suggestions"], [])
+        moving = json.loads(self.cli("analyze", self.source, "--workdir", self.job.parent / "moving",
+                                    "--suggest-cuts", "--json"))
+        self.assertEqual(moving["cut_suggestions"], [])
+
+        analysis_path = self.job / "scenes.json"
+        original = analysis_path.read_bytes()
+        analysis = json.loads(original)
+        analysis["scenes"][0]["timed_actions"].append({
+            "text": "A possible movement is under review.", "start": 2.8, "end": 3.1,
+            "from_frame": 1, "to_frame": 2, "cut_review": {"peak": 2.95, "residual": 4.0},
+        })
+        atomic_write_json(analysis_path, analysis)
+        blocked = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(blocked["cut_suggestions"], [])
+        analysis = json.loads(original)
+        analysis["scenes"][0]["visibility"] = {
+            "target": "pattern", "anchor_frame": 1, "observations": [
+                {"frame": 1, "time": 1.20, "state": "visible"},
+                {"frame": 2, "time": 2.20, "state": "tracking_lost"},
+                {"frame": 3, "time": 3.40, "state": "reappeared"},
+            ],
+        }
+        atomic_write_json(analysis_path, analysis)
+        blocked = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(blocked["cut_suggestions"], [])
+        analysis["scenes"][0].pop("visibility")
+        analysis["scenes"][0]["picture_changes"] = [{"time": 2.85, "kind": "flash"}]
+        atomic_write_json(analysis_path, analysis)
+        blocked = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(blocked["cut_suggestions"], [])
+
+        source_scene, = json.loads(original)["scenes"]
+        left_action, right_action = source_scene["timed_actions"]
+        left_scene = {**source_scene, "end": 3.2, "source_end_kind": "analysis_window", "timed_actions": [left_action]}
+        right_scene = {**source_scene, "id": 2, "start": 3.2, "source_start_kind": "analysis_window",
+                       "timed_actions": [right_action]}
+        split_analysis = {**json.loads(original), "scenes": [left_scene, right_scene]}
+        atomic_write_json(analysis_path, split_analysis)
+        split_preview = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(len(split_preview["cut_suggestions"]), 1)
+        split_pause, = split_preview["cut_suggestions"]
+        self.assertEqual(split_pause["id"], pause["id"])
+        self.assertEqual(split_pause["evidence"]["scene_ids"], [1, 2])
+        right_scene["source_start_kind"] = "picture_change"
+        atomic_write_json(analysis_path, split_analysis)
+        blocked = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(blocked["cut_suggestions"], [])
+        analysis_path.write_bytes(original)
+
+        preview_file = self.job.parent / "interior-preview.json"
+        voice = self.job / "locked-voice.wav"
+        run([ffmpeg_bin(), "-v", "error", "-i", self.voice, "-t", "1", voice], timeout=30)
+        script_path = self.job / "script.json"
+        script = {"content_language": "en", "segments": [{
+            "id": 1, "text": "The pattern moves twice.", "scene_ids": [1], "start_override": 2,
+            "audio_override": "locked-voice.wav",
+        }]}
+        atomic_write_json(script_path, script)
+        saved_preview = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(saved_preview["narration_timing"]["status"], "checked")
+        atomic_write_json(preview_file, saved_preview)
+        shutil.copyfile(self.voice, voice)
+        preview = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(preview.get("narration_timing", {}).get("status"), "conflict")
+        before = sha1_file(self.job / "manifest.json")
+        options = ("tune", self.job, "--cut-preview", preview_file, "--accept-cut", pause["id"])
+        trial = json.loads(self.cli(*options, "--dry-run", "--json"))
+        self.assertFalse(trial["can_apply"])
+        self.assertEqual(trial["narration_timing"], preview["narration_timing"])
+        conflict, = trial["narration_timing"]["conflicts"]
+        self.assertEqual((conflict["kind"], conflict["segment_id"], conflict["end"]), ("tail_overrun", 1, 5.0))
+        self.assertIn("narration", self.cli(*options, expected=1))
+        self.assertFalse((self.job / "cuts.json").exists())
+        self.assertEqual(sha1_file(self.job / "manifest.json"), before)
+
+        script["segments"].append({"id": 2, "text": "Another line.", "scene_ids": [1]})
+        atomic_write_json(script_path, script)
+        partial = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))["narration_timing"]
+        self.assertEqual(partial["status"], "conflict")
+        self.assertEqual(partial["unmeasured_segment_ids"], [2])
+
+        script["segments"].pop()
+        script["segments"][0].pop("audio_override")
+        atomic_write_json(script_path, script)
+        unmeasured = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))["narration_timing"]
+        self.assertEqual(unmeasured["status"], "unmeasured")
+        self.assertEqual(unmeasured["unmeasured_segment_ids"], [1])
+        self.cli("tts", self.job, "--tts", "say")
+        measured = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))["narration_timing"]
+        self.assertEqual(measured["conflicts"], trial["narration_timing"]["conflicts"])
+        script_path.unlink()
+
+        with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
+            self.cli("script", self.job)
+        preview = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        atomic_write_json(preview_file, preview)
+        before = sha1_file(self.job / "manifest.json")
+        options = ("tune", self.job, "--cut-preview", preview_file, "--accept-cut", pause["id"], "--json")
+        trial = json.loads(self.cli(*options, "--dry-run"))
+        self.assertEqual(trial["cuts"], preview["proposed_cuts"])
+        self.assertFalse((self.job / "cuts.json").exists())
+        self.assertEqual(sha1_file(self.job / "manifest.json"), before)
+        review_args = ("evidence", self.job, "--cut-preview", preview_file, "--cut-id", pause["id"])
+        review = json.loads(self.cli(*review_args, "--json"))
+        self.assertFalse((self.job / "cuts.json").exists())
+        self.assertEqual(review["removed_source_range"], [pause["start"], pause["end"]])
+        self.assertEqual(review["after"]["join_time"], 1.0)
+        self.assertEqual(review["after"]["kept_source_ranges"][0][1], pause["start"])
+        self.assertEqual(review["after"]["kept_source_ranges"][1][0], pause["end"])
+        for name in ("before", "after"):
+            clip = Path(review[name]["path"])
+            self.assertTrue(clip.is_file())
+            self.assertAlmostEqual(ffprobe_duration(clip), review[name]["planned_duration"], delta=.060)
+        self.assertEqual(read_json(Path(review["index"])), review)
+        manifest = read_json(self.job / "manifest.json")
+        self.assertTrue(any(row["index"] == review["index"] for row in manifest["cut_review_evidence"].values()))
+        applied = json.loads(self.cli(*options))
+        self.assertEqual(applied["cuts"], trial["cuts"])
+        kept = applied["cuts"]["clips"]
+        self.assertEqual([clip["id"] for clip in kept], [1, 2])
+        self.assertEqual((kept[0]["end"], kept[1]["start"]), (pause["start"], pause["end"]))
+        self.assertIn("cuts_revision", self.cli(*options[:-1], expected=1))
+        self.assertIn("cuts_revision", self.cli(*review_args, expected=1))
+        updated = json.loads(self.cli("tune", self.job, "--suggest-cuts", "--json"))
+        self.assertEqual(updated["cut_suggestions"], [])
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--no-qa")
+        qa = json.loads(self.cli("qa", self.job, "--strict", "--json"))
+        self.assertEqual(next(check["status"] for check in qa["checks"] if check["id"] == "cut_frame_timing"), "pass")
+        delivery_args = ("evidence", self.job, "--rendered-cuts", "--json")
+        movie = self.job / "final.mp4"
+        digest = sha1_file(movie)
+        delivery_review = json.loads(self.cli(*delivery_args))
+        self.assertEqual(Path(delivery_review["rendered"]), movie)
+        self.assertEqual(read_json(Path(delivery_review["index"])), delivery_review)
+        self.assertEqual(read_json(self.job / "manifest.json")["rendered_cut_evidence"]["index"],
+                         delivery_review["index"])
+        join, = delivery_review["items"]
+        self.assertEqual(join["kind"], "join")
+        self.assertEqual(join["before_source_range"], [kept[0]["start"], pause["start"]])
+        self.assertEqual(join["after_source_range"], [pause["end"], kept[1]["end"]])
+        self.assertEqual(join["output_time"], pause["start"])
+        self.assertEqual(join["output_range"], [round(pause["start"] - 1, 3), round(pause["start"] + 1, 3)])
+        self.assertAlmostEqual(ffprobe_duration(Path(join["path"])), 2.0, delta=.060)
+        self.assertTrue(join["has_audio"])
+        self.assertFalse(any(stream["codec_type"] == "audio" for stream in ffprobe_json(quiet)["streams"]))
+        self.assertEqual(sha1_file(movie), digest)
+        self.assertEqual(json.loads(self.cli(*delivery_args)), delivery_review)
+
+        self.cli("tune", self.job, "--undo")
+        self.assertIn("reachreel render", self.cli(*delivery_args[:-1], expected=1))
+        self.assertEqual(sha1_file(movie), digest)
+
     def test_qa_rejects_old_video_after_upstream_artifacts_change(self) -> None:
         final = self._render_job()
+        delivery = json.loads(self.cli("evidence", self.job, "--rendered-cuts", "--json"))
+        self.assertEqual(delivery["items"], [])
+        self.assertTrue(Path(delivery["index"]).is_file())
         old_final = sha1_file(final)
         self.cli("qa", self.job, "--strict")
         script = self.job / "script.json"
@@ -146,6 +994,7 @@ class ResumeTest(unittest.TestCase):
                 self.assertEqual(report["summary"]["status"], "fail")
                 self.assertTrue(any("reachreel render" in check["message"] for check in report["checks"]))
         self.cli("render", self.job, "--no-burn")
+        self.assertNotIn("rendered_cut_evidence", read_json(self.job / "manifest.json"))
         self.cli("qa", self.job, "--strict")
 
     def test_failed_rerender_preserves_the_previous_movie_and_qa(self) -> None:
@@ -277,6 +1126,143 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(Path(self.cli("script", self.job)), self.job / "script.json")
         self.assertTrue((self.job / "script.json").is_file())
 
+    def test_frame_fact_uses_source_witnesses_for_narration_and_cut_preview(self) -> None:
+        fact = "The colored pattern is visible."
+        self.analyze_scene.return_value = {"frame_facts": [{"text": fact, "start": 2., "end": 5.5}]}
+        self.cli("analyze", self.source, "--workdir", self.job, "--content-language", "en", "--tts", "say")
+        atomic_write_json(self.job / "script.json", {"content_language": "en", "segments": [{
+            "id": 1, "scene_ids": [1], "text": fact, "action_evidence": {"narration": fact, "witnesses": [{
+                "scene_id": 1, "claim": "the colored pattern is visible", "fact": fact,
+                "kind": "frame_fact", "start": 2., "end": 5.5,
+            }]},
+        }]})
+        report = json.loads(self.cli("evidence", self.job, "--scene", "1", "--json"))
+        item, = report["items"]
+        self.assertEqual(item["kind"], "frame_fact")
+        self.assertEqual([frame["decoded_seconds"] for frame in item["frames"]], [2., 5.5])
+        rejected = json.loads(self.cli("tune", self.job, "--keep", "0-5.5", "--dry-run", "--json"))
+        self.assertEqual(rejected["narration_evidence_lost"][0]["segment_id"], 1)
+        self.cli("tune", self.job, "--keep", "1-6", "--json")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--qa-strict")
+        self.assertEqual(read_json(self.job / "timeline.json")["segments"][0]["start"], 1.)
+        self.assertIn("00:00:01,000", (self.job / "subtitles.srt").read_text())
+        self.assertTrue(read_json(self.job / "qa.json")["summary"]["strict"])
+
+    def test_short_action_uses_retained_follow_through_after_a_cut(self) -> None:
+        claim = "The pattern turns, then moves left."
+        self.analyze_scene.return_value = {"timed_actions": [{
+            "text": claim, "subject": "pattern", "start": 1.5, "end": 1.75, "from_frame": 1, "to_frame": 2,
+            "phase_evidence": {"before": 1.25, "active": 1.5, "after": 1.75, "context_end": 5.75,
+                               "observations": ["moves right", "turns", "moves left"], "identity": "same colors"},
+        }]}
+        self.cli("analyze", self.source, "--workdir", self.job, "--content-language", "en", "--tts", "say")
+        atomic_write_json(self.job / "script.json", {"content_language": "en", "segments": [{
+            "id": 1, "scene_ids": [1], "text": claim, "action_evidence": {"narration": claim, "witnesses": [{
+                "scene_id": 1, "claim": part, "fact": claim, "start": 1.25, "end": 1.75,
+            } for part in ("the pattern turns", "then moves left")]},
+        }]})
+        report = json.loads(self.cli("evidence", self.job, "--scene", "1", "--json"))
+        item, = report["items"]
+        self.assertEqual(item["kind"], "phase_evidence")
+        self.assertEqual([frame["decoded_seconds"] for frame in item["frames"]], [1.25, 1.5, 1.75])
+        unsafe = json.loads(self.cli("tune", self.job, "--keep", "1.5-6", "--dry-run", "--json"))
+        self.assertEqual(unsafe["narration_evidence_lost"][0]["segment_id"], 1)
+        self.cli("tune", self.job, "--keep", "1-5.75", "--json")
+        self.cli("resume", self.job, "--asr", "none", "--no-bgm", "--no-burn", "--qa-strict")
+        line, = read_json(self.job / "timeline.json")["segments"]
+        self.assertEqual((line["start"], line["end"]), (.75, 3.75))
+        self.assertEqual(len(line["action_evidence"]["witnesses"]), 2)
+        self.assertEqual(read_json(self.job / "qa.json")["summary"]["status"], "pass")
+
+    def test_evidence_exports_saved_source_frames_without_reanalyzing(self) -> None:
+        self.analyze_scene.return_value = {
+            "summary": "A moving test pattern.",
+            "timed_actions": [{
+                "text": "The pattern starts moving.", "start": .417, "end": 1.5,
+                "from_frame": 1, "to_frame": 2,
+                "refinement": {"start": {"before": .417, "after": .458, "evidence": "The pattern moves."},
+                               "end": {"before": 1.417, "after": 1.430, "evidence": "The pattern stops."}},
+            }, {
+                "text": "The object is set down on the board.", "start": .5, "end": .958,
+                "from_frame": 1, "to_frame": 2,
+                "placement_evidence": {"support": "board", "rest_confirmed_at": 1.208},
+            }, {
+                "text": "The object is lifted clear of its support.", "start": .542, "end": .667,
+                "from_frame": 1, "to_frame": 2,
+                "lift_evidence": {"support": "board", "supported_at": .333},
+            }],
+            "visibility": {
+                "target": "pattern", "anchor_frame": 1, "observations": [],
+                "short_track": [{"time": 2.0, "state": "tracking_lost"}, {"time": 2.5, "state": "occluded"},
+                                {"time": 3.0, "state": "reappeared"}],
+            },
+            "entities": [
+                {"id": "0.000:1", "label": "tool", "kind": "object",
+                 "observations": [{"time": .417, "box": [40, 180, 250, 480], "localization": {
+                     "coarse_box": [40, 180, 250, 480], "box": [50, 190, 240, 470], "method": "whole_frame",
+                 }}]},
+                {"id": "0.000:2", "label": "board", "kind": "object",
+                 "observations": [{"time": .417, "box": [220, 380, 650, 710]},
+                                  {"time": .458, "box": [220, 380, 650, 710]}]},
+                {"id": "0.000:3", "label": "idle drill", "kind": "object",
+                 "observations": [{"time": .458, "box": [680, 50, 890, 290]}]},
+            ],
+            "entity_event_candidates": [{
+                "text": "A tool meets the board.", "start": .417, "end": .458,
+                "participants": [{"entity_id": "0.000:1", "role": "tool"},
+                                 {"entity_id": "0.000:2", "role": "affected"}],
+                "contact_observations": [{"time": .417, "tool_id": "0.000:1", "affected_id": "0.000:2",
+                                          "point": [230, 430]}],
+            }],
+        }
+        self.cli("analyze", self.source, "--workdir", self.job)
+        self.analyze_scene.reset_mock()
+        report = json.loads(self.cli("evidence", self.job, "--scene", "1", "--json"))
+        self.analyze_scene.assert_not_called()
+        items = {row["kind"]: row for row in report["items"]}
+        contract = json.loads(self.cli("contract", "--json"))["workflows"]["analyze_and_deliver"]["evidence"]
+        self.assertEqual(contract.get("action_status_field"), "items[].action_status")
+        start = items["action_start"]
+        self.assertEqual(start["action_status"], "review_only")
+        self.assertEqual([frame["decoded_seconds"] for frame in start["frames"]], [.417, .458])
+        self.assertTrue(Path(start["image"]).is_file())
+        self.assertIsNone(items["action_end"]["image"])
+        self.assertEqual(items["action_end"]["frames"][1]["status"], "unavailable")
+        movement = items["placement_motion"]
+        self.assertEqual(movement["action_status"], "confirmed")
+        self.assertEqual([frame["decoded_seconds"] for frame in movement["frames"]], [.5, .958])
+        self.assertTrue(Path(movement["image"]).is_file())
+        self.assertEqual([frame["decoded_seconds"] for frame in items["placement_rest"]["frames"]], [.958, 1.208])
+        lift = items["lift_evidence"]
+        self.assertEqual(lift["action_status"], "confirmed")
+        self.assertEqual([frame["decoded_seconds"] for frame in lift["frames"]], [.333, .667])
+        self.assertEqual(lift["support"], "board")
+        self.assertEqual([frame["decoded_seconds"] for frame in items["visibility_return"]["frames"]], [2.5, 3.0])
+        self.assertNotIn("action_status", items["visibility_return"])
+        self.assertEqual(items["tracking_lost"]["frames"][0]["decoded_seconds"], 2.0)
+        self.assertEqual(contract["entity_box_field"], "items[].frames[].entities")
+        overview = items["entity_observations"]
+        self.assertEqual([frame["decoded_seconds"] for frame in overview["frames"]], [.417, .458])
+        self.assertEqual([item["label"] for item in overview["frames"][1]["entities"]], ["board", "idle drill"])
+        candidate = items["entity_event_review"]
+        self.assertEqual(candidate["action_status"], "review_only")
+        self.assertEqual([row["role"] for frame in candidate["frames"] for row in frame["entities"]], [
+            "tool", "affected", "affected",
+        ])
+        self.assertEqual(candidate["frames"][0]["contact_points"][0]["point"], [230, 430])
+        self.assertNotIn("contact_points", candidate["frames"][1])
+        self.assertEqual(candidate["frames"][0]["entities"][0]["box"], [50, 190, 240, 470])
+        self.assertEqual(candidate["frames"][0]["entities"][0]["localization"]["coarse_box"], [40, 180, 250, 480])
+        self.assertTrue(Path(candidate["image"]).is_file())
+        self.assertTrue(Path(overview["image"]).is_file())
+        manifest = read_json(self.job / "manifest.json")
+        self.assertEqual(manifest["analysis_evidence"]["1"]["analysis_revision"], report["analysis_revision"])
+        self.assertEqual(read_json(Path(report["index"])), report)
+
+        self.analyze_scene.return_value = {"summary": "A different scene description."}
+        self.cli("analyze", self.source, "--workdir", self.job, "--force")
+        self.assertEqual(read_json(self.job / "manifest.json")["analysis_evidence"], {})
+
     def test_changed_narration_requires_new_subtitles_and_mix(self) -> None:
         self.start_script("--only", "vlm,script")
         self.cli("tts", self.job)
@@ -341,3 +1327,66 @@ class ResumeTest(unittest.TestCase):
         self.cli("render", self.job, "--config", changed, "--height", "90", "--no-burn")
         stream = ffprobe_json(self.job / "final.mp4")["streams"][0]
         self.assertEqual(stream["height"], 90)
+
+    def test_package_uses_saved_evidence_and_kept_source_frames(self) -> None:
+        self.cli("analyze", self.source, "--workdir", self.job, "--content-language", "en")
+        scenes_path = self.job / "scenes.json"
+        analysis = read_json(scenes_path)
+        template = analysis["scenes"][0]
+        analysis["scenes"] = [
+            {**template, "id": scene_id, "start": start, "end": end, "summary": summary}
+            for scene_id, start, end, summary in (
+                (1, 0, 2, "A removed opening shot."),
+                (2, 2, 3, "A moving test pattern."),
+                (3, 3, 6, "A close view of colorful shapes."),
+            )
+        ]
+        atomic_write_json(scenes_path, analysis)
+        self.cli("tune", self.job, "--keep", "2-4")
+
+        def choose_close_view(messages, **_):
+            choices = json.loads(messages[0]["content"].strip().splitlines()[-1])
+            cover = next(choice["candidate"] for choice in choices if choice["scene"] == 3)
+            return json.dumps({
+                "titles": ["Moving Shapes", "A Shifting Pattern"],
+                "description": "Colorful shapes move across the screen.",
+                "cover_candidate": cover,
+            })
+
+        with patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=choose_close_view) as model:
+            result = json.loads(self.cli("package", self.job, "--brief", "A test clip.", "--json"))
+        prompt = model.call_args.args[0][0]["content"]
+        self.assertIn("A moving test pattern.", prompt)
+        self.assertIn("A test clip.", prompt)
+        self.assertIn("Cover candidates", prompt)
+        self.assertNotIn("A removed opening shot.", prompt)
+        metadata = read_json(Path(result["metadata"]))
+        self.assertEqual(metadata["titles"], ["Moving Shapes", "A Shifting Pattern"])
+        self.assertEqual(metadata["description"], "Colorful shapes move across the screen.")
+        self.assertEqual(metadata["content_language"], "en")
+        self.assertEqual(metadata["cover"]["scene_id"], 3)
+        self.assertTrue(3 <= metadata["cover"]["source_time"] < 4)
+        self.assertEqual(ffprobe_json(Path(result["cover"]))["streams"][0]["codec_name"], "mjpeg")
+        self.assertEqual(read_json(self.job / "manifest.json")["publishing_package"], result)
+        self.assertFalse((self.job / "final.mp4").exists())
+
+        metadata_path = Path(result["metadata"])
+        metadata["description"] = "An edited description."
+        atomic_write_json(metadata_path, metadata)
+        with patch("reachreel.engines.vlm.OllamaClient.chat", return_value="invalid output"):
+            self.cli("package", self.job, expected=1)
+        self.assertEqual(read_json(metadata_path)["description"], "An edited description.")
+        self.assertEqual(read_json(self.job / "manifest.json")["publishing_package"], result)
+
+    def test_run_package_shortcut_and_dry_run(self) -> None:
+        planned = json.loads(self.start_script("--only", "vlm", "--package", "--dry-run", "--json"))
+        self.assertTrue(planned["publishing_package"])
+        self.assertFalse(self.job.exists())
+        response = '{"titles":["Moving Shapes","Shifting Colors"],"description":"Shapes move.","cover_candidate":1}'
+        with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=response):
+            summary = json.loads(self.start_script(
+                "--package", "--asr", "none", "--no-bgm", "--no-burn", "--no-qa", "--json",
+            ))
+        self.assertTrue(Path(summary["publishing_package"]["cover"]).is_file())
+        self.assertEqual(summary["stages_executed"][-1], "render")
+        self.assertTrue(Path(summary["output"]).is_file())

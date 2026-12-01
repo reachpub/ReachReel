@@ -1,0 +1,1 @@
+\b(?:only|merely|except|unless|without|never|not|neither|hardly|barely|may|might|possibly|apparently|appears? to|seems? to|as if|as though)\b

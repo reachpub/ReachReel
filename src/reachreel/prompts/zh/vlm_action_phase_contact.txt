@@ -1,0 +1,1 @@
+分别核对每张图中「{target}」的「{moving_part}」和「{reference_part}」。只回答当前画面里这两个部位是否有直接接触点或清楚可见的间隙。用 touching 表示清楚的接触，separated 表示清楚的间隙，unknown 表示看不清或有部位出画。每张图写一条具体的 contact_evidence，未知则留空。不要判断得分或之后发生了什么。

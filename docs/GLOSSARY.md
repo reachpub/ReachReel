@@ -23,7 +23,10 @@
 | probe | 读取视频 | `probe_video`；不要译成「探测」（太技术） |
 | scene / scenes | 镜头 / 镜头列表 | `scenes.json`；不译「场景」（场景易与 set/scene 混淆） |
 | scene detection | 镜头检测 | 不译「场景分割」 |
+| analysis window | 分析窗口 | 按时间划出的模型输入范围，可位于同一镜头内 |
 | keyframe | 关键帧 | — |
+| source timeline | 原片时间线 | 以原片播放起点为基准 |
+| output timeline | 成片时间线 | 按保留片段顺序拼接后的时间线 |
 | workdir | 工作目录 | 文档里保留 `workdir` 原词 |
 | manifest | manifest | 不译「清单」（`manifest.json` 是文件名） |
 | artifact | 中间产物 | — |
@@ -39,6 +42,7 @@
 | English | 中文 | 说明 / 不要译成 |
 |---|---|---|
 | VLM | VLM | 视觉语言模型，不译「多模态模型」 |
+| action candidate | 动作候选 | 模型提出、可按原片帧核对的动作描述 |
 | LLM | LLM | — |
 | narration | 旁白 | 不译「解说词」（本项目文案统一叫旁白） |
 | script | 解说词 / 文案 | `script.json`；界面里可用「文案」 |
@@ -66,6 +70,7 @@
 | ducking | 闪避 | 不译「压低」「闪避处理」 |
 | sidechain compress | 侧链压缩 | 技术描述用；用户文档用「闪避」 |
 | ambient | 原声 | 原片环境声；不译「氛围声」 |
+| cut list | 裁剪列表 | `cuts.json` 中按播放顺序保存的原片保留区间 |
 | loudness / LUFS | 响度 | 保留 LUFS |
 | true peak | 真峰值 | — |
 | clipping | 削波 | 不译「爆音」 |

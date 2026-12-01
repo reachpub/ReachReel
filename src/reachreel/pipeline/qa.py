@@ -8,28 +8,43 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_left, bisect_right
 from dataclasses import asdict, dataclass, field, fields
+from fractions import Fraction
+from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
-from ..core.config import public_ollama_url
+import numpy as np
+
+from ..core.config import Settings, public_ollama_url
 from ..core.util import (
     LOG,
     atomic_write_json,
     ffmpeg_bin,
     ffmpeg_filters,
     ffmpeg_full,
+    ffprobe_bin,
     ffprobe_json,
     read_json,
     run,
 )
-from ..domain.cuts import load_cuts
-from ..domain.models import QualityFlag, merge_quality_flags
+from ..domain.cuts import CutList, load_cuts
+from ..domain.models import (
+    NarrationSegment,
+    QualityFlag,
+    Scene,
+    load_narration_segments,
+    merge_quality_flags,
+)
+from ..generation.script import lost_narration_claims, narration_witness_ranges
 from ..i18n import t
 from ..languages import PROFILES, profile_for
-from ..media.scenes import detect_black_intervals
+from ..media.scenes import detect_black_intervals, load_scenes, project_source_scenes
 from ..media.subtitles import SUBTITLE_PRESETS
-from .stage_inputs import RENDER_STAGES, StageInputs
+from .narration_timing import disjoint_clause_windows, narration_clause_windows, placement_windows
+from .stage_inputs import RENDER_STAGES, StageInputs, is_empty_timeline, script_omits_narration
 
 PASS = "pass"
 WARN = "warn"
@@ -544,6 +559,359 @@ def _add(checks: list[Check], check_id: str, status: str, message: str, **detail
     checks.append(Check(id=check_id, status=status, message=message, details=details))
 
 
+def _decoded_pts_us(path: Path) -> list[int]:
+    """Read decoded video presentation times on the container-relative edit clock."""
+    proc = run([
+        ffprobe_bin(), "-v", "error", "-select_streams", "v:0", "-show_frames",
+        "-show_entries", "frame=best_effort_timestamp:stream=time_base:format=start_time",
+        "-of", "json", path,
+    ], timeout=180)
+    if proc.stderr.strip():
+        raise ValueError("Video decoding reported errors.")
+    data = json.loads(proc.stdout)
+    time_base = Fraction(data["streams"][0]["time_base"])
+    origin_ticks = round(Fraction(data.get("format", {}).get("start_time", "0")) / time_base)
+    ticks_to_us = time_base * 1_000_000
+    pts = [round((int(frame["best_effort_timestamp"]) - origin_ticks) * ticks_to_us) for frame in data["frames"]]
+    if not pts or any(left >= right for left, right in pairwise(pts)):
+        raise ValueError("Video frames do not have a strictly increasing presentation clock.")
+    return pts
+
+
+_CUT_JOIN_RADIUS_US = 200_000
+_CUT_IMAGE_WIDTH = 96
+_CUT_IMAGE_HEIGHT = 54
+_CUT_TILE_SIZE = 6
+
+
+def _cut_frame_timing(source: Path, output: Path, cuts: CutList) -> Check:
+    check_id = "cut_frame_timing"
+    try:
+        source_pts = _decoded_pts_us(source)
+        output_pts = _decoded_pts_us(output)
+    except (RuntimeError, OSError, ValueError, KeyError, IndexError, ZeroDivisionError) as exc:
+        return Check(check_id, WARN, t("qa.cut_frames_unavailable"), {"error": str(exc)})
+
+    # setpts works in microseconds, and the MP4 encoder clock uses 90 kHz.
+    tolerance_us = 20
+    rows = []
+    cursor = 0
+    output_index = 0
+    first_mismatch = None
+    for clip_index, clip in enumerate(cuts.clips):
+        start = round(clip.start * 1_000_000)
+        end = round(clip.end * 1_000_000)
+        source_index = bisect_left(source_pts, start)
+        retained = source_pts[source_index:bisect_left(source_pts, end)]
+        expected = [cursor, *(cursor + pts - start for pts in retained[1:])] if retained else []
+        limit = cursor + end - start
+        # Each millisecond clip boundary is exactly representable at 90 kHz.
+        output_end = bisect_left(output_pts, limit, lo=output_index)
+        observed = output_pts[output_index:output_end]
+        sample_count = min(len(retained), len(observed))
+        join_offsets = set()
+        if clip_index > 0:
+            join_offsets.update(range(bisect_right(expected, cursor + _CUT_JOIN_RADIUS_US, hi=sample_count)))
+        if clip_index + 1 < len(cuts.clips):
+            join_offsets.update(range(
+                bisect_left(expected, limit - _CUT_JOIN_RADIUS_US, hi=sample_count), sample_count,
+            ))
+        sample_offsets = sorted(join_offsets | {0, sample_count // 2, sample_count - 1}) if sample_count else []
+        rows.append({
+            "clip_id": clip.id,
+            "source_interval": [clip.start, clip.end],
+            "source_first_pts": retained[0] / 1_000_000 if retained else None,
+            "source_last_pts": retained[-1] / 1_000_000 if retained else None,
+            "expected_output_start": cursor / 1_000_000,
+            "expected_output_last_pts": expected[-1] / 1_000_000 if expected else None,
+            "output_first_pts": observed[0] / 1_000_000 if observed else None,
+            "output_last_pts": observed[-1] / 1_000_000 if observed else None,
+            "expected_frames": len(expected),
+            "observed_frames": len(observed),
+            "frame_samples": [{
+                "source_frame_index": source_index + offset,
+                "output_frame_index": output_index + offset,
+                "source_pts": retained[offset] / 1_000_000,
+                "output_pts": observed[offset] / 1_000_000,
+                "near_join": offset in join_offsets,
+            } for offset in sample_offsets],
+        })
+        if first_mismatch is None:
+            for index, (want, got) in enumerate(zip_longest(expected or [None], observed)):
+                if want is None or got is None or abs(want - got) > tolerance_us:
+                    first_mismatch = {
+                        "clip_id": clip.id,
+                        "frame_index": index,
+                        "expected_pts": want / 1_000_000 if want is not None else None,
+                        "observed_pts": got / 1_000_000 if got is not None else None,
+                    }
+                    break
+        cursor = limit
+        output_index = output_end
+
+    outside_frames = len(output_pts) - output_index
+    ok = first_mismatch is None and outside_frames == 0
+    return Check(check_id, PASS if ok else FAIL, t("qa.cut_frames_pass" if ok else "qa.cut_frames_fail"), {
+        "clips": rows,
+        "tolerance_seconds": tolerance_us / 1_000_000,
+        "first_mismatch": first_mismatch,
+        "outside_frames": outside_frames,
+        "first_outside_pts": output_pts[output_index] / 1_000_000 if outside_frames else None,
+    })
+
+
+def _cut_sample_images(path: Path, indices: list[int]) -> np.ndarray:
+    """Decode selected frame ordinals into equally sized RGB thumbnails."""
+    width, height = _CUT_IMAGE_WIDTH, _CUT_IMAGE_HEIGHT
+    ranges = []
+    for _, group in groupby(enumerate(indices), key=lambda pair: pair[1] - pair[0]):
+        group_indices = [index for _, index in group]
+        start, end = group_indices[0], group_indices[-1]
+        ranges.append(f"eq(n,{start})" if start == end else f"between(n,{start},{end})")
+    select = "+".join(ranges)
+    with TemporaryDirectory(prefix="reachreel-qa-cut-frames-") as directory:
+        raw = Path(directory) / "frames.rgb"
+        run([
+            ffmpeg_bin(), "-v", "error", "-nostdin", "-xerror", "-i", path, "-map", "0:v:0", "-an", "-sn",
+            "-vf", f"select='{select}',scale={width}:{height}:flags=area,format=rgb24",
+            "-fps_mode:v", "passthrough", "-frames:v", str(len(indices)), "-f", "rawvideo", raw,
+        ], timeout=180)
+        frames = np.fromfile(raw, dtype=np.uint8)
+    if frames.size != len(indices) * width * height * 3:
+        raise ValueError("Decoded thumbnail count differs from the cut verification sample count.")
+    return frames.reshape(len(indices), width * height, 3)
+
+
+def _cut_frame_content(
+    source: Path, output: Path, timing: Check, *, burned_cues: list[dict[str, Any]] | None,
+) -> Check:
+    check_id = "cut_frame_content"
+    samples = [{"clip_id": clip["clip_id"], **sample}
+               for clip in timing.details["clips"] for sample in clip["frame_samples"]]
+    try:
+        expected = _cut_sample_images(source, [sample["source_frame_index"] for sample in samples])
+        measured = _cut_sample_images(output, [sample["output_frame_index"] for sample in samples])
+    except (RuntimeError, OSError, ValueError) as exc:
+        return Check(check_id, WARN, t("qa.cut_content_unavailable"), {"error": str(exc)})
+
+    error_limit = 9.0
+    local_limit = 24.0
+    ignored_fraction = .10
+    retained_pixels = int(expected.shape[1] * (1 - ignored_fraction))
+    tile_rows = _CUT_IMAGE_HEIGHT // _CUT_TILE_SIZE
+    tile_columns = _CUT_IMAGE_WIDTH // _CUT_TILE_SIZE
+    local_compared_frames = 0
+    # ASS cue times are rounded to centiseconds. Leave room at cue edges.
+    cue_ranges = iter(sorted((cue["start"] - .02, cue["end"] + .02) for cue in (burned_cues or [])))
+    next_cue = next(cue_ranges, None)
+    painted_until = float("-inf")
+    first_mismatch = None
+    for sample, reference, actual in zip(samples, expected, measured, strict=True):
+        # Localized overlays should not dominate the whole-picture comparison.
+        difference = np.abs(reference.astype(np.int16) - actual).mean(axis=1)
+        error = float(np.mean(np.partition(difference, retained_pixels - 1)[:retained_pixels]))
+        sample["mean_rgb_error"] = round(error, 2)
+        local_error = 0.0
+        while next_cue is not None and next_cue[0] <= sample["output_pts"]:
+            painted_until = max(painted_until, next_cue[1])
+            next_cue = next(cue_ranges, None)
+        if sample["near_join"] and burned_cues is not None and sample["output_pts"] > painted_until:
+            local_compared_frames += 1
+            tiles = difference.reshape(tile_rows, _CUT_TILE_SIZE, tile_columns, _CUT_TILE_SIZE).mean(axis=(1, 3))
+            row, column = np.unravel_index(int(tiles.argmax()), tiles.shape)
+            local_error = float(tiles[row, column])
+            sample["local_rgb_error"] = round(local_error, 2)
+            if local_error > local_limit:
+                sample["local_region"] = [
+                    round(column / tile_columns, 6), round(row / tile_rows, 6),
+                    round(1 / tile_columns, 6), round(1 / tile_rows, 6),
+                ]
+        if first_mismatch is None and (error > error_limit or local_error > local_limit):
+            first_mismatch = sample
+    return Check(check_id, PASS if first_mismatch is None else FAIL,
+                 t("qa.cut_content_pass" if first_mismatch is None else "qa.cut_content_fail"), {
+        "compared_frames": len(samples),
+        "error_limit": error_limit,
+        "ignored_pixel_fraction": ignored_fraction,
+        "join_radius_seconds": _CUT_JOIN_RADIUS_US / 1_000_000,
+        "local_error_limit": local_limit,
+        "local_compared_frames": local_compared_frames,
+        "first_mismatch": first_mismatch,
+        "samples": samples,
+    })
+
+
+_CUT_AUDIO_RATE = 8000
+_CUT_AUDIO_WINDOW_MS = 240
+_CUT_AUDIO_SEARCH_MS = 120
+_CUT_AUDIO_TOLERANCE_MS = 15
+
+
+def _cut_audio_samples(path: Path, start: float, duration: float, raw: Path) -> np.ndarray:
+    seek = max(0.0, start - .25)
+    skip = start - seek
+    # Keep late-starting streams aligned with the container instead of rebasing to the first sample.
+    filters = (f"aresample={_CUT_AUDIO_RATE}:async=1:first_pts=0,apad=whole_dur={skip + duration:.6f},"
+               f"atrim=start={skip:.6f}:duration={duration:.6f},asetpts=N/SR/TB")
+    run([
+        ffmpeg_bin(), "-v", "error", "-xerror", "-y", "-ss", f"{seek:.6f}", "-i", path,
+        "-map", "0:a:0", "-af", filters, "-ac", "1", "-c:a", "pcm_f32le", "-f", "f32le", raw,
+    ], timeout=15)
+    return np.fromfile(raw, dtype="<f4").astype(np.float64)
+
+
+def _cut_audio_offset(reference: np.ndarray, candidate: np.ndarray) -> tuple[float | None, str]:
+    search_samples = _CUT_AUDIO_SEARCH_MS * _CUT_AUDIO_RATE // 1000
+    if reference.size == 0 or candidate.size < reference.size + search_samples * 2:
+        return None, "short_decode"
+    centered = reference - reference.mean()
+    norm = np.linalg.norm(centered)
+    if norm < .001 * np.sqrt(reference.size):
+        actual = candidate[search_samples:search_samples + reference.size]
+        # Silence can be verified without assigning it a timing offset.
+        if all(np.max(np.abs(samples)) <= .001 and np.mean(samples ** 2) <= 1e-7
+               for samples in (reference, actual)):
+            return None, "quiet"
+        return None, "low_signal"
+    cumulative = np.r_[0, np.cumsum(candidate)]
+    power = np.r_[0, np.cumsum(candidate ** 2)]
+    sums = cumulative[reference.size:] - cumulative[:-reference.size]
+    energy = power[reference.size:] - power[:-reference.size] - sums ** 2 / reference.size
+    scores = np.correlate(candidate, centered) / (norm * np.sqrt(np.maximum(energy, 1e-12)))
+    best = int(scores.argmax())
+    if scores[best] < .75:
+        return None, "no_match"
+    separate = np.abs(np.arange(scores.size) - best) > _CUT_AUDIO_RATE * .008
+    if np.any(scores[separate] > scores[best] - .08):
+        return None, "ambiguous_match"
+    return best * 1000 / _CUT_AUDIO_RATE - _CUT_AUDIO_SEARCH_MS, "measured"
+
+
+def _cut_audio_alignment(source: Path, output: Path, cuts: CutList) -> Check:
+    check_id = "cut_audio_alignment"
+    duration = _CUT_AUDIO_WINDOW_MS / 1000
+    search = _CUT_AUDIO_SEARCH_MS / 1000
+    windows: list[dict[str, Any]] = []
+    cursor = 0.0
+    with TemporaryDirectory(prefix="reachreel-qa-audio-") as directory:
+        raw = Path(directory) / "window.pcm"
+        for index, clip in enumerate(cuts.clips):
+            edges = []
+            if index > 0:
+                edges.append(("incoming", search, cursor))
+            if index + 1 < len(cuts.clips):
+                edges.append(("outgoing", clip.duration - duration - search, cursor + clip.duration))
+            for side, start, join in edges:
+                row: dict[str, Any] = {"clip_id": clip.id, "side": side, "join_seconds": round(join, 3)}
+                windows.append(row)
+                if clip.duration < duration + 2 * search:
+                    row["measurement"] = "short_clip"
+                    continue
+                try:
+                    original = _cut_audio_samples(source, clip.start + start, duration, raw)
+                    actual = _cut_audio_samples(output, max(0, cursor + start - search), duration + 2 * search, raw)
+                    offset, measurement = _cut_audio_offset(original, actual)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    row.update(measurement="decode_failed", error=str(exc))
+                    continue
+                row.update(source_seconds=round(clip.start + start, 3),
+                           output_seconds=round(cursor + start, 3), measurement=measurement, offset_ms=offset)
+            cursor += clip.duration
+    measured = [row for row in windows if row.get("offset_ms") is not None]
+    quiet = sum(row["measurement"] == "quiet" for row in windows)
+    mismatch = next((row for row in measured if abs(row["offset_ms"]) > _CUT_AUDIO_TOLERANCE_MS), None)
+    if mismatch is not None:
+        status, message = FAIL, "qa.cut_audio_misaligned"
+    elif measured:
+        status, message = PASS, "qa.cut_audio_aligned"
+    elif quiet == len(windows):
+        status, message = PASS, "qa.cut_audio_quiet"
+    else:
+        status, message = WARN, "qa.cut_audio_unmeasured"
+    return Check(check_id, status, t(message), {
+        "tolerance_ms": _CUT_AUDIO_TOLERANCE_MS, "measured_windows": len(measured), "quiet_windows": quiet,
+        "first_mismatch": mismatch, "windows": windows,
+    })
+
+
+def _cut_narration_evidence(
+    cited: list[NarrationSegment], original: dict[int, Scene], retained: dict[int, Scene],
+) -> Check:
+    check_id = "narration_cut_evidence"
+    lost = []
+    unresolved = []
+    for segment in cited:
+        if claims := lost_narration_claims(segment, original, retained):
+            lost.append({"segment_id": segment.id, "claims": claims})
+        original_claims = narration_witness_ranges(segment, original)
+        evidence = segment.action_evidence
+        assert evidence is not None
+        missing = sorted({row["claim"] for row in evidence["witnesses"] if not original_claims.get(row["claim"])})
+        if missing:
+            unresolved.append({"segment_id": segment.id, "claims": missing})
+    status, message = PASS, "qa.cut_narration_pass"
+    if lost:
+        status, message = FAIL, "qa.cut_narration_fail"
+    elif unresolved:
+        status, message = WARN, "qa.cut_narration_unavailable"
+    return Check(check_id, status, t(message), {
+        "lost": lost,
+        "unresolved": unresolved,
+        "segments_checked": [segment.id for segment in cited],
+    })
+
+
+def _narration_evidence_checks(
+    workdir: Path, source: Path, cuts: CutList | None, timeline: dict[str, Any], output_fps: float,
+) -> list[Check]:
+    placed = [segment for segment in load_narration_segments(timeline) if segment.enabled]
+    script = load_narration_segments(read_json(workdir / "script.json", {})) if cuts is not None else []
+    cited = [segment for segment in script if segment.enabled and segment.action_evidence]
+    if not (placed or cited):
+        return []
+    try:
+        info, scenes = load_scenes(workdir / "scenes.json")
+        if Path(info.path).resolve() != source.resolve():
+            raise ValueError("Saved analysis refers to a different source.")
+        retained = project_source_scenes(source, cuts, scenes)[0] if cuts is not None else scenes
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return [Check("narration_cut_evidence", WARN, t("qa.cut_narration_unavailable"), {"error": str(exc)})] if cited else []
+    checks = [
+        _cut_narration_evidence(cited, {scene.id: scene for scene in scenes}, {scene.id: scene for scene in retained})
+    ] if cited else []
+    by_clause = narration_clause_windows(source, placed, retained, cuts)
+    windows = placement_windows(by_clause)
+    if windows:
+        tolerance = max(.002, 1 / output_fps) if output_fps > 0 else .002
+        missed = [
+            {"segment_id": segment.id, "start": segment.start, "windows": allowed}
+            for segment in placed if (allowed := windows.get(segment.id))
+            and not any(left - tolerance <= segment.start <= right + tolerance for left, right in allowed)
+        ]
+        edit_end = cuts.edited_duration if cuts is not None else info.duration
+        tail_overruns = [
+            {"segment_id": segment.id, "end": segment.end, "edit_end": edit_end}
+            for segment in placed if segment.id in windows and segment.end > edit_end + .002
+        ]
+        disjoint = [
+            {"segment_id": segment_id, "clause_windows": clauses}
+            for segment_id, clauses in disjoint_clause_windows(by_clause).items()
+        ]
+        message = "qa.narration_evidence_aligned"
+        if disjoint:
+            message = "qa.narration_evidence_disjoint"
+        elif missed:
+            message = "qa.narration_evidence_late_or_early"
+        elif tail_overruns:
+            message = "qa.narration_evidence_tail"
+        _add(
+            checks, "narration_evidence_timing", WARN if missed or tail_overruns or disjoint else PASS, t(message),
+            missed=missed, tail_overruns=tail_overruns, segments_checked=sorted(windows),
+            output_windows=windows, disjoint_clauses=disjoint, tolerance_seconds=tolerance,
+        )
+    return checks
+
+
 def _resolve_workdir_file(
     workdir: Path,
     recorded: str | None,
@@ -683,6 +1051,18 @@ def run_qa(
             cuts_applied=cuts is not None,
         )
 
+    srt_path = workdir / "subtitles.srt"
+    cues = parse_srt(srt_path)
+    if cuts is not None and cuts.in_source_order and source_path and video_stream and not settings.get("output_fps"):
+        source = Path(source_path)
+        timing = _cut_frame_timing(source, output, cuts)
+        checks.append(timing)
+        if timing.status == PASS:
+            burned_cues = []
+            if manifest.get("settings", {}).get("burned_subtitles"):
+                burned_cues = cues if cues or (srt_path.exists() and srt_path.stat().st_size == 0) else None
+            checks.append(_cut_frame_content(source, output, timing, burned_cues=burned_cues))
+
     if video_stream and audio_stream:
         v_dur = float(video_stream.get("duration") or out_duration or 0)
         a_dur = float(audio_stream.get("duration") or out_duration or 0)
@@ -704,6 +1084,24 @@ def run_qa(
                 audio=round(a_dur, 3),
             )
 
+    timeline = read_json(workdir / "timeline.json", {}) or {}
+    if source_path:
+        checks.extend(_narration_evidence_checks(
+            workdir, Path(source_path), cuts, timeline, float(settings.get("output_fps") or 0),
+        ))
+    raw_segments = timeline.get("segments", []) or []
+    segments = [seg for seg in raw_segments if isinstance(seg, dict) and seg.get("enabled", True)]
+    no_narration = bool(raw_segments) and all(
+        isinstance(seg, dict) and seg.get("enabled") is False for seg in raw_segments
+    )
+    if is_empty_timeline(timeline):
+        no_narration = script_omits_narration(read_json(workdir / "script.json", {}))
+    bgm = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
+    if (cuts is not None and len(cuts.clips) > 1 and audio_stream and source_path and no_narration and not bgm
+            and manifest.get("video", {}).get("has_audio") and settings.get("ambient_volume", Settings.ambient_volume) > 0):
+        checks.append(_cut_audio_alignment(Path(source_path), output, cuts))
+    expected_silence = no_narration and manifest.get("video", {}).get("has_audio") is False and not bgm
+
     if audio_stream:
         loud = _loudness(output)
         target_lufs = float(settings.get("target_lufs", -14.0))
@@ -714,7 +1112,10 @@ def run_qa(
                 peak = float(loud.get("input_tp"))
             except (TypeError, ValueError):
                 integrated = peak = float("-inf")
-            if integrated == float("-inf"):
+            silent = expected_silence and str(loud.get("input_i")) == str(loud.get("input_tp")) == "-inf"
+            if silent:
+                _add(checks, "loudness", PASS, t("qa.audio_intentional_silence"))
+            elif integrated == float("-inf"):
                 _add(checks, "loudness", FAIL, t("qa.loudness_missing"))
             else:
                 delta = abs(integrated - target_lufs)
@@ -734,7 +1135,9 @@ def run_qa(
                     target=target_lufs,
                     delta=round(delta, 2),
                 )
-            if peak == float("-inf"):
+            if silent:
+                _add(checks, "true_peak", PASS, t("qa.audio_intentional_silence"))
+            elif peak == float("-inf"):
                 _add(checks, "true_peak", WARN, t("qa.true_peak_missing"))
             else:
                 tolerance = thresholds.true_peak_tolerance_db
@@ -915,10 +1318,10 @@ def run_qa(
             t("qa.freeze_none", threshold=thresholds.freeze_min_seconds),
         )
 
-    srt_path = workdir / "subtitles.srt"
-    cues = parse_srt(srt_path)
     if not srt_path.exists():
         _add(checks, "subtitle_file", FAIL, t("qa.subtitle_missing", name=srt_path.name))
+    elif no_narration and srt_path.stat().st_size == 0:
+        _add(checks, "subtitle_cues", PASS, t("qa.subtitle_narration_disabled"))
     elif not cues:
         _add(checks, "subtitle_cues", FAIL, t("qa.subtitle_no_cues"))
     else:
@@ -1048,9 +1451,6 @@ def run_qa(
                     **details,
                 )
 
-    timeline = read_json(workdir / "timeline.json", {}) or {}
-    raw_segments = timeline.get("segments", []) or []
-    segments = [seg for seg in raw_segments if isinstance(seg, dict) and seg.get("enabled", True)]
     if segments:
         max_speed = max(float(seg.get("tts_speed") or 1.0) for seg in segments)
         max_allowed = float(settings.get("max_speedup", 1.32)) + 0.02
@@ -1112,10 +1512,11 @@ def run_qa(
                 fail_ratio=thresholds.narration_subtitle_fail_ratio,
                 tolerance_seconds=thresholds.narration_subtitle_tolerance_seconds,
             )
+    elif no_narration:
+        _add(checks, "timeline", PASS, t("qa.timeline_narration_disabled"))
     else:
         _add(checks, "timeline", WARN, t("qa.timeline_missing"))
 
-    bgm = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
     if bgm:
         bgm_path = _resolve_workdir_file(
             workdir, str(bgm), "bgm_loop.wav", prefer_workdir=False
@@ -1146,6 +1547,8 @@ def run_qa(
             t("qa.subtitle_mode_hard")
             + (t("qa.subtitle_mode_hard_track") if has_subtitle_stream else ""),
         )
+    elif no_narration and not cues and not has_subtitle_stream:
+        _add(checks, "subtitle_mode", PASS, t("qa.subtitle_narration_disabled"))
     else:
         _add(
             checks,

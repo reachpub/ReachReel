@@ -3,9 +3,13 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
 
 from reachreel.cli.main import _workdir_context, build_parser, main
 from reachreel.core.config import Settings, settings_to_dict
+from reachreel.domain.cuts import build_keep_cuts
 from reachreel.pipeline.orchestrator import (
     STAGE_ORDER,
     _flag_stage,
@@ -16,6 +20,8 @@ from reachreel.pipeline.qa import (
     Check,
     QAReport,
     QAThresholds,
+    _cut_audio_alignment,
+    _cut_frame_timing,
     _parse_astats,
     compare_narration_subtitles,
     parse_srt,
@@ -24,6 +30,30 @@ from reachreel.pipeline.qa import (
 
 
 class QATests(unittest.TestCase):
+    def test_join_audio_reports_quiet_windows_without_claiming_timing(self) -> None:
+        cuts = build_keep_cuts([(0, 1), (2, 3)], 3)
+        quiet_source = np.full(1920, .000025)
+        quiet_output = np.full(3840, .000025)
+        loud_output = np.random.default_rng(451).normal(0, .1, 3840)
+        for output, expected in ((quiet_output, "pass"), (loud_output, "warn")):
+            with (
+                self.subTest(status=expected),
+                patch("reachreel.pipeline.qa._cut_audio_samples", side_effect=[quiet_source, output] * 2),
+            ):
+                check = _cut_audio_alignment(Path("source.mp4"), Path("final.mp4"), cuts)
+                self.assertEqual(check.status, expected)
+                self.assertEqual(check.details["measured_windows"], 0)
+                self.assertEqual(check.details["quiet_windows"], 2 if expected == "pass" else 0)
+
+    def test_cut_frame_timing_keeps_a_frame_immediately_before_the_join(self) -> None:
+        cuts = build_keep_cuts([(0, 1), (2, 3)], 3)
+        source_pts = [0, 969_000, 999_988, 2_010_000, 2_040_000]
+        output_pts = [0, 969_000, 999_989, 1_000_000, 1_040_000]
+        with patch("reachreel.pipeline.qa._decoded_pts_us", side_effect=[source_pts, output_pts]):
+            check = _cut_frame_timing(Path("source.mp4"), Path("final.mp4"), cuts)
+        self.assertEqual(check.status, "pass")
+        self.assertEqual(check.details["clips"][0]["observed_frames"], 3)
+
     def test_parse_srt(self):
         content = (
             "1\n00:00:01,000 --> 00:00:03,500\n第一行\n第二行\n\n"

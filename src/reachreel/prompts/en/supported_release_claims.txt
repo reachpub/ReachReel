@@ -1,0 +1,3 @@
+\b(?:hands?|fingers?)\b[^.!?]{0,30}\bwithdraw(?:s|n|ing)?\b\s+from\b
+\b(?:releas(?:e|es|ed|ing)\s+(?:(?:the|a|its|her|his|their)\s+)?(?:grip|hold)|let(?:s|ting)?\s+go\s+of)\b
+\b(?:hands?|fingers?|person|they|she|he)\b[^.!?]{0,28}\breleas(?:es|ed|ing|e)\b

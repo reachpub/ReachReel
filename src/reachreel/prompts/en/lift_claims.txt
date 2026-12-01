@@ -1,0 +1,3 @@
+\bpick(?:s|ed|ing)?\s+up\b
+\bpick(?:s|ed|ing)?\s+(?:it|the\s+\w+|a\s+\w+)\s+up\b
+\blift(?:s|ed|ing)?\b[^.!?]{0,64}\b(?:from|off|clear\s+of)\b

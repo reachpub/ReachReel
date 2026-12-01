@@ -1,0 +1,2 @@
+\b<subject>\b(?:\s+(?:is|was|are|were|has|begins?|starts?|continues?|continues|to|[a-z]+ly)){0,5}\s+(?:mov(?:e|es|ed|ing)|slid(?:e|es|ing)|shift(?:s|ed|ing)?|travels?|glid(?:e|es|ing)|walk(?:s|ed|ing)?|runs?|descends?)\b
+(?:mov(?:e[sd]?|ing)|slid(?:e[sd]?|ing)|shift(?:s|ed|ing)?)\s+(?:(?:a|an|the|this|that)\s+)?<subject>\b

@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import re
 from dataclasses import asdict, dataclass, replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 from ..core.util import atomic_write_json, read_json
-from .models import Scene
+from .models import Scene, action_source_range, action_visibility_gap, frame_return_evidence_end
 
 CUTS_SCHEMA_VERSION = 1
 MIN_CLIP_SECONDS = 0.05
@@ -48,6 +49,11 @@ class CutList:
     @property
     def edited_duration(self) -> float:
         return round(sum(clip.duration for clip in self.clips), 3)
+
+    @property
+    def in_source_order(self) -> bool:
+        """Whether playback ranges are ordered and nonoverlapping on the source clock."""
+        return all(left.end <= right.start for left, right in pairwise(self.clips))
 
     def validate(self, source_duration: float | None = None) -> None:
         limit = self.source_duration if source_duration is None else float(source_duration)
@@ -115,21 +121,44 @@ class CutList:
             return None
         return best[1], best[2]
 
-    def project_scenes(self, scenes: list[Scene]) -> tuple[list[Scene], set[int]]:
+    def project_scenes(
+        self, scenes: list[Scene], *, boundary_frame_pts: dict[float, tuple[int, ...]] | None = None,
+    ) -> tuple[list[Scene], set[int]]:
         """Project source scenes onto the edited timeline.
 
         Returns ``(projected_scenes, dropped_scene_ids)``. Each kept scene gets
         its earliest start and latest end in edited-timeline coordinates; scenes
-        with no overlap with any kept clip are reported as dropped.
+        with no overlap with any kept clip are reported as dropped. Action
+        evidence retains its source coordinates and must fit inside one clip.
+        At a measured edge, native microsecond PTS resolve equality with a
+        rounded witness. An empty measurement leaves that witness unavailable.
         """
-        bounds: dict[int, tuple[float, float]] = {}
-        cursor = 0.0
+        witness_spans = []
         for clip in self.clips:
+            start, end = clip.start, clip.end
+            if boundary_frame_pts is not None:
+                starts = boundary_frame_pts.get(start)
+                ends = boundary_frame_pts.get(end)
+                # Move the witness bound between displayed milliseconds so
+                # only the frame label equal to the clip edge changes sides.
+                if starts is not None and (not starts or min(starts) < round(start * 1_000_000)):
+                    start += .0005
+                if ends and max(ends) < round(end * 1_000_000):
+                    end += .0005
+            witness_spans.append((start, end))
+
+        bounds: dict[int, tuple[float, float]] = {}
+        source_spans: dict[int, list[tuple[float, float]]] = {}
+        cursor = 0.0
+        for clip, (witness_start, witness_end) in zip(self.clips, witness_spans, strict=True):
             for scene in scenes:
                 ov_start = max(scene.start, clip.start)
                 ov_end = min(scene.end, clip.end)
                 if ov_end - ov_start < MIN_CLIP_SECONDS:
                     continue
+                source_spans.setdefault(scene.id, []).append(
+                    (max(scene.start, witness_start), min(scene.end, witness_end))
+                )
                 out_start = round(cursor + (ov_start - clip.start), 3)
                 out_end = round(cursor + (ov_end - clip.start), 3)
                 prev = bounds.get(scene.id)
@@ -146,7 +175,54 @@ class CutList:
             if span is None:
                 dropped.add(scene.id)
                 continue
-            projected.append(replace(scene, start=span[0], end=span[1]))
+            actions = []
+            for action in scene.timed_actions:
+                if scene.action_crosses_picture_change(action):
+                    continue
+                first, last = action_source_range(action)
+                spans = [(left, right) for left, right in witness_spans if left <= first <= last < right]
+                if not spans:
+                    continue
+                if "refinement" not in action:
+                    actions.append(action)
+                    continue
+                refined = {
+                    name: bracket for name, bracket in action["refinement"].items()
+                    if any(
+                        left <= bracket["before"] <= bracket["after"] < right for left, right in spans
+                    )
+                }
+                action = action.copy()
+                if refined:
+                    action["refinement"] = refined
+                else:
+                    del action["refinement"]
+                actions.append(action)
+            visibility = scene.visibility
+            if visibility and (arrival := visibility.get("frame_return")) and not any(
+                left <= arrival["exit_anchor"] < frame_return_evidence_end(arrival) < right
+                for left, right in witness_spans
+            ):
+                visibility = visibility.copy()
+                del visibility["frame_return"]
+            kept = replace(
+                scene, start=span[0], end=span[1], timed_actions=actions,
+                visibility=visibility,
+                kept_source_spans=source_spans[scene.id],
+                actions=[*scene.untimed_actions, *(
+                    action["text"] for action in actions
+                    if "cut_review" not in action and action_visibility_gap(action, scene.visibility) is None
+                )],
+            )
+            removed = scene.interrupted_action_texts | ({action["text"] for action in scene.confirmed_actions} - {
+                action["text"] for action in kept.confirmed_actions
+            })
+            if kept.summary in removed:
+                kept.summary = ""
+            if kept.hint in removed:
+                kept.hint = ""
+            kept.details = [value for value in kept.details if value not in removed]
+            projected.append(kept)
         projected.sort(key=lambda item: (item.start, item.id))
         return projected, dropped
 

@@ -79,7 +79,13 @@ class GeneratedScriptTest(unittest.TestCase):
         self.assertIn(t("review.shot_overflow", id=1, seconds=2.0), review)
 
     def test_script_review_keeps_source_times_after_cuts(self):
-        self.pipeline._scenes = [Scene(1, 4.0, 8.0, summary="The subject opens a door.")]
+        self.pipeline._scenes = [Scene(
+            1, 4.0, 8.0, summary="A doorway.", actions=["The subject opens a door."],
+            timed_actions=[{
+                "text": "The subject opens a door.", "start": 5.0, "end": 6.5,
+                "from_frame": 1, "to_frame": 2,
+            }],
+        )]
         self.pipeline._segments = [
             NarrationSegment(1, [1], "The door opens.", audio_path="voice.wav", start=2.0, end=7.0),
         ]
@@ -87,10 +93,51 @@ class GeneratedScriptTest(unittest.TestCase):
         preview = self.pipeline.write_script_md().read_text(encoding="utf-8")
         self.assertIn("| 1 | 1 | 2.0 |", preview)
         self.assertIn("4.000-8.000", preview)
+        self.assertIn("5.000-6.500", preview)
         self.pipeline.write_review()
         final = (self.pipeline.workdir / "review.md").read_text(encoding="utf-8")
         self.assertIn("4.000-8.000", final)
         self.assertIn(t("review.shot_overflow", id=1, seconds=1.0), final)
+
+    def test_script_review_labels_a_legacy_action_with_a_visibility_gap(self):
+        action = {"text": "The walker crosses the path.", "start": 5.0, "end": 6.5,
+                  "from_frame": 1, "to_frame": 2, "subject": "walker"}
+        self.pipeline._scenes = [Scene(
+            1, 4.0, 8.0, summary="A path.", actions=[action["text"]], timed_actions=[action],
+            visibility={"target": "walker", "anchor_frame": 1, "observations": [
+                {"frame": 1, "time": 5.0, "state": "visible"},
+                {"frame": 2, "time": 6.5, "state": "occluded"},
+            ]},
+        )]
+        save_cuts(self.pipeline.cuts_path, build_remove_cuts([(0, 2)], 10))
+        projected, = self.pipeline.effective_scenes()
+        self.assertEqual(projected.actions, [])
+        self.assertEqual(projected.timed_actions, [action])
+        preview = self.pipeline.write_script_md().read_text(encoding="utf-8")
+        self.assertIn(t("script_md.action_review_only", time=6.5, state="occluded"), preview)
+        self.assertIn(action["text"], preview)
+
+    def test_script_and_delivery_review_show_kept_cut_witnesses_in_source_time(self):
+        line = "The knife cuts into the held food."
+        action = {
+            "text": line, "start": 5.0, "end": 6.5, "from_frame": 1, "to_frame": 2,
+            "onset": "blade_contact", "cut_evidence": {"before": 4.9, "after": 5.2},
+        }
+        self.pipeline._scenes = [Scene(1, 4.0, 8.0, actions=[line], timed_actions=[action])]
+        self.pipeline._segments = [NarrationSegment(1, [1], line, start=2.0, end=3.9)]
+        save_cuts(self.pipeline.cuts_path, build_remove_cuts([(0, 2)], 10))
+        preview = self.pipeline.write_script_md().read_text(encoding="utf-8")
+        source_range = t("script_md.cut_witness", scene=1, start=4.9, end=6.5)
+        self.assertIn(source_range, preview)
+        self.pipeline.write_review()
+        review = self.pipeline.workdir / "review.md"
+        self.assertIn(source_range, review.read_text(encoding="utf-8"))
+
+        save_cuts(self.pipeline.cuts_path, build_remove_cuts([(0, 5)], 10))
+        preview = self.pipeline.write_script_md().read_text(encoding="utf-8")
+        self.assertIn(t("script_md.cut_witness_removed"), preview)
+        self.pipeline.write_review()
+        self.assertIn(t("script_md.cut_witness_removed"), review.read_text(encoding="utf-8"))
 
     def test_script_excludes_failed_scene_analysis_from_evidence(self):
         self.pipeline._scenes.append(Scene(2, 4.0, 8.0, summary="Unverified model response."))

@@ -1,0 +1,9 @@
+\b(?:cutting|slicing|chopping|dicing|mincing|carving)\b(?!\s+(?:board|mat|surface|tool|knife)\b)
+\b(?:cuts|slices|chops|dices|minces|carves|pierces|sliced|chopped|diced|minced|carved|pierced)\s+(?:the\b|an?\b|this\b|that\b|through\b|into\b)
+\b(?:uses?|used|using|takes?|took|holds?|held|holding)\b[^.!?;]{0,32}\b(?:knife|blade|cleaver)\b[^.!?;]{0,24}\bto\s+(?:cut|slice|chop|dice|mince|carve)\b
+\b(?:cut|slice|chop|dice|mince|carve)\s+(?:through|into)\b
+\b(?:to|will|then|and|they|we|you)\s+(?:cut|slice|chop|dice|mince|carve)\s+(?:the|an?|this|that)\b
+\b(?:person|cook|chef|knife|blade|hand)\b[^.!?;]{0,40}\bcut\s+(?:the|an?|this|that)\b
+\b(?:blade|knife)\b[^.!?;]{0,55}\b(?:enters?|entered|penetrat\w*|pierc\w*)\b
+\b(?:makes?|made)\s+(?:a|another|the first|the second)\s+cut\b
+\b(?:slices|cuts|chops|dices|minces|carves)\s+(?:bread|food|meat|fruit|vegetables|apple|scallop|potato|tomato|onion|garlic|cucumber|carrot|cheese)\b

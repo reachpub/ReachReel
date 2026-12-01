@@ -35,7 +35,7 @@ from ..engines.tts import (
 )
 from ..media.audio import AUDIO_EXTS
 from ..media.edit_export import NARRATION_MODES
-from ..media.scenes import load_scenes
+from ..media.scenes import load_scenes, project_source_scenes
 from ..media.subtitles import read_srt, write_srt
 from ..pipeline.orchestrator import (
     EDIT_FORMATS,
@@ -326,12 +326,14 @@ class StudioState:
         scenes_out: list[dict[str, Any]] = []
         if (workdir / "scenes.json").is_file():
             try:
-                _, raw_scenes = load_scenes(workdir / "scenes.json")
-                active_scenes = (
-                    cuts_obj.project_scenes(raw_scenes)[0]
-                    if cuts_obj is not None
-                    else raw_scenes
-                )
+                info, raw_scenes = load_scenes(workdir / "scenes.json")
+                active_scenes = raw_scenes
+                if cuts_obj is not None:
+                    source = Path(source_path).resolve() if (source_path := status["video"]["path"]) else None
+                    if source is not None and source == Path(info.path).resolve():
+                        active_scenes, _ = project_source_scenes(source, cuts_obj, raw_scenes)
+                    else:
+                        active_scenes, _ = cuts_obj.project_scenes(raw_scenes)
                 for scene in active_scenes:
                     frame_urls: list[str] = []
                     for frame in scene.frames:

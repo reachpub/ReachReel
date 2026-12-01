@@ -71,9 +71,25 @@ output_fps = 30
 | `llm_model` | `qwen3:30b-instruct` | 写稿模型；可换 `qwen3.5:9b`、`qwen3:8b` |
 | `vlm_workers` | `2` | VLM 并发数；越大越快，但更吃内存 |
 | `vlm_frames_per_scene` | `3` | 每个镜头抽几张关键帧 |
+| `cut_completion` | `"auto"` | 已核实切割的完成条件。可在 `analyze` 或 `run` 中用 `--cut-completion` 显式指定 `blade_clear` 或 `piece_separated`。 |
 | `vlm_max_width` | `768` | 抽帧长边像素；越小越快、越省内存 |
 | `vlm_frame_dedup` | `4.0` | 抽帧后与上一张保留帧的 16×16 灰度差异低于该值就丢弃，可减少送进 VLM 的重复帧；`0` 表示关闭、全部发送 |
 | `llm_temperature` | `0.6` | 写稿温度；越低越稳，越高越发散 |
+
+### 试用较短的 Ollama 上下文
+
+如果 `ollama ps` 显示视觉模型分配了很长的上下文，先用相同权重、画面尺寸和抽样方式对照较短的上下文。可从已安装的模型创建本机别名。任务运行期间可以注册别名，使用别名前先等当前模型任务结束。请求不同的上下文会触发模型重载，也可能争用内存。
+
+```sh
+cat > /tmp/reachreel-vision-32k.Modelfile <<'EOF'
+FROM qwen3-vl:8b-instruct
+PARAMETER num_ctx 32768
+EOF
+ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
+reachreel --no-cache analyze input.mp4 --workdir output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+```
+
+分析期间通过 `ollama ps` 核对实际上下文和模型内存。在独立工作目录用原模型做对照，比较人工标注的动作、主体归属、无依据的断言和裁剪结果。下一次运行省略模型覆盖参数，就会恢复使用配置中的模型。 [Ollama Modelfile 参考](https://docs.ollama.com/modelfile)
 
 ---
 
@@ -407,6 +423,7 @@ vlm_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
 vlm_workers = 2
 vlm_frames_per_scene = 3
+cut_completion = "auto"
 vlm_max_width = 768
 vlm_frame_dedup = 4.0
 llm_temperature = 0.6

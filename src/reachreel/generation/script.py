@@ -3,15 +3,97 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
-from typing import Any
+from collections.abc import Iterable
+from dataclasses import replace
+from typing import Any, Literal, NamedTuple
 
 from ..core.util import clamp
-from ..domain.models import NarrationSegment, Scene
-from ..engines.vlm import OllamaClient
-from ..prompts import load_prompt, text
+from ..domain.models import (
+    NarrationActionWitness,
+    NarrationSegment,
+    Scene,
+    TimedAction,
+    action_source_range,
+    confirmed_action_phase,
+    frame_return_evidence_end,
+)
+from ..domain.timeline import common_timing_windows
+from ..engines.vlm import OllamaClient, OllamaError, subject_claim_conflicts
+from ..prompts import (
+    SUPPORT_EVIDENCE,
+    asserts_cut,
+    asserts_supported_release,
+    asserts_target_return,
+    asserts_visual_count,
+    load_prompt,
+    text,
+)
 
 LOG = logging.getLogger("reachreel.generation.script")
+_MIN_SPOKEN_SECONDS = 1.0
+_FIT_TOLERANCE_SECONDS = .001
+
+class NarrationSourceRange(NamedTuple):
+    scene_id: int
+    start: float
+    end: float
+    kind: Literal["action", "visibility_return", "frame_fact"]
+    visible_from: float | None = None
+    context_end: float | None = None
+
+    @property
+    def playback_start(self) -> float:
+        if self.visible_from is not None:
+            return self.visible_from
+        return self.end if self.kind == "visibility_return" else self.start
+
+    @property
+    def playback_end(self) -> float:
+        return self.context_end if self.context_end is not None else self.end
+
+
+def scene_claim_conflicts(scene: Scene, value: str) -> bool:
+    if subject_claim_conflicts(value, scene.visibility):
+        return True
+    if asserts_supported_release(value) and not any(
+        action.get("supported_release_evidence") for action in scene.confirmed_actions
+    ):
+        return True
+    referenced: dict[str, bool] = {}
+    for track in scene.visibility_tracks:
+        target = track["target"].casefold()
+        if asserts_target_return(value, target):
+            referenced[target] = referenced.get(target, False) or bool(scene.visibility_returns(track))
+    return not all(referenced.values())
+
+
+def _narratable(scene: Scene, value: str) -> bool:
+    if not value.strip() or value in scene.interrupted_action_texts or scene_claim_conflicts(scene, value):
+        return False
+    if scene.frame_facts:
+        available = _clauses(*(fact["text"] for fact in scene.retained_frame_facts))
+        known = _clauses(*(fact["text"] for fact in scene.frame_facts))
+        if (_clauses(value) & known) - available:
+            return False
+    for matches, proof in SUPPORT_EVIDENCE:
+        if matches(value) and not any(
+            action["text"] == value and action.get(proof) for action in scene.confirmed_actions
+        ):
+            return False
+    return not asserts_cut(value) or any(action["text"] == value for action in scene.confirmed_cut_actions)
+
+
+def _observed_actions(scene: Scene) -> list[str]:
+    return [
+        *_confirmed_action_texts(scene),
+        *[action for action in scene.untimed_actions if _narratable(scene, action)],
+    ]
+
+
+def _confirmed_action_texts(scene: Scene) -> list[str]:
+    return [action["text"] for action in scene.confirmed_actions if _narratable(scene, action["text"])]
 
 
 def _scene_table(scenes: list[Scene], content_language: str = "zh") -> str:
@@ -20,34 +102,100 @@ def _scene_table(scenes: list[Scene], content_language: str = "zh") -> str:
     separator = "; " if english else "；"
     list_separator = ", " if english else "、"
     for scene in scenes:
-        details = separator.join(scene.details[:4])
-        subjects = list_separator.join(scene.subjects[:4])
-        actions = list_separator.join(scene.actions[:3])
+        poses = list(dict.fromkeys(fact["text"] for fact in scene.retained_frame_facts
+                                   if fact.get("kind") == "key_pose" and _narratable(scene, fact["text"])))
+        descriptions = dict.fromkeys([*(fact["text"] for fact in scene.retained_frame_facts
+                                        if fact.get("kind") != "key_pose"), *scene.details])
+        details = separator.join([value for value in descriptions if _narratable(scene, value)][:4])
+        subjects = list_separator.join([value for value in scene.subjects if _narratable(scene, value)][:4])
+        timed = list_separator.join(list(dict.fromkeys(_confirmed_action_texts(scene)))[:3])
+        actions = list_separator.join([action for action in scene.untimed_actions if _narratable(scene, action)][:3])
         parts = [
             f"{scene.id}. {scene.start:.1f}-{scene.end:.1f}s",
             text(
                 content_language,
                 "script.table.place",
-                value=scene.place or text(content_language, "vlm.unknown"),
+                value=scene.place if _narratable(scene, scene.place) else text(content_language, "vlm.unknown"),
             ),
             text(
                 content_language,
                 "script.table.description",
-                value=scene.summary or text(content_language, "script.table.none"),
+                value=scene.summary if _narratable(scene, scene.summary) else text(content_language, "script.table.none"),
             ),
         ]
         if subjects:
             parts.append(text(content_language, "script.table.subjects", value=subjects))
+        if timed:
+            parts.append(text(content_language, "script.table.confirmed_actions", value=timed))
+        if poses:
+            parts.append(text(content_language, "script.table.key_poses", value=separator.join(poses)))
         if actions:
             parts.append(text(content_language, "script.table.actions", value=actions))
         if details:
             parts.append(text(content_language, "script.table.details", value=details))
-        if scene.mood:
+        if _narratable(scene, scene.mood):
             parts.append(text(content_language, "script.table.mood", value=scene.mood))
-        if scene.hint:
+        if _narratable(scene, scene.hint):
             parts.append(text(content_language, "script.table.angle", value=scene.hint))
         lines.append(" | ".join(parts))
     return "\n".join(lines)
+
+
+def generate_publishing_copy(
+    scenes: list[Scene],
+    *,
+    cover_scenes: list[int | None],
+    client: OllamaClient,
+    brief: str,
+    content_language: str,
+) -> tuple[list[str], str, int]:
+    evidenced = [scene for scene in scenes if _facts_for_scene(scene, subjects=True)]
+    if not evidenced and not brief.strip():
+        raise RuntimeError("Publishing copy needs usable scene evidence. Run reachreel analyze or supply --brief.")
+    count = min(18, len(evidenced))
+    selected_ids = set(cover_scenes)
+    selected_ids.update(evidenced[index * len(evidenced) // count].id for index in range(count))
+    selected = [replace(scene, mood="", hint="") for scene in evidenced if scene.id in selected_ids]
+    candidates = [{"candidate": number, "scene": scene_id}
+                  for number, scene_id in enumerate(cover_scenes, start=1)]
+    prompt = load_prompt(content_language, "publishing").format(
+        brief=brief.strip(), scenes=_scene_table(selected, content_language),
+        candidates=json.dumps(candidates),
+    )
+    LOG.info("Drafting publishing copy with Ollama (%s)...", client.model)
+    raw = client.chat(
+        [{"role": "user", "content": prompt}],
+        temperature=0.2,
+        max_tokens=800,
+        response_schema={
+            "type": "object",
+            "properties": {
+                "titles": {"type": "array", "items": {"type": "string"}, "minItems": 2, "maxItems": 3},
+                "description": {"type": "string"},
+                "cover_candidate": {"type": "integer", "minimum": 1, "maximum": len(candidates)},
+            },
+            "required": ["titles", "description", "cover_candidate"],
+        },
+    )
+    try:
+        draft = json.loads(raw)
+        titles = draft["titles"]
+        description = draft["description"]
+        cover_candidate = draft["cover_candidate"]
+        if not (isinstance(titles, list) and 2 <= len(titles) <= 3 and all(
+            isinstance(title, str) and title.strip() for title in titles
+        ) and isinstance(description, str) and description.strip()
+                and type(cover_candidate) is int and 1 <= cover_candidate <= len(candidates)):
+            raise ValueError
+        titles = [" ".join(title.split()) for title in titles]
+        if len({title.casefold() for title in titles}) != len(titles):
+            raise ValueError
+    except (ValueError, TypeError, KeyError) as exc:
+        raise RuntimeError(
+            "The local LLM did not return valid titles, a description, and a cover choice. "
+            "Retry with reachreel package."
+        ) from exc
+    return titles, description.strip(), cover_candidate - 1
 
 
 def _extract_json_array(text: str) -> list[dict[str, Any]]:
@@ -123,69 +271,478 @@ def _fallback_segments(
     scenes: list[Scene],
     content_language: str = "zh",
 ) -> list[NarrationSegment]:
-    """Use only observed scene summaries and omit repeated descriptions."""
-    seen: set[str] = set()
+    """Offer whole observations first, then supported standalone prefixes."""
     segments = []
+    patterns = [re.compile(pattern, re.IGNORECASE) for pattern in load_prompt(content_language, "short_scene_fact").splitlines()
+                if pattern.strip()]
     for scene in scenes:
-        summary = _clean_text(scene.summary.strip(), content_language)
-        if summary and summary not in seen:
-            segments.append(NarrationSegment(len(segments) + 1, [scene.id], summary))
-            seen.add(summary)
+        seen: set[str] = set()
+        facts = _facts_for_scene(scene, subjects=False)
+        whole = [(fact, fact) for fact in facts]
+        shorter = [(match["fact"], fact) for fact in facts for pattern in patterns
+                   if (match := pattern.match(fact)) and _clauses(match["fact"]) <= _clauses(fact)]
+        for candidate, fact in (*whole, *shorter):
+            line = _clean_text(candidate.strip(), content_language)
+            if _clauses(line) and line not in seen and _narratable(scene, line):
+                segment = NarrationSegment(len(segments) + 1, [scene.id], line)
+                _record_action_evidence(segment, {scene.id: scene}, {fact})
+                segments.append(segment)
+                seen.add(line)
     return segments
+
+
+def _has_timed_observations(scene: Scene) -> bool:
+    return bool(scene.frame_facts) or any(map(confirmed_action_phase, scene.timed_actions))
+
+
+def _phase_occurrence_options(
+    segment: NarrationSegment, scenes: dict[int, Scene],
+) -> list[tuple[NarrationSegment, tuple[str, int, float, float] | None]]:
+    """Keep a repeated short action's source occurrences as exclusive choices for one line."""
+    evidence = segment.action_evidence
+    if not evidence or evidence["narration"] != segment.text or len(segment.scene_ids) != 1:
+        return [(segment, None)]
+    scene_id, = segment.scene_ids
+    witnesses = evidence["witnesses"]
+    facts = {row["fact"] for row in witnesses}
+    if len(facts) != 1 or any(row.get("kind") is not None or row["scene_id"] != scene_id for row in witnesses):
+        return [(segment, None)]
+    fact, = facts
+    phases = {action_source_range(action) for action in scenes[scene_id].confirmed_actions
+              if action["text"] == fact and confirmed_action_phase(action)}
+    choices: dict[tuple[float, float], list[NarrationActionWitness]] = {}
+    for row in witnesses:
+        choices.setdefault((row["start"], row["end"]), []).append(row)
+    claims = _clauses(segment.text)
+    if not phases.issuperset(choices) or any(
+        {row["claim"] for row in rows} != claims for rows in choices.values()
+    ):
+        return [(segment, None)]
+    return [
+        (replace(segment, action_evidence={"narration": segment.text, "witnesses": rows}),
+         (segment.text, scene_id, *span))
+        for span, rows in choices.items()
+    ]
+
+
+def _short_action_lines(
+    segments: list[NarrationSegment], scenes: list[Scene], language: str,
+) -> tuple[list[NarrationSegment], list[tuple[NarrationSegment, NarrationSegment]]]:
+    cited: dict[tuple[int, str, float, float], dict[int, set[str]]] = {}
+    for index, segment in enumerate(segments):
+        for row in (segment.action_evidence or {}).get("witnesses", []):
+            key = (row["scene_id"], row["fact"], row["start"], row["end"])
+            cited.setdefault(key, {}).setdefault(index, set()).add(row["claim"])
+    missing = []
+    replacements = []
+    for scene in scenes:
+        for action in scene.confirmed_actions:
+            fact = action["text"]
+            if not confirmed_action_phase(action) or not _narratable(scene, fact):
+                continue
+            key = (scene.id, fact, *action_source_range(action))
+            references = cited.get(key, {})
+            line = NarrationSegment(0, [scene.id], _clean_text(fact, language))
+            _record_action_evidence(line, {scene.id: scene}, {fact})
+            witnesses = [row for row in (line.action_evidence or {}).get("witnesses", [])
+                         if row.get("kind") is None and (row["start"], row["end"]) == key[2:]]
+            if not witnesses:
+                continue
+            line.action_evidence = {"narration": line.text, "witnesses": witnesses}
+            if not references:
+                missing.append(line)
+            elif len(references) == 1:
+                (index, claims), = references.items()
+                current = segments[index]
+                witnesses = (current.action_evidence or {}).get("witnesses", [])
+                if (current.scene_ids == [scene.id] and len(witnesses) == len(claims)
+                        and claims == _clauses(current.text) and claims < _clauses(line.text)):
+                    replacements.append((current, line))
+    return missing, replacements
 
 
 def _fit_segments(
     segments: list[NarrationSegment], scenes: dict[int, Scene], *,
     duration: float, cps: float, target_chars: int,
-    start_offset: float, tail_padding: float, min_gap_seconds: float,
+    start_offset: float, tail_padding: float, min_gap_seconds: float, one_per_scene: bool = False,
+    prefer_actions: bool = False,
 ) -> list[NarrationSegment]:
     """Keep whole segments that fit their linked scene windows at normal speaking speed."""
-    anchored = [
-        (min(scenes[sid].start for sid in segment.scene_ids), segment)
-        for segment in segments
-    ]
-    fitted = []
-    cursor = start_offset
-    remaining = target_chars
-    for anchor, segment in sorted(anchored, key=lambda item: item[0]):
-        start = max(anchor, cursor)
-        end = min(duration - tail_padding, max(scenes[sid].end for sid in segment.scene_ids))
-        count = len(segment.text)
-        spoken = max(1.0, count / max(0.1, cps))
-        if count <= remaining and start + spoken <= end + 0.001:
-            fitted.append(segment)
-            cursor = start + spoken + min_gap_seconds
-            remaining -= count
-    return fitted
+    anchored = []
+    options = ((index, candidate, occurrence) for index, segment in enumerate(segments)
+               for candidate, occurrence in _phase_occurrence_options(segment, scenes))
+    for original, segment, occurrence in options:
+        linked = [scenes[sid] for sid in segment.scene_ids]
+        scene_window = [(min(scene.start for scene in linked), max(scene.end for scene in linked))]
+        windows = scene_window
+        if all(scene.kept_source_spans is None for scene in linked) and any(map(_has_timed_observations, linked)):
+            constraints = [
+                sorted({(source.playback_start, source.playback_end) for source in sources
+                        if source.kind == "frame_fact" or source.context_end is not None})
+                for sources in narration_clause_sources(segment, scenes).values()
+            ]
+            windows = common_timing_windows([scene_window, *(ranges for ranges in constraints if ranges)])
+        if windows:
+            anchored.append((windows[0][0], segment, windows, original, occurrence))
+    order = sorted(range(len(anchored)), key=lambda index: anchored[index][0])
+
+    def fit(indices: Iterable[int]) -> list[int]:
+        selected = []
+        used_scenes: set[int] = set()
+        used_text: set[str] = set()
+        used_originals: set[int] = set()
+        used_occurrences: set[tuple[str, int, float, float]] = set()
+        cursor = start_offset
+        remaining = target_chars
+        for index in indices:
+            _, segment, windows, original, occurrence = anchored[index]
+            if original in used_originals or occurrence in used_occurrences or (
+                one_per_scene and (used_scenes.intersection(segment.scene_ids) or segment.text in used_text)
+            ):
+                continue
+            count = len(segment.text)
+            spoken = max(_MIN_SPOKEN_SECONDS, count / max(0.1, cps))
+            start = next((max(left, cursor) for left, right in windows
+                          if max(left, cursor) + spoken <= min(right, duration - tail_padding)
+                          + _FIT_TOLERANCE_SECONDS), None)
+            if count <= remaining and start is not None:
+                selected.append(index)
+                used_originals.add(original)
+                if occurrence is not None:
+                    used_occurrences.add(occurrence)
+                used_scenes.update(segment.scene_ids)
+                used_text.add(segment.text)
+                cursor = start + spoken + min_gap_seconds
+                remaining -= count
+        return selected
+
+    if prefer_actions:
+        events = {index for index, (_, segment, _, _, _) in enumerate(anchored) if any(
+            witness.get("kind") != "frame_fact" for witness in (segment.action_evidence or {}).get("witnesses", [])
+        )}
+        if events:
+            selected = set(fit(i for i in order if i in events))
+            for index in order:
+                if index in events:
+                    continue
+                if len(fit(i for i in order if i in selected or i == index)) > len(selected):
+                    selected.add(index)
+            return [anchored[i][1] for i in order if i in selected]
+    return [anchored[i][1] for i in fit(order)]
 
 
-def _scene_facts(scene_ids: list[int], scenes: dict[int, Scene]) -> list[str]:
-    facts = []
-    for sid in scene_ids:
-        scene = scenes[sid]
-        facts.extend((scene.summary, *scene.actions, *scene.details, *scene.subjects))
-    return list(dict.fromkeys(fact for fact in facts if fact))
+def _scene_facts(scene_ids: list[int], scenes: dict[int, Scene], *, subjects: bool = True) -> list[str]:
+    facts = (
+        value
+        for sid in scene_ids
+        for value in _facts_for_scene(scenes[sid], subjects=subjects)
+    )
+    return list(dict.fromkeys(facts))
+
+
+def _facts_for_scene(scene: Scene, *, subjects: bool) -> list[str]:
+    candidates = [scene.summary, *_observed_actions(scene),
+                  *(fact["text"] for fact in scene.retained_frame_facts), *scene.details]
+    if subjects:
+        candidates.extend(scene.subjects)
+    return [value for value in candidates if _narratable(scene, value)]
+
+
+def _clause_texts(*values: str) -> dict[str, str]:
+    return {
+        clause.casefold(): clause
+        for value in values
+        for raw in re.split(r"[。！？；，!?;,]|\.\s+", value)
+        if (clause := " ".join(raw.strip(". \t\n").split()))
+    }
 
 
 def _clauses(*values: str) -> set[str]:
-    return {
-        " ".join(part.casefold().split())
-        for value in values
-        for raw in re.split(r"[。！？；，!?;,]|\.\s+", value)
-        if (part := raw.strip(". \t\n"))
+    return set(_clause_texts(*values))
+
+
+def cut_claim_witnesses(segment: NarrationSegment, scenes: dict[int, Scene]) -> dict[str, list[tuple[int, TimedAction]]]:
+    """Find all confirmed action occurrences supporting each exact cutting clause."""
+    witnesses: dict[str, list[tuple[int, TimedAction]]] = {
+        clause: [] for clause in sorted(_clauses(segment.text)) if asserts_cut(clause)
     }
+    if not witnesses:
+        return witnesses
+    for scene_id in segment.scene_ids:
+        scene = scenes.get(scene_id)
+        if scene is None:
+            continue
+        for action in scene.confirmed_cut_actions:
+            if _narratable(scene, action["text"]):
+                for clause in _clauses(action["text"]) & witnesses.keys():
+                    witnesses[clause].append((scene_id, action))
+    return witnesses
+
+
+def _record_action_evidence(
+    segment: NarrationSegment, scenes: dict[int, Scene], quotes: set[str], *,
+    paraphrases: set[tuple[str, str]] | None = None,
+) -> None:
+    claims = _clauses(segment.text)
+    witnesses: list[NarrationActionWitness] = []
+    for scene_id in segment.scene_ids:
+        scene = scenes[scene_id]
+        for action in scene.confirmed_actions:
+            fact = action["text"]
+            if not _narratable(scene, fact):
+                continue
+            start, end = action_source_range(action)
+            exact = _clauses(fact) & claims if fact in quotes else set()
+            rewritten = {claim for claim, source in paraphrases or () if source == fact} - exact
+            for claim in sorted(exact | rewritten):
+                if asserts_cut(claim) and action not in scene.confirmed_cut_actions:
+                    continue
+                if any(matches(claim) and not action.get(proof) for matches, proof in SUPPORT_EVIDENCE):
+                    continue
+                row: NarrationActionWitness = {"claim": claim, "scene_id": scene_id, "fact": fact,
+                                               "start": start, "end": end}
+                if claim in rewritten:
+                    row["relation"] = "paraphrase"
+                if row not in witnesses:
+                    witnesses.append(row)
+        for fact in sorted(quotes):
+            if not _narratable(scene, fact):
+                continue
+            for claim in sorted(_clauses(fact) & claims):
+                for source in sorted(_non_action_ranges(claim, scene)):
+                    witness: NarrationActionWitness = {
+                        "claim": claim, "scene_id": scene_id, "fact": fact,
+                        "start": source.start, "end": source.end, "kind": source.kind,
+                    }
+                    if witness not in witnesses:
+                        witnesses.append(witness)
+    if witnesses:
+        segment.action_evidence = {"narration": segment.text, "witnesses": witnesses}
+
+
+def narration_action_witnesses(
+    segment: NarrationSegment, scenes: dict[int, Scene],
+) -> dict[str, list[tuple[int, TimedAction]]]:
+    """Resolve recorded citations against the supplied source or projected scenes."""
+    matches = cut_claim_witnesses(segment, scenes)
+    claims = _clauses(segment.text)
+    for scene_id in segment.scene_ids:
+        if (scene := scenes.get(scene_id)) is not None:
+            for action in scene.confirmed_actions:
+                if confirmed_action_phase(action) or any(action.get(proof) for _, proof in SUPPORT_EVIDENCE):
+                    for clause in _clauses(action["text"]) & claims:
+                        # Cut clauses already use independently confirmed cuts above.
+                        if not asserts_cut(clause) and all(
+                            not check(clause) or action.get(proof) for check, proof in SUPPORT_EVIDENCE
+                        ):
+                            matches.setdefault(clause, []).append((scene_id, action))
+    evidence = segment.action_evidence
+    if evidence is None or evidence["narration"] != segment.text:
+        return matches
+    recorded: dict[str, list[tuple[int, TimedAction]]] = {}
+    for row in evidence["witnesses"]:
+        if row.get("kind") is not None:
+            continue
+        claim, scene_id = row["claim"], row["scene_id"]
+        if claim not in claims or scene_id not in segment.scene_ids:
+            continue
+        if row.get("relation") != "paraphrase" and claim not in _clauses(row["fact"]):
+            continue
+        occurrences = recorded.setdefault(claim, [])
+        scene = scenes.get(scene_id)
+        if scene is None:
+            continue
+        actions = scene.confirmed_cut_actions if asserts_cut(claim) else scene.confirmed_actions
+        for action in actions:
+            if (action["text"] == row["fact"] and _narratable(scene, row["fact"])
+                    and all(not check(claim) or action.get(proof) for check, proof in SUPPORT_EVIDENCE)
+                    and action_source_range(action) == (row["start"], row["end"])):
+                hit = (scene_id, action)
+                if hit not in occurrences:
+                    occurrences.append(hit)
+    return {**matches, **recorded}
+
+
+def _visibility_ranges(claim: str, scene: Scene) -> set[NarrationSourceRange]:
+    ranges = set()
+    for track in scene.visibility_tracks:
+        if not asserts_target_return(claim, track["target"]):
+            continue
+        arrival = track.get("frame_return")
+        for start, end in scene.visibility_returns(track):
+            visible_from = None
+            if arrival and (start, end) == (arrival["before"], frame_return_evidence_end(arrival)):
+                visible_from = arrival["verified_at"]
+            ranges.add(NarrationSourceRange(scene.id, start, end, "visibility_return", visible_from))
+    return ranges
+
+
+def _non_action_ranges(claim: str, scene: Scene) -> set[NarrationSourceRange]:
+    return _visibility_ranges(claim, scene) | {
+        NarrationSourceRange(scene.id, fact["start"], fact["end"], "frame_fact")
+        for fact in scene.retained_frame_facts
+        if claim in _clauses(fact["text"]) and _narratable(scene, fact["text"])
+    }
+
+
+def narration_witness_ranges(
+    segment: NarrationSegment, scenes: dict[int, Scene],
+) -> dict[str, set[NarrationSourceRange]]:
+    """Resolve action and visibility citations to source clocks for edits and review."""
+    def action_range(scene_id: int, action: TimedAction) -> NarrationSourceRange:
+        start, end = action_source_range(action)
+        if phase := confirmed_action_phase(action):
+            return NarrationSourceRange(scene_id, start, end, "action", phase["after"], phase["context_end"])
+        if release := action.get("supported_release_evidence"):
+            return NarrationSourceRange(scene_id, start, end, "action", release["visible_opening"]["after"])
+        if action.get("placement_evidence") or action.get("lift_evidence"):
+            return NarrationSourceRange(scene_id, start, end, "action", action["end"])
+        return NarrationSourceRange(scene_id, start, end, "action")
+
+    matches = {
+        claim: {action_range(scene_id, action) for scene_id, action in occurrences}
+        for claim, occurrences in narration_action_witnesses(segment, scenes).items()
+    }
+    claims = _clauses(segment.text)
+    available = {
+        claim: {source for scene_id in segment.scene_ids if scene_id in scenes
+                for source in _non_action_ranges(claim, scenes[scene_id])}
+        for claim in sorted(claims)
+    }
+    evidence = segment.action_evidence
+    if evidence is not None and evidence["narration"] == segment.text:
+        recorded: dict[tuple[str, str], set[NarrationSourceRange]] = {}
+        for row in evidence["witnesses"]:
+            claim = row["claim"]
+            kind = row.get("kind")
+            if kind is None or claim not in claims or claim not in _clauses(row["fact"]):
+                continue
+            if row["scene_id"] not in segment.scene_ids:
+                continue
+            recorded.setdefault((claim, kind), set()).update(
+                source for source in available[claim]
+                if source.kind == kind and source[:3] == (row["scene_id"], row["start"], row["end"])
+            )
+        for (claim, kind), sources in recorded.items():
+            available[claim] = {source for source in available[claim] if source.kind != kind} | sources
+    for claim, ranges in available.items():
+        if ranges:
+            matches.setdefault(claim, set()).update(ranges)
+    return matches
+
+
+def lost_narration_claims(
+    segment: NarrationSegment, original: dict[int, Scene], retained: dict[int, Scene],
+) -> list[dict[str, Any]]:
+    """Report cited clauses whose last complete source occurrence was removed."""
+    before = narration_witness_ranges(segment, original)
+    if not any(before.values()):
+        return []
+    after = narration_witness_ranges(segment, retained)
+    return [
+        {"claim": claim, "source_ranges": [
+            {"scene_id": scene_id, "start": start, "end": end}
+            for scene_id, start, end in sorted({source[:3] for source in occurrences})
+        ]}
+        for claim, occurrences in before.items() if occurrences and not after.get(claim)
+    ]
+
+
+def narration_clause_sources(
+    segment: NarrationSegment, scenes: dict[int, Scene],
+) -> dict[str, set[NarrationSourceRange]]:
+    """Return the surviving occurrences of each verified clause in speech order."""
+    ranges = narration_witness_ranges(segment, scenes)
+    return {clause: ranges[clause] for clause in _clause_texts(segment.text) if ranges.get(clause)}
+
+
+def _split_timed_sentences(segment: NarrationSegment, scenes: dict[int, Scene], language: str) -> list[NarrationSegment]:
+    evidence = segment.action_evidence
+    sources = narration_clause_sources(segment, scenes)
+    if evidence is None or len(sources) < 2:
+        return [segment]
+
+    groups: list[list[str]] = [[]]
+    group_windows: list[list[tuple[float, float]]] = []
+    for sentence in re.split(r"(?<=[。！？])(?![”’」』）])\s*|(?<=[.!?])\s+", segment.text):
+        sentence = sentence.strip()
+        if not sentence:
+            continue
+        windows = [
+            [(source.playback_start, source.playback_end) for source in sources[claim]]
+            for claim in _clause_texts(sentence) if claim in sources
+        ]
+        if group_windows and windows and not common_timing_windows([*group_windows, *windows]):
+            groups.append([])
+            group_windows = []
+        groups[-1].append(sentence)
+        group_windows.extend(windows)
+    if len(groups) == 1:
+        return [segment]
+
+    result = []
+    for group in groups:
+        narration = _normalise_spacing(" ".join(group), language)
+        claims = _clauses(narration)
+        witnesses = [row for row in evidence["witnesses"] if row["claim"] in claims]
+        scene_ids = (
+            sorted({source.scene_id for claim in claims for source in sources[claim]})
+            if claims and claims <= sources.keys() else segment.scene_ids
+        )
+        result.append(replace(
+            segment, text=narration, scene_ids=scene_ids,
+            action_evidence={"narration": narration, "witnesses": witnesses} if witnesses else None,
+        ))
+    return result
+
+
+def _verify_fact_pairs(
+    client: OllamaClient, pairs: set[tuple[str, str]], language: str, *, instruction: str,
+) -> set[tuple[str, str]]:
+    if not pairs:
+        return set()
+    ordered = sorted(pairs)
+    payload = [{"id": index, "claim": claim, "fact": fact} for index, (claim, fact) in enumerate(ordered, start=1)]
+    prompt = text(language, instruction) + json.dumps(payload, ensure_ascii=False)
+    try:
+        raw = client.chat([{"role": "user", "content": prompt}], temperature=0.0,
+                          max_tokens=max(700, len(ordered) * 22))
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Narration fact review failed: %s", exc)
+        return set()
+    return {ordered[index - 1] for row in _extract_json_array(raw)
+            if row.get("supported") is True and type(index := row.get("id")) is int and 1 <= index <= len(ordered)}
 
 
 def _grounded_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene],
     brief: str, language: str,
 ) -> list[NarrationSegment]:
-    evidence = {}
+    evidence: dict[int, set[str]] = {}
+    action_facts: dict[int, set[str]] = {}
+    cutting_facts: dict[int, set[str]] = {}
+    support_facts: dict[int, dict[str, set[str]]] = {}
+    actions_by_scene = {sid: _confirmed_action_texts(scene) for sid, scene in scenes.items()}
     payload = []
     for index, segment in enumerate(segments, start=1):
+        if not _clauses(segment.text) or any(
+            scene_claim_conflicts(scenes[sid], segment.text) for sid in segment.scene_ids
+        ):
+            continue
+        cut_sources = {action["text"] for sid in segment.scene_ids for action in scenes[sid].confirmed_cut_actions}
+        action_sources = [action for sid in segment.scene_ids for action in scenes[sid].confirmed_actions]
+        by_proof = {proof: {action["text"] for action in action_sources if action.get(proof)}
+                    for _, proof in SUPPORT_EVIDENCE}
+        if (asserts_cut(segment.text) and not cut_sources) or any(
+            check(segment.text) and not by_proof[proof] for check, proof in SUPPORT_EVIDENCE
+        ):
+            continue
         sources = _scene_facts(segment.scene_ids, scenes)
         evidence[index] = set(sources)
-        payload.append({"id": index, "text": segment.text, "scene_facts": sources})
+        actions = list(dict.fromkeys(action for sid in segment.scene_ids for action in actions_by_scene[sid]))
+        action_facts[index], cutting_facts[index] = set(actions), cut_sources
+        support_facts[index] = by_proof
+        payload.append({"id": index, "text": segment.text, "scene_facts": sources, "confirmed_actions": actions})
     if not payload:
         return []
     prompt = text(language, "script.grounding_instruction", brief=brief) + json.dumps(
@@ -199,16 +756,60 @@ def _grounded_segments(
     except Exception as exc:  # noqa: BLE001
         LOG.warning("Narration evidence check failed: %s", exc)
         return []
-    accepted = set()
+    proposals: dict[int, tuple[set[str], set[tuple[str, str]]]] = {}
     for row in _extract_json_array(raw):
-        index, quotes = row.get("id"), row.get("evidence")
-        if type(index) is not int or index not in evidence or not isinstance(quotes, list) or not quotes:
+        index, quotes, suggested = row.get("id"), row.get("evidence", []), row.get("paraphrases", [])
+        if isinstance(quotes, str):
+            quotes = [quotes]
+        if type(index) is not int or index not in evidence or not isinstance(quotes, list):
             continue
-        if all(
+        if index in proposals or not isinstance(suggested, list):
+            continue
+        if not all(
             isinstance(quote, str) and bool(quote) and (
                 quote in evidence[index] or (len(quote.strip()) >= 4 and quote in brief)
             ) for quote in quotes
-        ) and _clauses(segments[index - 1].text) <= _clauses(*quotes):
+        ):
+            continue
+        segment = segments[index - 1]
+        original_clauses = _clause_texts(segment.text)
+        uncovered = original_clauses.keys() - _clauses(*quotes)
+        cut_claims = cut_claim_witnesses(segment, scenes)
+        uncovered.update(claim for claim, occurrences in cut_claims.items() if not occurrences)
+        for check, proof in SUPPORT_EVIDENCE:
+            supported_quotes = _clauses(*(set(quotes) & support_facts[index][proof]))
+            uncovered.update(claim for claim in original_clauses if check(claim) and claim not in supported_quotes)
+        pairs = set()
+        for item in suggested:
+            if not isinstance(item, dict):
+                continue
+            claim, fact = item.get("claim"), item.get("fact")
+            if not isinstance(claim, str) or not isinstance(fact, str):
+                continue
+            clauses = _clauses(claim)
+            if len(clauses) != 1:
+                continue
+            clause, = clauses
+            candidates = action_facts[index] & cutting_facts[index] if asserts_cut(clause) else action_facts[index]
+            for check, proof in SUPPORT_EVIDENCE:
+                if check(clause):
+                    candidates = candidates & support_facts[index][proof]
+            if clause in uncovered and fact in candidates:
+                pairs.add((original_clauses[clause], fact))
+        if uncovered <= {claim.casefold() for claim, _ in pairs}:
+            proposals[index] = set(quotes), pairs
+
+    verified = _verify_fact_pairs(
+        client, {pair for _, pairs in proposals.values() for pair in pairs}, language,
+        instruction="script.paraphrase_check",
+    )
+    accepted = set()
+    for index, (quotes, pairs) in proposals.items():
+        segment = segments[index - 1]
+        supported = pairs & verified
+        if {claim for claim, _ in pairs} <= {claim for claim, _ in supported}:
+            _record_action_evidence(segment, scenes, quotes,
+                                    paraphrases={(claim.casefold(), fact) for claim, fact in supported})
             accepted.add(index)
     return [segment for index, segment in enumerate(segments, start=1) if index in accepted]
 
@@ -216,12 +817,8 @@ def _grounded_segments(
 def _select_scene_facts(
     client: OllamaClient, scenes: list[Scene], target_chars: int, min_segments: int, language: str,
 ) -> list[NarrationSegment]:
-    facts_by_scene = {
-        scene.id: list(dict.fromkeys(
-            fact for fact in (scene.summary, *scene.actions, *scene.details) if fact.strip()
-        ))
-        for scene in scenes
-    }
+    by_id = {scene.id: scene for scene in scenes}
+    facts_by_scene = {scene.id: _scene_facts([scene.id], by_id, subjects=False) for scene in scenes}
     payload = [
         {
             "scene_id": scene.id, "start": scene.start, "end": scene.end,
@@ -256,10 +853,88 @@ def _select_scene_facts(
             continue
         selected = _clean_text(candidates[fact - 1], language)
         if selected and selected not in seen:
-            segments.append(NarrationSegment(len(segments) + 1, [scene_id], selected))
+            segment = NarrationSegment(len(segments) + 1, [scene_id], selected)
+            _record_action_evidence(segment, by_id, {candidates[fact - 1]})
+            segments.append(segment)
             used_scenes.add(scene_id)
             seen.add(selected)
     return segments
+
+
+def _compact_scene_facts(
+    client: OllamaClient, scenes: list[Scene], limits: dict[int, int], target_chars: int, language: str,
+) -> list[NarrationSegment]:
+    """Recover a short line from an ordinary, already observed scene fact."""
+    by_id = {scene.id: scene for scene in scenes}
+    scope = re.compile(load_prompt(language, "short_fact_scope").strip(), re.IGNORECASE)
+    payload = []
+    sources: dict[tuple[int, int], str] = {}
+    for scene in scenes:
+        limit = limits[scene.id]
+        if limit <= 0 or len(scene.shot_spans) != 1 or len(scene.kept_source_spans or []) > 1:
+            continue
+        facts = []
+        for fact in dict.fromkeys(_facts_for_scene(scene, subjects=False)):
+            line = _clean_text(fact, language)
+            if len(line) <= limit or scope.search(fact):
+                continue
+            segment = NarrationSegment(1, [scene.id], line)
+            _record_action_evidence(segment, by_id, {fact})
+            if segment.action_evidence is not None:
+                continue
+            index = len(facts) + 1
+            sources[(scene.id, index)] = fact
+            facts.append({"fact": index, "text": fact})
+        if facts:
+            payload.append({"scene_id": scene.id, "max_chars": limit, "facts": facts})
+    if not payload:
+        return []
+
+    prompt = text(language, "script.compact_instruction", target_chars=target_chars) + json.dumps(
+        payload, ensure_ascii=False,
+    )
+    schema = {
+        "type": "object",
+        "properties": {"segments": {
+            "type": "array", "maxItems": len(payload),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "scene_id": {"type": "integer"},
+                    "fact": {"type": "integer"},
+                    "text": {"type": "string", "minLength": 1, "maxLength": max(row["max_chars"] for row in payload)},
+                },
+                "required": ["scene_id", "fact", "text"],
+                "additionalProperties": False,
+            },
+        }},
+        "required": ["segments"],
+        "additionalProperties": False,
+    }
+    try:
+        raw = client.chat([{"role": "user", "content": prompt}], temperature=0.0,
+                          max_tokens=max(300, target_chars * 3), response_schema=schema)
+    except Exception as exc:  # noqa: BLE001
+        LOG.warning("Short narration generation failed: %s", exc)
+        return []
+    proposals: list[tuple[int, str, str]] = []
+    for row in _extract_json_array(raw):
+        scene_id, index, claim = row.get("scene_id"), row.get("fact"), row.get("text")
+        if type(scene_id) is not int or type(index) is not int or not isinstance(claim, str):
+            continue
+        fact = sources.get((scene_id, index))
+        if fact is None:
+            continue
+        line = _clean_text(claim, language)
+        if (0 < len(line) <= limits[scene_id] and len(_clauses(line)) == 1
+                and not asserts_visual_count(line) and _narratable(by_id[scene_id], line)):
+            proposals.append((scene_id, line, fact))
+    verified = _verify_fact_pairs(
+        client, {(line, fact) for _, line, fact in proposals}, language,
+        instruction="script.compact_check",
+    )
+    return [NarrationSegment(index, [scene_id], line)
+            for index, (scene_id, line, fact) in enumerate(proposals, 1) if (line, fact) in verified]
 
 
 def _condense_prompt(
@@ -342,7 +1017,12 @@ def generate_script(
     tail_padding: float = 0.8,
     min_gap_seconds: float = 0.28,
 ) -> list[NarrationSegment]:
+    if start_offset + _MIN_SPOKEN_SECONDS > duration - tail_padding + _FIT_TOLERANCE_SECONDS:
+        LOG.info("The available timeline is shorter than the minimum narration line")
+        return []
     target_chars = max(12, int(duration * cps * clamp(density, 0.2, 1.0)))
+    if not brief.strip() and not any(_facts_for_scene(scene, subjects=True) for scene in scenes):
+        return []
     min_segments = max(1, min(10, round(duration / 14)))
     custom_style = bool(style.strip())
     if custom_style:
@@ -374,23 +1054,57 @@ def generate_script(
         style=resolved_style,
         style_guidance=style_guidance,
     )
+    by_id = {scene.id: scene for scene in scenes}
+
+    def fit(segments: list[NarrationSegment], *, one_per_scene: bool = False,
+            prefer_actions: bool = False) -> list[NarrationSegment]:
+        return _fit_segments(
+            segments, by_id, duration=duration, cps=cps, target_chars=target_chars,
+            start_offset=start_offset, tail_padding=tail_padding, min_gap_seconds=min_gap_seconds,
+            one_per_scene=one_per_scene, prefer_actions=prefer_actions,
+        )
+
+    def finish(segments: list[NarrationSegment]) -> list[NarrationSegment]:
+        if segments and not brief.strip():
+            missing, replacements = _short_action_lines(segments, scenes, content_language)
+            for original, complete in replacements:
+                revised = fit([complete if segment is original else segment for segment in segments])
+                if len(revised) == len(segments):
+                    segments = revised
+            if missing:
+                segments = fit([*segments, *missing], prefer_actions=True)
+        parts = [part for segment in segments for part in _split_timed_sentences(segment, by_id, content_language)]
+        for index, segment in enumerate(parts, start=1):
+            segment.id = index
+        LOG.info("Narration complete: %d segments, %d characters (target %d)",
+                 len(parts), sum(len(segment.text) for segment in parts), target_chars)
+        return parts
+
+    fallback = None
+    verified_fallback = []
+    if not brief.strip() and not custom_style and style_preset == "oral":
+        fallback = _fallback_segments(scenes, content_language)
+        verified_fallback = fit([
+            segment for segment in fallback if segment.action_evidence
+            and _clauses(segment.text) <= narration_witness_ranges(segment, by_id).keys()
+        ], one_per_scene=True, prefer_actions=True)
     LOG.info(
         "Writing narration with the local LLM (%s, target about %d characters); first request may take a moment while the model loads...",
         getattr(client, "model", "ollama"),
         target_chars,
     )
-    raw = client.chat(
-        [{"role": "user", "content": prompt}],
-        temperature=temperature,
-        max_tokens=max(1200, target_chars * 3),
-    )
-    by_id = {scene.id: scene for scene in scenes}
-
-    def fit(segments: list[NarrationSegment]) -> list[NarrationSegment]:
-        return _fit_segments(
-            segments, by_id, duration=duration, cps=cps, target_chars=target_chars,
-            start_offset=start_offset, tail_padding=tail_padding, min_gap_seconds=min_gap_seconds,
+    try:
+        raw = client.chat(
+            [{"role": "user", "content": prompt}],
+            temperature=temperature,
+            max_tokens=max(1200, target_chars * 3),
+            retries=1 if verified_fallback else 3,
         )
+    except OllamaError as exc:
+        if not verified_fallback:
+            raise
+        LOG.warning("The narration model was unavailable; using independently verified source lines: %s", exc)
+        return finish(verified_fallback)
 
     draft = _normalise_segments(_extract_json_array(raw), scenes, content_language)
     for segment in draft:
@@ -415,6 +1129,7 @@ def generate_script(
         if len(fitted) >= max(1, len(segments)):
             segments = fitted
 
+    unpolished = None
     if (
         oral_polish
         and segments
@@ -435,35 +1150,37 @@ def generate_script(
             polished
             and [segment.scene_ids for segment in polished] == [segment.scene_ids for segment in segments]
             and len(fit(polished)) == len(polished)
-            and all(
-                _clauses(segment.text) <= _clauses(*_scene_facts(segment.scene_ids, by_id))
-                for segment in polished
-            )
         ):
+            unpolished = segments
             segments = polished
 
     checked = _grounded_segments(client, segments, by_id, brief, content_language)
+    if unpolished is not None and len(checked) < len(segments):
+        original = _grounded_segments(client, unpolished, by_id, brief, content_language)
+        if len(original) >= len(checked):
+            checked = original
     if len(checked) != len(segments):
         LOG.warning("Narration evidence check retained %d of %d segments", len(checked), len(segments))
-    segments = checked
+    segments = fit(checked) if any(map(_has_timed_observations, scenes)) else checked
     if not segments:
-        LOG.warning("No generated narration passed review; selecting existing scene facts")
-        segments = fit(_select_scene_facts(client, scenes, target_chars, min_segments, content_language))
-    if not segments:
-        LOG.warning("No selected facts fit; trying observed scene summaries")
-        segments = fit(_fallback_segments(scenes, content_language))
-    if not segments:
-        raise RuntimeError("No grounded narration fits the video. Review the scene analysis, increase the available time, or import a script.")
-
-    for index, segment in enumerate(segments, start=1):
-        segment.id = index
-    LOG.info(
-        "Narration complete: %d segments, %d characters (target %d)",
-        len(segments),
-        sum(len(s.text) for s in segments),
-        target_chars,
-    )
-    return segments
+        LOG.warning("No generated narration passed review; trying confirmed timed facts")
+        if fallback is None:
+            fallback = _fallback_segments(scenes, content_language)
+        segments = fit([segment for segment in fallback if segment.action_evidence], one_per_scene=True,
+                       prefer_actions=not brief.strip())
+        if not segments:
+            observed = fit(fallback, one_per_scene=True)
+            if observed:
+                segments = fit(_select_scene_facts(client, scenes, target_chars, min_segments, content_language)) or observed
+            else:
+                limits = {}
+                for scene in scenes:
+                    available = min(scene.end, duration - tail_padding) - max(scene.start, start_offset)
+                    limits[scene.id] = (min(target_chars, math.floor(available * cps))
+                                        if available >= _MIN_SPOKEN_SECONDS else 0)
+                segments = fit(_compact_scene_facts(client, scenes, limits, target_chars, content_language),
+                               one_per_scene=True)
+    return finish(segments)
 
 
 def _normalise_spacing(value: str, language: str) -> str:

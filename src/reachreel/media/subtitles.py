@@ -550,7 +550,7 @@ def build_subtitles(
     segments = [segment for segment in segments if segment.enabled]
     max_chars = settings.resolved_subtitle_max_chars()
     result = None
-    if asr_engine != "none":
+    if segments and asr_engine != "none":
         result = transcribe_with_mlx_whisper(
             narration_wav,
             model=settings.whisper_model,

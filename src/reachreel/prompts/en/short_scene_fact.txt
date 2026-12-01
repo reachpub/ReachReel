@@ -1,0 +1,2 @@
+^(?P<fact>(?:The|A|An|This|That|It|He|She|They|There)\b[^,.;!?]*\b(?:is|are|was|were)\s+[^,.;!?]+),\s+(?:located|positioned|situated|surrounded)\b
+^(?P<fact>(?:The|A|An|This|That|It|He|She|They|There)\b[^.!?]*[.!?])\s+(?=(?:The|A|An|This|That|It|He|She|They|There)\b(?!\s+(?:actually|only|instead|however|turns\s+out)\b))

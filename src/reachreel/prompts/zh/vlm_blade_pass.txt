@@ -1,0 +1,1 @@
+只检查引导手指直接扶住的同一块食材和金属刀刃，忽略砧板上散放的其他食材。给出紧贴边缘的 workpiece_box、blade_box，使用全图 0 到 1000 的归一化坐标 [左,上,右,下]。edge_point 是刀刃距离该食材最近的点 [x,y]。看不见食材或刀刃时，留空对应的框或坐标。interaction 选择 cutting（正在切入）、holding（只扶住）、no_contact（没接触）或 uncertain（不确定）。已有切面和刀具放在附近不算接触。

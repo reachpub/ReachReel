@@ -16,6 +16,7 @@ from reachreel.core.cache import (
 )
 from reachreel.core.config import Settings
 from reachreel.core.util import platform_supported, srt_timestamp
+from reachreel.domain.cuts import build_keep_cuts
 from reachreel.domain.models import (
     Cue,
     NarrationSegment,
@@ -36,7 +37,16 @@ from reachreel.engines.tts import (
     tts_cache_key,
     validate_ref_audio,
 )
-from reachreel.engines.vlm import OllamaClient, analyze_scene, analyze_scenes
+from reachreel.engines.vlm import (
+    OllamaClient,
+    OllamaError,
+    _blade_transition,
+    _refine_action,
+    _refine_occlusion,
+    _review_piece_separation,
+    analyze_scene,
+    analyze_scenes,
+)
 from reachreel.engines.vlm import settings_key as vlm_settings_key
 from reachreel.generation.script import (
     _clean_text,
@@ -59,7 +69,7 @@ from reachreel.media.render import (
     subtitle_track_language,
     unscaled_source_warning,
 )
-from reachreel.media.scenes import display_dimensions, select_representative_frames
+from reachreel.media.scenes import display_dimensions, extract_frames, select_representative_frames
 from reachreel.media.subtitles import (
     SUBTITLE_PRESETS,
     _cue_texts,
@@ -498,6 +508,448 @@ class UnitTests(unittest.TestCase):
         prompt = chat.call_args.args[0][0]["content"][-1]["text"]
         self.assertIn("12.250–18.500s", prompt)
 
+    def test_vlm_keeps_only_actions_citing_ordered_timestamped_frames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frames = [root / f"{i}.jpg" for i in range(4)]
+            for frame, payload in zip(frames[1:], (b"first", b"second", b"second"), strict=True):
+                frame.write_bytes(payload)
+            scene = Scene(1, 10.0, 16.0, frames=list(map(str, frames)), frame_times=[10.3, 12.0, 14.8, 15.8])
+            raw = json.dumps({"summary": "A skier.", "actions": [
+                {"text": "The skier bends their knees.", "from_frame": 2, "to_frame": 3},
+                {"text": "Missing", "from_frame": 1, "to_frame": 2},
+                {"text": "Reversed", "from_frame": 3, "to_frame": 2},
+                {"text": "Same frame", "from_frame": 2, "to_frame": 2},
+                {"text": "Same visual evidence", "from_frame": 3, "to_frame": 4},
+                {"text": "Out of range", "from_frame": 2, "to_frame": 5},
+            ]})
+            with patch.object(OllamaClient, "chat", return_value=raw) as chat:
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene)
+        messages = chat.call_args.args[0][0]["content"]
+        self.assertIn("12.000s", messages[0]["text"])
+        self.assertEqual(result["actions"], ["The skier bends their knees."])
+        self.assertEqual(result["timed_actions"], [{
+            "text": "The skier bends their knees.", "start": 12.0, "end": 14.8,
+            "from_frame": 2, "to_frame": 3,
+        }])
+
+    def test_vlm_requires_visual_confirmation_of_occlusion_and_reappearance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in range(5)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 6.0, frames=list(map(str, frames)), frame_times=[1, 2, 3, 4, 5])
+            coarse = json.dumps({"summary": "A skier.", "tracking": {
+                "target": "skier in blue", "anchor_frame": 1, "observations": [
+                    {"frame": 2, "state": "unknown"},
+                    {"frame": 3, "state": "occluded"},
+                    {"frame": 4, "state": "visible"},
+                    {"frame": 5, "state": "visible"},
+                ],
+            }})
+            review = "```json\n" + json.dumps([
+                {"frame": 3, "state": "occluded", "anchor_frame": 1,
+                 "occluder": "pillared railing", "evidence": "The blue sleeve ends against the railing."},
+                {"frame": 4, "state": "same_subject", "anchor_frame": 1, "evidence": ""},
+                {"frame": 5, "state": "same_subject", "anchor_frame": 1,
+                 "evidence": "The same blue sleeve with a white elbow patch clears the railing."},
+            ]) + "\n```"
+            with patch.object(OllamaClient, "chat", side_effect=[coarse, review]) as chat:
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en")
+        self.assertEqual(
+            [item["state"] for item in result.get("visibility", {}).get("observations", [])],
+            ["visible", "tracking_lost", "occluded", "tracking_lost", "reappeared"],
+        )
+        self.assertEqual(chat.call_count, 2)
+
+    def test_vlm_refines_only_a_continuously_visible_action(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in (1, 2, 3)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 4.0, frames=list(map(str, frames)), frame_times=[1, 2, 3])
+            coarse = json.dumps({
+                "summary": "A user sets down a cup.",
+                "tracking": {"target": "cup", "anchor_frame": 1, "observations": [
+                    {"frame": 2, "state": "visible"}, {"frame": 3, "state": "visible"},
+                ]},
+                "actions": [{"from_frame": 1, "to_frame": 3, "subject": "cup", "text": "The cup touches the table."}],
+            })
+            confirmed = json.dumps({"checks": [
+                {"frame": 2, "anchor_frame": 1, "state": "same_subject", "evidence": "Same blue ring on the cup."},
+                {"frame": 3, "anchor_frame": 1, "state": "same_subject", "evidence": "Same blue ring on the cup."},
+            ]})
+            refined = {
+                "phases": ["before", "before", *["active"] * 7, "complete", "later", "later", "later"],
+                "end_evidence": "The cup comes to rest on the table.",
+            }
+            onset = json.dumps({"before": 3, "after": 4, "evidence": "The cup actually begins lowering."})
+            with patch.object(OllamaClient, "chat", side_effect=[coarse, confirmed, json.dumps(refined), onset]):
+                def sample(_scene, times):
+                    self.assertEqual(len(times), 13)
+                    self.assertEqual((times[0], times[-1]), (0.8, 3.2))
+                    return [(time, bytes([index])) for index, time in enumerate(times, start=1)]
+
+                result = analyze_scene(
+                    OllamaClient("http://localhost", "fake"), scene, content_language="en", sample_frames=sample,
+                )
+            invalid = {**refined, "phases": ["before", "active", "later", *["active"] * 6, "complete", *["later"] * 3]}
+            with patch.object(OllamaClient, "chat", side_effect=[coarse, confirmed, json.dumps(invalid)]):
+                incomplete = analyze_scene(
+                    OllamaClient("http://localhost", "fake"), scene, content_language="en", sample_frames=sample,
+                )
+            interrupted = {**refined, "phases": [*refined["phases"][:4], "unknown", *refined["phases"][5:]]}
+            with patch.object(OllamaClient, "chat", side_effect=[coarse, confirmed, json.dumps(interrupted), onset]):
+                obscured = analyze_scene(
+                    OllamaClient("http://localhost", "fake"), scene, content_language="en", sample_frames=sample,
+                )
+        self.assertEqual(
+            result["timed_actions"][0].get("refinement"),
+            {"start": {"before": 1.2, "after": 1.4, "evidence": "The cup actually begins lowering."},
+             "end": {"before": 2.4, "after": 2.6, "evidence": "The cup comes to rest on the table."}},
+        )
+        self.assertNotIn("refinement", incomplete["timed_actions"][0])
+        self.assertEqual(set(obscured["timed_actions"][0]["refinement"]), {"start"})
+
+    def test_vlm_can_refine_the_visible_end_of_an_ongoing_non_cut_action(self):
+        scene = Scene(1, 0.0, 1.0)
+        frames = [(0.0, b"zero"), (0.2, b"one"), (0.4, b"two"), (0.6, b"three")]
+        for phases, expected in (
+            (["active", "active", "complete", "later"], {"end": {
+                "before": .2, "after": .4, "evidence": "The skier stabilizes after the turn.",
+            }}),
+            (["active", "unknown", "active", "complete"], {}),
+        ):
+            with self.subTest(phases=phases):
+                action = {"subject": "skier", "text": "The skier completes a turn.",
+                          "start": .2, "end": .6, "from_frame": 1, "to_frame": 2}
+                phase_review = {"phases": phases, "end_evidence": "The skier stabilizes after the turn."}
+                with patch("reachreel.engines.vlm._review_images", return_value=phase_review) as review:
+                    _refine_action(OllamaClient("http://localhost", "fake"), scene, action, lambda *_: frames, "en")
+                self.assertEqual(action.get("refinement", {}), expected)
+                self.assertNotIn("blade", review.call_args.args[2])
+                self.assertNotIn("slice", review.call_args.args[2])
+                review.assert_called_once()
+
+    def test_vlm_follows_the_subject_and_uses_blade_clearance_for_completion(self):
+        scene = Scene(1, 0.5, 2.5)
+        action = {"text": "The knife passes through the held fruit.", "subject": "fruit", "completion": "blade_clear",
+                  "start": 1.0, "end": 2.0, "from_frame": 1, "to_frame": 2}
+        boxes = {}
+        sample_times = [(0.9, 1.1, 1.3, 1.5, 1.7, 1.9, 2.1),
+                        (0.6, 0.66, 0.72, 0.78, 0.84, 0.9, 0.96, 1.02, 1.1),
+                        (1.7, 1.75, 1.8, 1.85, 1.9)]
+        calls = []
+
+        def sample(_scene, times):
+            calls.append(times)
+            return [(pts, str(pts).encode()) for pts in sample_times[len(calls) - 1]]
+
+        def crop(image, box):
+            boxes[float(image)] = box
+            return image
+
+        phase = {"phases": ["before", "active", "active", "complete", "complete", "later", "before"],
+                 "end_evidence": "The fruit looks split."}
+        onset = {"before": 1, "after": 2, "evidence": "The blade contacts the fruit."}
+        near_start = {"states": ["clear"] * 4 + ["in_contact"] * 5, "evidence": "The blade first enters the fruit."}
+        tail = {"states": ["in_contact", "in_contact", "in_contact", "clear", "clear"], "evidence": "Blade clears."}
+        fine = {"states": ["in_contact", "in_contact", "clear", "clear", "clear"], "evidence": "Blade exits the cut."}
+        with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, [phase, onset, near_start, tail, fine])):
+            _refine_action(OllamaClient("http://localhost", "fake"), scene, action, sample, "en",
+                           positions=[(0.9, (150, 350, 290, 650)), (2.1, (610, 350, 750, 650))], crop_frame=crop)
+        self.assertGreater(boxes[2.1][0], boxes[0.9][0] + 300)
+        self.assertEqual(len(calls), 3)
+        self.assertLess(calls[1][0], 0.9)
+        self.assertEqual(calls[2], [1.7, 1.75, 1.8, 1.85, 1.9])
+        self.assertEqual(action["refinement"]["start"],
+                         {"before": 0.78, "after": 0.84, "evidence": "The blade first enters the fruit."})
+        self.assertEqual(action["refinement"]["end"], {"before": 1.75, "after": 1.8, "evidence": "Blade exits the cut."})
+
+    def test_vlm_blade_clearance_requires_continuity_from_the_first_contact(self):
+        samples = [(1.0, "one"), (1.1, "two"), (1.2, "three"), (1.3, "four")]
+        for states in (["in_contact", "unknown", "in_contact", "clear"], ["clear", "in_contact", "in_contact", "clear"]):
+            with (
+                self.subTest(states=states),
+                patch.object(OllamaClient, "chat", return_value=json.dumps({"states": states, "evidence": "Blade exits."})),
+            ):
+                self.assertIsNone(_blade_transition(OllamaClient("http://localhost", "fake"), samples, "review", max_gap=0.2))
+
+    def test_first_piece_separation_uses_adjacent_frames_in_the_post_contact_window(self):
+        scene = Scene(1, 0, 4)
+        client = OllamaClient("http://localhost", "fake")
+        action = {"subject": "potato"}
+        contact = {"before": 0.7, "after": 0.8, "evidence": "Blade crosses the outer edge."}
+        requests = []
+
+        def sample(_scene, times):
+            requests.extend(times)
+            return [(0.8, b"blade"), (1.4, b"attached"), (1.49, b"detached"), (1.6, b"later")]
+
+        with patch("reachreel.engines.vlm._review_images", return_value={
+            "before": 2, "after": 3, "evidence": "The new slice lies apart on the board.",
+        }):
+            end = _review_piece_separation(client, scene, action, contact, sample, [], None, None, "en")
+        self.assertEqual((end["before"], end["after"]), (1.4, 1.49))
+        self.assertEqual(requests[0], contact["after"])
+        self.assertLess(requests[-1], 1.65)
+        with patch("reachreel.engines.vlm._review_images", return_value={
+            "before": 2, "after": 4, "evidence": "A later piece is visible.",
+        }):
+            self.assertIsNone(_review_piece_separation(client, scene, action, contact, sample, [], None, None, "en"))
+
+    def test_dense_separation_refines_a_late_coarse_pair_using_gap_and_motion(self):
+        scene = Scene(1, 0, 4)
+        client = OllamaClient("http://localhost", "fake")
+        detail = [(1.418, b"attached"), (1.460, b"blur"), (1.502, b"gap"), (1.543, b"turn"), (1.585, b"rest")]
+        coarse = [(0.834, b"contact"), (1.418, b"attached"), (1.502, b"gap"), (1.585, b"rest")]
+        coarse_reply = {"before": 3, "after": 4, "evidence": "The first piece is free in the fourth frame."}
+        fine_reply = {
+            "states": ["attached", "uncertain", "detached", "detached", "detached"],
+            "gap_frame": 3, "motion_frame": 3,
+            "evidence": "The end piece moves away from the held body and exposes a separate outline.",
+        }
+        with (
+            patch("reachreel.engines.vlm._review_images", side_effect=[coarse_reply, fine_reply]),
+            patch("reachreel.engines.vlm._action_samples", side_effect=[coarse, detail]) as samples,
+        ):
+            end = _review_piece_separation(
+                client, scene, {"subject": "potato"}, {"after": 0.834}, lambda _, __: [], [], None, None, "en",
+            )
+        self.assertEqual((end["before"], end["after"]), (1.460, 1.502))
+        self.assertLess(samples.call_args_list[1].args[1][0], coarse[2][0])
+        with (
+            patch("reachreel.engines.vlm._review_images", side_effect=[coarse_reply, {**fine_reply, "motion_frame": 0}]),
+            patch("reachreel.engines.vlm._action_samples", side_effect=[coarse, detail]),
+        ):
+            end = _review_piece_separation(
+                client, scene, {"subject": "potato"}, {"after": 0.834}, lambda _, __: [], [], None, None, "en",
+            )
+        self.assertEqual((end["before"], end["after"]), (1.502, 1.585))
+
+    def test_vlm_crop_rechecks_coarse_conflicts_and_requires_a_located_blocker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in range(1, 5)]
+            for index, frame in enumerate(frames, start=1):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 5.0, frames=list(map(str, frames)), frame_times=[1, 2, 3, 4])
+            coarse = {"tracking": {"target": "red sign", "anchor_frame": 1,
+                       "anchor_box": [100, 200, 145, 250], "observations": [
+                           {"frame": 2, "state": "visible"}, {"frame": 3, "state": "unknown"},
+                           {"frame": 4, "state": "unknown"},
+                       ]}}
+            checks = [
+                {"identity": "not_recognized", "evidence": "The target cannot be seen"},
+                {"state": "occluded", "occluder": "blue coat", "position_basis": "fixed_landmark",
+                 "evidence": "Coat in front of the wall seam beneath the sign"},
+                {"identity": "unknown", "occluder": "another coat",
+                 "evidence": "Someone is nearby"},
+                {"identity": "same_subject", "occluder": "blue coat", "position_basis": "fixed_landmark",
+                 "evidence": "Same red disc at the wall seam, partly covered"},
+            ]
+            with (
+                patch.object(OllamaClient, "chat", side_effect=map(json.dumps, [coarse, *checks])) as chat,
+                patch("reachreel.media.scenes.crop_frame", side_effect=lambda _, box: (
+                    b"detail" if box[2] - box[0] < 300 else b"crop"
+                )) as crop,
+            ):
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, crop_frame=crop)
+        self.assertEqual([row["state"] for row in result["visibility"]["observations"]],
+                         ["visible", "occluded", "tracking_lost", "reappeared"])
+        self.assertEqual(crop.call_count, 8)
+        for call, encoded in zip(chat.call_args_list[1:], ("ZGV0YWls", "Y3JvcA==", "ZGV0YWls", "ZGV0YWls"), strict=True):
+            content = call.args[0][0]["content"]
+            self.assertEqual(sum(row.get("image_url", {}).get("url", "").endswith(encoded) for row in content), 2)
+
+    def test_vlm_skips_boundary_sampling_for_action_across_a_terminal_loss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in (1, 2, 3)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 4.0, frames=list(map(str, frames)), frame_times=[1, 2, 3])
+            coarse = json.dumps({
+                "summary": "A cup is on a table.",
+                "tracking": {"target": "cup", "anchor_frame": 1, "observations": [
+                    {"frame": 2, "state": "visible"}, {"frame": 3, "state": "unknown"},
+                ]},
+                "actions": [{"from_frame": 1, "to_frame": 3, "subject": "cup", "text": "The cup moves."}],
+            })
+            verified = '{"checks":[{"frame":2,"anchor_frame":1,"state":"same_subject","evidence":"Same blue ring on the cup."}]}'
+            with (
+                patch.object(OllamaClient, "chat", side_effect=[coarse, verified]) as chat,
+                patch("reachreel.media.scenes.sample_source_frames") as sample,
+            ):
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, sample_frames=sample)
+        self.assertEqual(result["visibility"]["observations"][-1]["state"], "tracking_lost")
+        self.assertNotIn("refinement", result["timed_actions"][0])
+        self.assertEqual(result["timed_actions"][0]["visibility_gap"], {"time": 3, "state": "tracking_lost"})
+        self.assertEqual(result["actions"], [])
+        sample.assert_not_called()
+        self.assertEqual(chat.call_count, 2)
+
+    def test_vlm_densifies_first_loss_and_requires_blocker_overlap_with_the_short_track(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in range(3)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 4.0, frames=list(map(str, frames)), frame_times=[1.0, 2.0, 3.0])
+            coarse = {"tracking": {"target": "walker", "anchor_frame": 1, "anchor_box": [100, 220, 260, 640],
+                                   "observations": [{"frame": 2, "state": "unknown"}, {"frame": 3, "state": "unknown"}]}}
+            unknown = {"identity": "unknown"}
+            reviews = [coarse, unknown, unknown]
+            contacts = [
+                {"identity": "same_subject", "box": [150, 160, 310, 640], "evidence": "Same yellow sleeve"},
+                {"identity": "same_subject", "box": [210, 220, 370, 640], "evidence": "Same yellow sleeve"},
+                {"identity": "unknown"},
+                {"identity": "hidden", "box": [270, 180, 620, 700], "occluder": "passerby",
+                 "evidence": "The passerby covers the walking path."},
+            ]
+            contacts.append(contacts[-1].copy())
+            def sample(_scene, times):
+                if times[0] > 1.84:
+                    self.assertGreaterEqual(times[0], 1.915)
+                    self.assertLess(times[-1], 2.0)
+                    return []
+                self.assertLess(times[0], 1.3)
+                self.assertGreater(times[-1], 2.0)
+                self.assertIn(2.0, times)
+                self.assertLessEqual(len(times), 7)
+                return [(1.52, b"before"), (1.68, b"next"), (1.84, b"uncertain"),
+                        (2.0, b"blocked"), (2.16, b"still blocked")]
+
+            retries = [unknown, {"relation": "open"}, unknown]
+            with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, [*reviews, *contacts, *retries])) as chat:
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en",
+                                       sample_frames=sample, crop_frame=lambda data, _: data)
+            contacts[-2]["box"] = contacts[-1]["box"] = [700, 180, 980, 700]
+            with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, [*reviews, *contacts, *retries, unknown])):
+                unrelated = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en",
+                                          sample_frames=sample, crop_frame=lambda data, _: data)
+            with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, [*reviews, *([contacts[0]] * 5)])):
+                repeated = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en",
+                                          sample_frames=sample, crop_frame=lambda data, _: data)
+        self.assertEqual([r["state"] for r in result["visibility"]["observations"]],
+                         ["visible", "occluded", "tracking_lost"])
+        track = result["visibility"]["short_track"]
+        self.assertEqual([r["time"] for r in track], [1.52, 1.68, 1.84, 2.0, 2.16])
+        self.assertEqual(track[2]["state"], "tracking_lost")
+        self.assertEqual(track[3]["predicted_box"], (330, 220, 490, 640))
+        self.assertEqual(track[-1]["predicted_box"], (390, 220, 550, 640))
+        self.assertEqual(unrelated["visibility"]["observations"][1]["state"], "tracking_lost")
+        self.assertEqual(unrelated["visibility"]["short_track"][-1]["state"], "tracking_lost")
+        self.assertEqual({row["state"] for row in repeated["visibility"]["short_track"]}, {"tracking_lost"})
+        for call in chat.call_args_list[-5:]:
+            self.assertEqual(sum(row["type"] == "image_url" for row in call.args[0][0]["content"]), 2)
+
+    def test_vlm_reanchors_a_missing_position_and_checks_a_separate_blocker_box(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in range(2)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 2.1, frames=list(map(str, frames)), frame_times=[1.0, 2.0])
+            coarse = {"tracking": {"target": "walker", "anchor_frame": 1, "anchor_box": [100, 220, 260, 640],
+                                   "observations": [{"frame": 2, "state": "unknown"}]}}
+            unknown = {"identity": "unknown", "box": [110, 120, 170, 300]}
+            replies = [coarse, unknown,
+                       {"identity": "same_subject", "box": [350, 100, 450, 800], "evidence": "Same dark trousers"},
+                       {"identity": "hidden", "box": [440, 0, 950, 1000], "occluder": "foreground coat",
+                        "evidence": "A foreground coat may hide the person."}, unknown, unknown,
+                       {"identity": "same_subject", "box": [441, 200, 735, 800], "evidence": "Same shoe and trouser leg"},
+                       unknown,
+                       {"relation": "open"},
+                       {"relation": "covers", "box": [150, 0, 920, 1000], "occluder": "foreground coat",
+                        "evidence": "The coat covers the predicted side of the walkway."}]
+
+            def sample(_scene, _times):
+                return [(1.52, b"before"), (1.68, b"move"), (1.84, b"uncertain"), (2.0, b"blocked")]
+
+            with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, replies)):
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en",
+                                       sample_frames=sample, crop_frame=lambda data, _: data)
+        self.assertEqual(result["visibility"]["short_track"][1]["box"], (380, 200, 480, 800))
+        self.assertEqual(result["visibility"]["observations"][-1]["state"], "occluded")
+
+    def test_vlm_recovers_the_visible_trailing_fragment_from_an_oversized_box(self):
+        scene = Scene(1, 0.0, 2.25)
+        visibility = {"target": "walker", "anchor_frame": 1, "observations": [
+            {"frame": 1, "time": 0.8, "state": "visible"}, {"frame": 2, "time": 2.16, "state": "tracking_lost"},
+        ]}
+        evidence = {1: (0.8, "data:image/jpeg;base64,YQ=="), 2: (2.16, "data:image/jpeg;base64,Yg==")}
+        unknown = {"identity": "unknown"}
+        replies = [
+            {"identity": "same_subject", "box": [600, 150, 760, 900], "evidence": "Same dark garment."},
+            {"identity": "same_subject", "box": [620, 150, 810, 900], "evidence": "Same dark trousers."},
+            unknown,
+            {"identity": "hidden", "box": [690, 0, 1000, 1000], "occluder": "red coat", "evidence": "Coat in front."},
+            {"identity": "hidden", "box": [900, 0, 1000, 1000], "occluder": "red coat", "evidence": "Coat in front."},
+            {"identity": "same_subject", "box": [200, 0, 998, 820], "occluder": "red coat", "evidence": "Trailing shoe."},
+            {"relation": "covers", "box": [565, 0, 999, 1000], "occluder": "red coat", "evidence": "Separate red coat."},
+            unknown,
+            {"relation": "covers", "box": [205, 550, 995, 960], "occluder": "red coat", "evidence": "Lower garment fills the path."},
+        ]
+        def sample(_scene, _times):
+            return [(1.28, b"start"), (1.52, b"step"), (1.68, b"trailing"), (2.0, b"block"), (2.16, b"covered")]
+
+        with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, replies)):
+            _refine_occlusion(OllamaClient("http://localhost", "fake"), scene, visibility, evidence, sample, "en",
+                              tracking={}, crop_frame=lambda data, _: data)
+
+        fragment = visibility["short_track"][2]
+        self.assertEqual(fragment["state"], "visible")
+        self.assertEqual(fragment["box"], (649, 525, 802, 914))
+        self.assertEqual(visibility["short_track"][3]["predicted_box"], (707, 553, 860, 942))
+        self.assertEqual(visibility["observations"][-1]["state"], "occluded")
+
+    def test_vlm_marks_conflicting_visibility_evidence_as_lost(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in (1, 2)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 4.0, frames=list(map(str, frames)), frame_times=[1, 2])
+            coarse = json.dumps({
+                "summary": "A pedestrian crosses.",
+                "tracking": {"target": "pedestrian", "anchor_frame": 1, "observations": [
+                    {"frame": 2, "state": "visible"},
+                ]},
+                "actions": [{"from_frame": 1, "to_frame": 2, "subject": "pedestrian", "text": "The pedestrian walks."}],
+            })
+            verified = '{"checks":[{"frame":2,"anchor_frame":1,"state":"occluded","occluder":"bus","evidence":"The bus covers the marked sidewalk position."}]}'
+            with (
+                patch.object(OllamaClient, "chat", side_effect=[coarse, verified]),
+                patch("reachreel.media.scenes.sample_source_frames", return_value=[]) as sample,
+            ):
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, sample_frames=sample)
+        self.assertEqual(result["visibility"]["observations"][-1]["state"], "tracking_lost")
+        sample.assert_not_called()
+
+    def test_vlm_verifies_visible_observations_even_without_action_candidates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            frames = [Path(tmp) / f"{index}.jpg" for index in (1, 2)]
+            for index, frame in enumerate(frames):
+                frame.write_bytes(bytes([index]))
+            scene = Scene(1, 0.0, 4.0, frames=list(map(str, frames)), frame_times=[1, 2])
+            coarse = '{"summary":"A sign.","tracking":{"target":"red sign","anchor_frame":1,"observations":[{"frame":2,"state":"visible"}]}}'
+            with patch.object(OllamaClient, "chat", side_effect=[coarse, '{"checks":[]}']):
+                result = analyze_scene(OllamaClient("http://localhost", "fake"), scene)
+        self.assertEqual(result["visibility"]["observations"][-1]["state"], "tracking_lost")
+
+    def test_extract_frames_keeps_decoded_times_aligned_after_dedup(self):
+        def grab(_video, time, path, _width):
+            path.write_bytes(b"jpeg")
+            return round(time + 0.025, 3)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            scene = Scene(1, 0.0, 6.0)
+            signatures = iter([bytes([0]), bytes([0]), bytes([100])])
+            with (
+                patch("reachreel.media.scenes._grab_frame", side_effect=grab),
+                patch("reachreel.media.scenes._frame_signature", side_effect=signatures),
+            ):
+                extract_frames(root / "source.mp4", [scene], root / "frames")
+        self.assertEqual(scene.frame_times, [0.275, 5.775])
+        self.assertEqual([Path(frame).name for frame in scene.frames], ["scene_0001_00.jpg", "scene_0001_02.jpg"])
+
     def test_vlm_shared_cache_reuse(self):
         scene_settings = {
             "base_url": "http://127.0.0.1:1",
@@ -528,7 +980,7 @@ class UnitTests(unittest.TestCase):
         self.assertEqual(scenes[0].summary, "cached summary")
         self.assertEqual(flags, [])
 
-    def test_vlm_settings_key_includes_dedup(self):
+    def test_vlm_settings_key_includes_frame_selection_and_local_sampling(self):
         base = {
             "content_language": "zh",
             "model": "qwen3-vl:8b-instruct",
@@ -544,6 +996,10 @@ class UnitTests(unittest.TestCase):
         self.assertNotEqual(
             vlm_settings_key(frame_dedup=0.0, **base),
             vlm_settings_key(frame_dedup=4.0, **base),
+        )
+        self.assertNotEqual(
+            vlm_settings_key(frame_dedup=4.0, local_sampling=False, **base),
+            vlm_settings_key(frame_dedup=4.0, local_sampling=True, **base),
         )
 
     def test_tts_shared_cache_reuse(self):
@@ -936,6 +1392,57 @@ class UnitTests(unittest.TestCase):
         self.assertNotIn("Birds fly", chat.call_args.args[0][0]["content"])
         self.assertEqual(chat.call_count, 3)
 
+    def test_unsupported_polish_preserves_the_grounded_original_and_its_action_citation(self):
+        original = "The blade is set down and comes to rest."
+        polished = "The blade is slammed down and stays still."
+        scene = Scene(1, 0, 12, timed_actions=[{
+            "text": original, "start": 2., "end": 3., "from_frame": 1, "to_frame": 2,
+            "placement_evidence": {"support": "board", "rest_confirmed_at": 3.4},
+        }])
+        replies = [
+            [{"scene_ids": [1], "text": original}],
+            [{"scene_ids": [1], "text": polished}],
+            [{"id": 1, "paraphrases": [{"claim": polished, "fact": original}]}],
+            [{"id": 1, "supported": False}],
+            [{"id": 1, "evidence": [original]}],
+        ]
+        with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, replies)) as chat:
+            segment, = generate_script([scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                                       style="", cps=10, content_language="en")
+        self.assertEqual(segment.text, original)
+        witness, = segment.action_evidence["witnesses"]
+        self.assertEqual((witness["start"], witness["end"]), (2., 3.4))
+        self.assertEqual(chat.call_count, 5)
+
+    def test_generated_narration_splits_sentences_with_distinct_action_windows(self):
+        for language, first, second, separator, cps in (
+            ("en", "The cup is set down.", "The hand moves again.", " ", 12),
+            ("zh", "杯子被放到桌上。", "手随后移开。", "", 4),
+        ):
+            for onset in (2.8, 7.):
+                with self.subTest(language=language, onset=onset):
+                    scene = Scene(1, 0, 12, timed_actions=[
+                        {"text": first, "start": 2., "end": 3., "from_frame": 1, "to_frame": 2,
+                         "placement_evidence": {"support": "table", "rest_confirmed_at": 3.4}},
+                        {"text": second, "start": onset, "end": onset + 1, "from_frame": 3, "to_frame": 4,
+                         "motion_evidence": {"before": onset, "after": onset + 1}},
+                    ])
+                    draft = first + separator + second
+                    replies = [
+                        [{"scene_ids": [1], "text": draft}],
+                        [{"id": 1, "evidence": [first, second]}],
+                    ]
+                    with patch.object(OllamaClient, "chat", side_effect=map(json.dumps, replies)):
+                        segments = generate_script(
+                            [scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                            style="", oral_polish=False, cps=cps, content_language=language,
+                        )
+                    if onset == 7:
+                        self.assertEqual([(segment.id, segment.text) for segment in segments], [(1, first), (2, second)])
+                        self.assertEqual([segment.action_evidence["witnesses"][0]["start"] for segment in segments], [2., 7.])
+                    else:
+                        self.assertEqual([segment.text for segment in segments], [draft])
+
     def test_script_replaces_unsupported_or_unanchored_draft_with_scene_summary(self):
         scenes = [Scene(7, 0, 12, summary="A skier crosses the slope.")]
         raw = '[{"scene_ids":[7],"text":"Birds fly."},{"scene_ids":[99],"text":"It is snowing."}]'
@@ -961,6 +1468,123 @@ class UnitTests(unittest.TestCase):
             )
         self.assertEqual([segment.text for segment in segments], [scene.summary])
 
+    def test_script_does_not_treat_an_action_candidate_as_a_fact(self):
+        candidate = "The skier starts moving."
+        scene = Scene(
+            1, 0, 12, summary="A skier is on the slope.", actions=[candidate],
+            timed_actions=[{"text": candidate, "start": 2.0, "end": 5.0, "from_frame": 1, "to_frame": 2}],
+        )
+        draft = json.dumps([{"scene_ids": [1], "text": candidate}])
+        approved = json.dumps([{"id": 1, "evidence": [candidate]}])
+        with patch.object(OllamaClient, "chat", side_effect=[draft, approved, '[]']) as chat:
+            segments = generate_script(
+                [scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                style="Plain", cps=10, content_language="en",
+            )
+        self.assertNotIn(candidate, chat.call_args_list[0].args[0][0]["content"])
+        self.assertEqual([segment.text for segment in segments], [scene.summary])
+
+    def test_script_records_confirmed_action_ranges_for_grounded_and_fallback_lines(self):
+        fact = "The tool comes to rest on the board."
+        candidate = "The cook reaches for another tool."
+        scene = Scene(
+            1, 0, 12, summary="A board is visible.", actions=[fact, candidate], timed_actions=[
+                {"text": fact, "start": 4.0, "end": 5.0, "from_frame": 1, "to_frame": 2,
+                 "placement_evidence": {"support": "board", "rest_confirmed_at": 5.2}},
+                {"text": candidate, "start": 7.0, "end": 8.0, "from_frame": 2, "to_frame": 3},
+            ],
+        )
+        draft = json.dumps([{"scene_ids": [1], "text": fact}])
+        approved = json.dumps([{"id": 1, "evidence": [fact]}])
+        selected = json.dumps([{"scene_id": 1, "fact": 2}])
+        for responses in ([draft, approved], [draft, "[]", selected]):
+            with (
+                self.subTest(responses=responses),
+                patch.object(OllamaClient, "chat", side_effect=responses) as chat,
+            ):
+                segment, = generate_script(
+                    [scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                    style="Plain", cps=10, content_language="en",
+                )
+                self.assertIn(fact, chat.call_args_list[0].args[0][0]["content"])
+                self.assertNotIn(candidate, chat.call_args_list[0].args[0][0]["content"])
+                self.assertEqual(segment.to_dict()["action_evidence"], {
+                    "narration": fact,
+                    "witnesses": [{"claim": fact.rstrip(".").lower(), "scene_id": 1,
+                                   "fact": fact, "start": 4.0, "end": 5.2}],
+                })
+
+    def test_analyze_rechecks_a_frame_fact_without_showing_other_times_to_the_reviewer(self):
+        fact = "Three ink crosses are visible."
+        overview = {"summary": "A hand marks a wooden strip.", "details": [fact],
+                    "frame_facts": [{"text": fact, "from_frame": 1, "to_frame": 2}]}
+        accepted = {"supported": True, "evidence": "Three separated ink crosses."}
+        with tempfile.TemporaryDirectory() as directory:
+            files = [Path(directory) / f"{index}.jpg" for index in range(2)]
+            for index, path in enumerate(files):
+                path.write_bytes(bytes([index]))
+            scene = Scene(1, 0, 9, frames=list(map(str, files)), frame_times=[5., 8.])
+            for reviews, expected in (
+                ([{"supported": False, "evidence": "Two marks are visible."}], []),
+                ([accepted, accepted], [{"text": fact, "start": 5., "end": 8.}]),
+            ):
+                with self.subTest(reviews=reviews), patch.object(
+                    OllamaClient, "chat", side_effect=map(json.dumps, [overview, *reviews]),
+                ) as chat:
+                    result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language="en")
+                self.assertNotIn(fact, result["details"])
+                self.assertEqual(result["frame_facts"], expected)
+                self.assertEqual(chat.call_count, len(reviews) + 1)
+                for call in chat.call_args_list[1:]:
+                    images = [item for item in call.args[0][0]["content"] if item["type"] == "image_url"]
+                    self.assertEqual(len(images), 1)
+
+    def test_coarse_scene_prose_cannot_bypass_frame_fact_review_for_precise_counts(self):
+        for language, count, stable in (
+            ("en", "The wooden plank has three visible 'X' marks.", "A green ruler lies behind the plank."),
+            ("zh", "\u6728\u677f\u4e0a\u6709\u4e09\u4e2a\u53c9\u53f7\u3002",
+             "\u6728\u677f\u540e\u9762\u6709\u4e00\u628a\u7eff\u8272\u5c3a\u5b50\u3002"),
+        ):
+            overview = {"summary": count, "details": [count, stable], "narration_hint": count, "subjects": [count]}
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as directory:
+                frame = Path(directory) / "shot.jpg"
+                frame.write_bytes(b"frame")
+                scene = Scene(1, 0, 5, frames=[str(frame)], frame_times=[1.])
+                with patch.object(OllamaClient, "chat", return_value=json.dumps(overview)):
+                    result = analyze_scene(OllamaClient("http://localhost", "fake"), scene, content_language=language)
+            self.assertEqual(result["summary"], "")
+            self.assertEqual(result["details"], [stable])
+            self.assertEqual(result["subjects"], [])
+            self.assertEqual(result["narration_hint"], "")
+
+    def test_scene_fact_citation_anchors_speech_and_is_lost_when_either_witness_is_cut(self):
+        from reachreel.domain.models import load_narration_segments
+        from reachreel.generation.script import (
+            _fallback_segments,
+            _fit_segments,
+            lost_narration_claims,
+            narration_witness_ranges,
+        )
+
+        claim = "The stamp is visible on the envelope."
+        scene = Scene(1, 0, 9)
+        scene.frame_facts = [{"text": claim, "start": 5., "end": 8.}]
+        segment, = _fallback_segments([scene], "en")
+        segment, = load_narration_segments({"segments": [segment.to_dict()]})
+        citation, = narration_witness_ranges(segment, {1: scene})[claim[:-1].lower()]
+        self.assertEqual((citation.kind, citation.playback_start, citation.end), ("frame_fact", 5., 8.))
+        fit = {"duration": 9, "cps": 14.5, "target_chars": 100, "start_offset": .7,
+               "tail_padding": .8, "min_gap_seconds": .28}
+        self.assertEqual(_fit_segments([segment], {1: scene}, **fit), [segment])
+        self.assertEqual(_fit_segments([segment], {1: scene}, **{**fit, "cps": 10}), [])
+        for keep, loses_fact in (([(4.5, 8.5)], False), ([(5.5, 8.5)], True), ([(4.5, 8.)], True),
+                                 ([(4.5, 6.), (7., 8.5)], True)):
+            projected, _ = build_keep_cuts(keep, 9).project_scenes([scene])
+            retained = {item.id: item for item in projected}
+            with self.subTest(keep=keep):
+                self.assertEqual(bool(lost_narration_claims(segment, {1: scene}, retained)), loses_fact)
+                self.assertEqual(bool(_fallback_segments(projected, "en")), not loses_fact)
+
     def test_script_recovers_with_selected_scene_facts_without_freeform_text(self):
         scenes = [
             Scene(4, 0, 8, summary="A skier crosses the slope.", details=["Purple light falls on the snow"]),
@@ -977,6 +1601,278 @@ class UnitTests(unittest.TestCase):
             [(segment.scene_ids, segment.text) for segment in segments],
             [([4], "Purple light falls on the snow."), ([8], scenes[1].summary)],
         )
+
+    def test_default_narration_prioritizes_a_confirmed_short_action_over_an_approved_static_line(self):
+        summary = "滑手穿着蓝色上衣。"
+        claim = "滑手腾空后落回滑板。"
+        scene = Scene(1, 0, 6.6, summary=summary, timed_actions=[{
+            "text": claim, "subject": "滑手", "start": 2.536, "end": 2.67, "from_frame": 1, "to_frame": 2,
+            "phase_evidence": {"before": 2.203, "active": 2.536, "after": 2.67, "context_end": 5.67,
+                               "observations": ["rolling", "airborne", "rolling again"], "identity": "blue shirt"},
+        }])
+        draft = json.dumps([{"scene_ids": [1], "text": summary}])
+        grounding = json.dumps([{"id": 1, "evidence": [summary]}])
+        for brief, expected in (("", claim), ("介绍滑手的衣着", summary)):
+            with self.subTest(brief=brief), patch.object(OllamaClient, "chat", side_effect=[draft, grounding]):
+                segment, = generate_script(
+                    [scene], duration=6.6, client=OllamaClient("http://localhost", "fake"),
+                    brief=brief, style="Plain",
+                )
+                self.assertEqual(segment.text, expected)
+                if not brief:
+                    self.assertEqual(segment.action_evidence["witnesses"][0]["end"], 2.67)
+
+    def test_script_skips_the_model_when_even_the_minimum_line_cannot_fit(self):
+        scene = Scene(1, 0, 2.3, summary="A player prepares a shot.")
+        with patch.object(OllamaClient, "chat", side_effect=OllamaError("writer unavailable")) as writer:
+            segments = generate_script(
+                [scene], duration=2.3, client=OllamaClient("http://localhost", "fake"), style="",
+                content_language="en",
+            )
+        self.assertEqual(segments, [])
+        writer.assert_not_called()
+
+    def test_script_uses_only_fitting_verified_lines_when_the_writer_fails(self):
+        claim = "跳起，落地滑行。"
+        confirmed = Scene(1, 0, 6.6, summary="滑手穿着蓝色上衣。", timed_actions=[{
+            "text": claim, "subject": "滑手", "start": 2.536, "end": 2.67, "from_frame": 1, "to_frame": 2,
+            "phase_evidence": {"before": 2.203, "active": 2.536, "after": 2.67, "context_end": 5.67,
+                               "observations": ["rolling", "airborne", "rolling again"], "identity": "blue shirt"},
+        }])
+        client = OllamaClient("http://localhost", "fake")
+        failure = OllamaError("writer unavailable")
+        with patch.object(client, "chat", side_effect=failure) as writer:
+            segment, = generate_script([confirmed], duration=6.6, client=client, style="")
+        self.assertEqual((segment.id, segment.text), (1, claim))
+        self.assertEqual({(row["start"], row["end"]) for row in segment.action_evidence["witnesses"]},
+                         {(2.203, 2.67)})
+        writer.assert_called_once()
+        self.assertEqual(writer.call_args.kwargs["retries"], 1)
+
+        unverified = Scene(1, 0, 6.6, summary=confirmed.summary)
+        for scene, brief, style, duration in (
+            (confirmed, "介绍滑手的衣着", "", 6.6),
+            (confirmed, "", "Literary", 6.6),
+            (unverified, "", "", 6.6),
+            (confirmed, "", "", 4.6),
+        ):
+            with (
+                self.subTest(brief=brief, style=style, duration=duration),
+                patch.object(client, "chat", side_effect=failure),
+                self.assertRaises(OllamaError),
+            ):
+                generate_script([scene], duration=duration, client=client, style=style, brief=brief)
+
+    def test_default_narration_completes_a_partial_short_action_when_the_result_fits(self):
+        claim = "跳起，落地滑行。"
+        partial = "跳起。"
+        draft = json.dumps([{"scene_ids": [1], "text": partial}])
+        grounding = json.dumps([{"id": 1, "evidence": [claim]}])
+        for brief, context_end, expected in (("", 5.67, claim), ("", 3.8, partial), ("讲起跳", 5.67, partial)):
+            scene = Scene(1, 0, 6.6, timed_actions=[{
+                "text": claim, "subject": "滑手", "start": 2.536, "end": 2.67, "from_frame": 1, "to_frame": 2,
+                "phase_evidence": {"before": 2.203, "active": 2.536, "after": 2.67, "context_end": context_end,
+                                   "observations": ["rolling", "airborne", "rolling again"], "identity": "blue shirt"},
+            }])
+            with (self.subTest(brief=brief, context_end=context_end),
+                  patch.object(OllamaClient, "chat", side_effect=[draft, grounding])):
+                segment, = generate_script(
+                    [scene], duration=6.6, client=OllamaClient("http://localhost", "fake"),
+                    brief=brief, style="Plain", cps=5.,
+                )
+                self.assertEqual(segment.text, expected)
+                self.assertEqual({row["claim"] for row in segment.action_evidence["witnesses"]},
+                                 {"跳起", "落地滑行"} if expected == claim else {"跳起"})
+
+    def test_script_fallback_prefers_a_citable_action_over_a_later_static_view(self):
+        fact = "The tumbler is set down on the tray."
+        scenes = [
+            Scene(1, 0, 4.5, summary="A hand lowers a tumbler.", timed_actions=[{
+                "text": fact, "start": .467, "end": 2.033, "from_frame": 1, "to_frame": 2, "subject": "tumbler",
+                "placement_evidence": {"support": "tray", "rest_confirmed_at": 4.467},
+            }]),
+            Scene(2, 4.5, 9.0, summary="The tumbler sits on the tray."),
+        ]
+        draft = '[{"scene_ids":[1],"text":"The hand reaches for a bottle."}]'
+        selection = '[{"scene_id":2,"fact":1}]'
+        with patch.object(OllamaClient, "chat", side_effect=[draft, '[]', selection]):
+            segment, = generate_script(
+                scenes, duration=9, client=OllamaClient("http://localhost", "fake"),
+                style="Plain", cps=14.5, content_language="en",
+            )
+        self.assertEqual(segment.text, fact)
+        self.assertIsNotNone(segment.action_evidence)
+        self.assertEqual(segment.action_evidence["witnesses"][0]["end"], 4.467)
+
+    def test_repeated_short_action_narration_binds_each_line_to_one_occurrence(self):
+        fact = "She jumps, then lands."
+        occurrences = ((.5, 1., 1.5, 6.), (6., 6.5, 7., 11.))
+        scene = Scene(1, 0, 12, timed_actions=[{
+            "text": fact, "start": active, "end": after, "from_frame": 1, "to_frame": 2,
+            "phase_evidence": {"before": before, "active": active, "after": after, "context_end": context_end,
+                               "observations": ("Approach.", "Airborne.", "Back on the ground."),
+                               "identity": "Same athlete."},
+        } for before, active, after, context_end in occurrences])
+        for drafts, density, expected in (
+            (1, 1., [{(.5, 1.5)}, {(6., 7.)}]),
+            (2, 1., [{(.5, 1.5)}, {(6., 7.)}]),
+            (1, .2, [{(.5, 1.5)}]),
+        ):
+            draft = json.dumps([{"scene_ids": [1], "text": fact}] * drafts)
+            approved = json.dumps([{"id": index + 1, "evidence": [fact]} for index in range(drafts)])
+            with self.subTest(drafts=drafts, density=density), patch.object(
+                OllamaClient, "chat", side_effect=[draft, approved],
+            ):
+                segments = generate_script(
+                    [scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                    style="Plain", cps=18, density=density, content_language="en",
+                )
+                self.assertEqual([segment.text for segment in segments], [fact] * len(expected))
+                self.assertEqual([
+                    {(row["start"], row["end"]) for row in segment.action_evidence["witnesses"]} for segment in segments
+                ], expected)
+
+        with patch.object(OllamaClient, "chat", side_effect=OllamaError("writer unavailable")):
+            recovered = generate_script(
+                [scene], duration=12, client=OllamaClient("http://localhost", "fake"),
+                style="", cps=18, density=1., content_language="en",
+            )
+        self.assertEqual([
+            {(row["start"], row["end"]) for row in segment.action_evidence["witnesses"]} for segment in recovered
+        ], [{(.5, 1.5)}, {(6., 7.)}])
+
+    def test_script_fallback_reserves_space_for_a_later_action_over_an_earlier_state(self):
+        opening = "The tray is red."
+        action = "The cup is set down."
+        scenes = [
+            Scene(1, 0, 5, frame_facts=[{"text": opening, "start": .7, "end": 4.}]),
+            Scene(2, 5, 10, timed_actions=[{
+                "text": action, "start": 5.8, "end": 8.2, "from_frame": 1, "to_frame": 2,
+                "placement_evidence": {"support": "tray", "rest_confirmed_at": 8.5},
+            }]),
+        ]
+        with patch.object(OllamaClient, "chat", return_value="[]"):
+            line, = generate_script(scenes, duration=10, client=OllamaClient("http://localhost", "fake"),
+                                    style="Plain", cps=10, density=.24, content_language="en")
+            both = generate_script(scenes, duration=10, client=OllamaClient("http://localhost", "fake"),
+                                   style="Plain", cps=10, density=.6, content_language="en")
+        self.assertEqual(line.text, action)
+        self.assertEqual(line.action_evidence["witnesses"][0]["start"], 5.8)
+        self.assertEqual([segment.text for segment in both], [opening, action])
+
+    def test_script_requires_source_evidence_for_a_pickup_claim(self):
+        claim = "The cup is lifted clear of its support."
+        draft = json.dumps([{"scene_ids": [1], "text": claim}])
+        approved = json.dumps([{"id": 1, "evidence": [claim]}])
+        for proof in ({}, {"lift_evidence": {"support": "tray", "supported_at": .5}}):
+            scene = Scene(1, 0.0, 7.0, summary=claim, details=["A tray is visible."], timed_actions=[{
+                "text": claim, "start": .9, "end": 1.2, "from_frame": 1, "to_frame": 2, **proof,
+            }])
+            with self.subTest(proof=proof), patch.object(OllamaClient, "chat", side_effect=[draft, approved, "[]"]):
+                segment, = generate_script(
+                    [scene], duration=7, client=OllamaClient("http://localhost", "fake"),
+                    style="Plain", cps=14.5, content_language="en", brief=claim,
+                )
+            if proof:
+                self.assertEqual(segment.text, claim)
+                self.assertEqual(segment.action_evidence["witnesses"][0]["start"], .5)
+            else:
+                self.assertEqual(segment.text, "A tray is visible.")
+
+    def test_supported_pickup_and_placement_narration_wait_for_the_visible_result(self):
+        from reachreel.generation.script import narration_witness_ranges
+
+        for claim, proof, expected in (
+            ("The cup is lifted clear of its support.", {"lift_evidence": {"support": "tray", "supported_at": 1.}},
+             (1., 2.4, 2.4)),
+            ("The cup is set down and comes to rest.",
+             {"placement_evidence": {"support": "tray", "rest_confirmed_at": 2.8}}, (1.5, 2.4, 2.8)),
+        ):
+            action = {"text": claim, "start": 1.5, "end": 2.4, "from_frame": 1, "to_frame": 2, **proof}
+            scene = Scene(1, 0, 5, timed_actions=[action])
+            with self.subTest(claim=claim):
+                source, = next(iter(narration_witness_ranges(NarrationSegment(1, [1], claim), {1: scene}).values()))
+                self.assertEqual((source.start, source.playback_start, source.playback_end), expected)
+
+    def test_short_script_uses_a_complete_supported_clause_at_default_pace(self):
+        for duration, language, fact, expected in (
+            (3.12, "en", "The sign is red and circular, located on the sidewalk near a storefront.",
+             "The sign is red and circular."),
+            (3.12, "zh", "标志是红色的。它旁边是一家商店的玻璃门。", "标志是红色的。"),
+        ):
+            with self.subTest(language=language), patch.object(OllamaClient, "chat", return_value="[]"):
+                segments = generate_script(
+                    [Scene(1, 0, duration, summary=fact)], duration=duration,
+                    client=OllamaClient("http://localhost", "fake"), style="Plain", content_language=language,
+                    cps=14.5 if language == "en" else 3.9, density=1, start_offset=.1, tail_padding=.1,
+                )
+                self.assertEqual([segment.text for segment in segments], [expected])
+
+    def test_short_script_omits_narration_when_only_a_qualified_statement_fits(self):
+        facts = ["The sign is fully visible, but only in the reflection of the storefront window.",
+                 "The sign is visible. It actually appears only in the reflection of a storefront window."]
+        for fact in facts:
+            scene = Scene(1, 0, 2.4, summary=fact)
+            with self.subTest(fact=fact), patch.object(OllamaClient, "chat", return_value="[]"):
+                self.assertEqual(generate_script(
+                    [scene], duration=2.4, client=OllamaClient("http://localhost", "fake"), style="Plain",
+                    content_language="en", cps=14.5, density=1, start_offset=.1, tail_padding=.1,
+                ), [])
+
+    def test_short_script_compacts_a_long_scene_fact_only_after_independent_verification(self):
+        fact = "Pedestrians walk along a busy city sidewalk next to an old building."
+        scene = Scene(1, 0, 4.48, summary=fact)
+        candidate = "Pedestrians walk."
+        for supported in (True, False):
+            proposals = json.dumps([{"scene_id": 1, "fact": 1, "text": candidate}])
+            reviewed = json.dumps([{"id": 1, "supported": supported}])
+            with self.subTest(supported=supported), patch.object(
+                OllamaClient, "chat", side_effect=["[]", proposals, reviewed],
+            ) as chat:
+                segments = generate_script([scene], duration=scene.end, client=OllamaClient("http://localhost", "fake"),
+                                           style="Plain", content_language="en", cps=14.5)
+            self.assertEqual([segment.text for segment in segments], [candidate] if supported else [])
+            self.assertIn('"max_chars": 40', chat.call_args_list[1].args[0][0]["content"])
+            schema = chat.call_args_list[1].kwargs["response_schema"]
+            fields = schema["properties"]["segments"]["items"]["properties"]
+            self.assertEqual(fields["text"]["maxLength"], 40)
+            self.assertIn(fact, chat.call_args_list[2].args[0][0]["content"])
+
+    def test_short_script_rejects_over_budget_or_unlisted_compact_proposals(self):
+        fact = "Pedestrians walk along a busy city sidewalk next to an old building."
+        replies = json.dumps([
+            {"scene_id": 1, "fact": 1, "text": fact},
+            {"scene_id": 1, "fact": 2, "text": "Pedestrians walk."},
+            {"scene_id": 1, "fact": 1, "text": "Three pedestrians walk."},
+        ])
+        with patch.object(OllamaClient, "chat", side_effect=["[]", replies]) as chat:
+            segments = generate_script([Scene(1, 0, 4.48, summary=fact)], duration=4.48,
+                                       client=OllamaClient("http://localhost", "fake"),
+                                       style="Plain", content_language="en", cps=14.5)
+        self.assertEqual(segments, [])
+        self.assertEqual(chat.call_count, 2)
+
+    def test_short_script_preserves_scope_even_if_the_model_approves_its_omission(self):
+        fact = "A sign is visible only as a reflection in a storefront window."
+        short = json.dumps([{"scene_id": 1, "fact": 1, "text": "A sign is visible."}])
+        approved = '[{"id":1,"supported":true}]'
+        with patch.object(OllamaClient, "chat", side_effect=["[]", short, approved]) as chat:
+            segments = generate_script([Scene(1, 0, 3.2, summary=fact)], duration=3.2,
+                                       client=OllamaClient("http://localhost", "fake"),
+                                       style="Plain", content_language="en", cps=14.5)
+        self.assertEqual(segments, [])
+        self.assertEqual(chat.call_count, 1)
+
+    def test_short_fallback_does_not_reserve_a_phrase_for_a_scene_where_it_cannot_fit(self):
+        scenes = [
+            Scene(1, 0, 1.1, summary="The sign is red and circular, located on the sidewalk near a storefront."),
+            Scene(2, 1.1, 4.0, summary="The sign is red and circular."),
+        ]
+        with patch.object(OllamaClient, "chat", return_value="[]"):
+            segment, = generate_script(scenes, duration=4, client=OllamaClient("http://localhost", "fake"),
+                                       style="Plain", content_language="en", cps=14.5, density=1,
+                                       start_offset=.1, tail_padding=.1)
+        self.assertEqual((segment.scene_ids, segment.text), ([2], scenes[1].summary))
 
     def test_tts_table_in_config_and_ref_audio_resolution(self):
         with tempfile.TemporaryDirectory() as tmp:

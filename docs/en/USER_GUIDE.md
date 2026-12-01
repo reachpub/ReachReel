@@ -275,6 +275,7 @@ reachreel run VIDEO [options]
 | `--scene-threshold X` | `0.32` | Scene cut threshold; lower is more sensitive |
 | `--style TEXT` | Built-in | How to narrate the video, including perspective, tone, and focus |
 | `--brief TEXT` | Empty | What to know about the video, including location, people, and what they did or said |
+| `--package` | Off | Prepare a cover, title options, and a description after the selected stages |
 | `--density X` | `0.62` | Narration density 0.2–1.0; lower leaves more breathing room |
 | `--max-speedup X` | `1.32` | Maximum speedup allowed when narration runs too long |
 | `--asr MODE` | `mlx-whisper` | `mlx-whisper` or `none` (use the TTS timeline) |
@@ -333,15 +334,76 @@ reachreel run video.mp4 --content-language en --tts-language en-GB --voice bf_em
 
 Runs scene detection, frame extraction, and VLM analysis. It prints `scenes.json` and saves a work directory that `reachreel script <workdir>` can resume.
 
+`source_start_kind` and `source_end_kind` identify why each source analysis window begins and ends. `picture_changes` records source events, including changes inside a merged window. A `picture_change` is a potential abrupt edit. `flash` and `continuous_camera_motion` are locally verified changes that did not split a window. A `dissolve` has source `start` and `end` timestamps for the gradual change and a `time` near its midpoint for review.
+
+When a window contains an abrupt edit or a dissolve, `analyze` checks the source shots separately and omits frames inside the dissolve. `shot_visibility`, when present, gives the source range and visibility track for each reviewed shot. One action's evidence must stay within that shot.
+
+`visibility.camera_only_motion`, when present, gives a measured source interval where the tracked subject's screen displacement follows the camera. The analysis and narration use that check when reviewing untimed movement claims about the tracked subject.
+
 ```bash
 reachreel analyze video.mp4 --workdir output/analysis
 ```
+
+`scenes.json` records decoded source timestamps in `frame_times`, in the same order as `frames` after deduplication. `timed_actions` lists candidate changes reported by the model. Each item contains `text`, source seconds `start` and `end`, and 1-based evidence frame numbers `from_frame` and `to_frame`. Check both frames or play the interval to confirm the action. Run `analyze` again to add this evidence to an older job.
+
+When the participant pass has usable results, `entities` records instance IDs, labels, kinds, and visible boxes at decoded source times. IDs are local to the analyzed view. `entity_event_candidates` links the cited source interval to entity IDs and proposed roles. These records are for review. Action confirmation, narration and cut protection continue to require their existing evidence.
+
+`reachreel evidence --scene` exports `entity_observations` sheets with numbered boxes and `entity_event_review` sheets with candidate participant roles. The JSON index maps each number to the original label and full-frame box in `items[].frames[].entities`. Candidate sheets carry `action_status: "review_only"`.
+
+An entity can carry `continued_from` when the observed participant matches one in the preceding analysis window of the same shot. It records the preceding entity ID, source times, original and tracked boxes, and the visible basis for the match. The `entity_continuity` evidence sheet shows the participants on the two original frames. The link concerns identity across the boundary. Candidate actions still have their own review status.
+
+For a small candidate tool, a focused single-frame check can add `observations[].localization` to the entity. It records the selected `box`, the `coarse_box` and the `method`. A corroborating crop also records `crop_box` in full-frame coordinates. Evidence sheets display the focused box when available. Interaction confirmation still requires separate evidence from the source timeline.
+
+A candidate event can include `contact_observations` for a tool and affected entity visible in the same source frame. The local review looks near the interface between their boxes and withholds the point when depth is unclear. Evidence marks each apparent contact with a cross. `items[].frames[].contact_points` records the source time, both entity IDs and the full-frame point on the 0–1000 coordinate scale. The event remains `review_only`.
+
+When three source frames support a local workpiece comparison, the event and the evidence report can include `workpiece_changes`. Each item records the same tool and affected IDs, source times `before`, `changed_at` and `retained_at`, the location, and the fraction of persistent changed pixels near it and in the surrounding reference region. The radius is expressed in analysis-frame pixels. The measurement describes a visible difference and the event remains `review_only`.
+
+`registration: "surface_sequence"` identifies a workpiece comparison registered through neighboring source frames. The three recorded witnesses still define the visible change.
+
+`registration: "contact_anchor"` records a comparison anchored to a separate contact candidate at `contact_at`. The before, changed, and retained frames show the involved surface and can include views where the tool has moved away.
+
+`frame_facts` entries with `kind: "key_pose"` describe a useful visible posture of the tracked person during an action. The analyzer independently reviews the first, middle, and last sample with the named participant. The entry stores the middle source time in `middle`, and `reachreel evidence` exports all three original frames. The source interval anchors narration and cut protection. This records a posture such as bent knees, with separate evidence needed for an outcome or a precise motion boundary.
+
+When two small opposing offsets both support the measurement, `alignment_offsets` lists them relative to the recorded point in 0–1000 full-frame units.
+
+```bash
+reachreel evidence output/analysis --scene 1 --json
+```
+
+Use a scene ID from `scenes.json`. The command reopens the analyzed source and writes JPEGs labeled with source timecodes. Refined action boundaries and returns after occlusion show their two witnesses side by side. The JSON index also lists observed tracking loss and occlusion. Open an item's `image` to review its frames. An unmatched source timestamp has `status: unavailable` and its group has `image: null`. The command uses saved analysis without calling a model.
+
+A `cut_review` item shows a local movement window where contact with the held food remains unresolved. Its frames are available for review. Confirmed cut actions, narration, and automatic cut anchors require separate contact evidence.
+
+An action item has `action_status: confirmed` when the source analysis independently confirms the action, or `action_status: review_only` when the action text still needs verification. A review-only item can have decoded frames and a refined boundary. Run `evidence` again to add this field to an older export.
+
+For an object that is already supported, `supported_release` shows the original grip, the measured visible change, and a later view confirming that the hand is clear. Use the later frame to verify clearance when part of the grip is hidden during the change.
+
+When the model can anchor a target, `visibility` records sampled observations. `tracking_lost` means the model could not verify the same subject in that frame. `occluded` requires a visible blocker over the target's located position. If a short sequence was decoded around the first loss, its source times and position evidence appear in `visibility.short_track`. `reappeared` records a new match to the original subject after a gap. Narration can describe a return to view when the same shot shows confirmed occlusion followed by a verified sighting. An action whose sampled frames support continuous visibility can receive local boundary checks for a single occurrence. Optional `timed_actions[].refinement` entries give two source times bracketing the observed onset or completion. For a knife pass marked `completion: blade_clear`, the completion uses a separate check for actual blade exit.
+
+A measured departure through a physical frame edge appears as `visibility.frame_exit`. `reachreel evidence` exports the bracket and a later clearance frame. When the same target returns through that edge in the adjacent analysis window of the same shot, `visibility.frame_return` records the first visible arrival separately from the later identity confirmation. Run `evidence` for the later window to view both the original identity reference and the return frames. Narration can use this evidence while both sides remain in the same kept clip.
+
+When the analysis has an initial subject box, `scenes.json` saves it as `visibility.anchor_box` for the reference frame identified by `visibility.anchor_frame`. Its full-frame coordinates run from 0 to 1000 in left, top, right, bottom order.
+
+If adjacent windows describe the same subject differently, the return can still be confirmed when consecutive source frames connect the later subject box to the measured return. The optional `visibility.frame_return.track_anchor_at` records the later reference time. `reachreel evidence` exports that frame, and the narration requires it to remain in the same kept clip as the other return witnesses.
+
+When two source frames substantiate a changing visual state, `scenes.json` can record it under `frame_facts`. The scene evidence report exports both frames. A line citing that state uses the observed playback window, and cut previews flag the line if either witness is removed or the pair is split.
 
 Good for:
 
 - checking whether the VLM actually understands the footage;
 - reusing the analysis results and writing the script later;
 - debugging `--brief` / `--scene-threshold`.
+
+#### Calling analysis from an agent
+
+```bash
+reachreel contract --json
+reachreel contract --command tune --json
+```
+
+The first command lists the installed CLI commands and their JSON flags. `workflows.analyze_and_deliver` provides ordered steps, argument templates, and the result fields to read. Replace each `<placeholder>` with one argument value. The second command reports the selected command's positional arguments, flags, choices, and repeatable entries. A nested command such as `cache info` takes one quoted name.
+
+Generate the script before saving a cut preview so its revision is part of the selection check. Use IDs from `cut_suggestions` to preview or accept a selection. The suggestion and selection preview steps leave the work directory untouched. Accepting a selection saves it. With no selected IDs, continue directly to `resume`. The recipe runs `qa --strict` after rendering. Check the process exit code and the QA result at `summary.exit_code`.
 
 ### 7.3 `reachreel render`
 
@@ -626,7 +688,7 @@ The higher the CRF, the smaller the file and the lower the quality. The default 
 
 ### 10.1 Change the script
 
-Use `--review-script` to get a `script.md` preview. The start and end columns estimate where the narration plays in the output. The evidence column lists the linked scene facts and their original timestamps, even after a cut. Automatically generated clauses must match the wording of a fact from the linked scenes or your `brief`. The scene facts are themselves produced by a model, so check them against the footage before approving the script. Edit the narration text in this file.
+Use `--review-script` to get a `script.md` preview. The start and end columns estimate where the narration plays in the output. The evidence column lists scene facts with original timestamps. A separate review section lists the action candidates and their source ranges. After a cut, it shows candidates whose evidence interval fits inside a single kept clip. The script generator uses actions with independent evidence and can reword them after a second check against the original action fact. Other generated clauses must match the wording of a fact from the linked scenes or your `brief`. Edit the narration text in this file.
 
 ```text
 output/xxx/script.json
@@ -646,6 +708,8 @@ The program will:
 - redo the timeline, subtitles, mixing, and rendering.
 
 After rendering, `review.md` shows the measured output narration times next to their original scene timecodes.
+
+When a short edit leaves too little time for a full scene description, ReachReel can use a shorter fact that stands on its own. It can also shorten one existing observation and independently check that the shorter wording retains its meaning. If no supported line fits the available time, `reachreel script --json` and `reachreel status --json` report `narration_status: no_grounded_narration`. Use `reachreel resume` to render that edit without voiceover or narration subtitles. Original audio and any selected music still follow the usual mix settings.
 
 You can also do it step by step instead of running the whole pipeline at once:
 
@@ -762,7 +826,41 @@ reachreel tune output/my-job --trim-black --apply
 reachreel tune output/my-job --undo --apply
 ```
 
-`--trim-black` detects black spans of at least 0.5 seconds at the start or end of the source. It preserves existing cuts and leaves interior footage in place. Preview JSON includes `cut_suggestions` with source time ranges and reasons. Applying an edit saves the resulting keep ranges in `cuts.json`.
+`--trim-black` detects black spans of at least 0.5 seconds at the start or end of the source. It keeps detected fades and trims the remaining black padding at the edges. It works after probing and preserves existing cuts and interior footage. Preview JSON includes `cut_suggestions` with source time ranges and reasons. Applying an edit saves the resulting keep ranges in `cuts.json`.
+
+Use `--suggest-cuts` to preview quiet stationary lead-ins, tails, and pauses between confirmed actions in one shot. You can preview during analysis or reuse the analysis in a work directory. A long pause can yield several suggestions with short sounds or protected events left in place. An interior suggestion uses `reason: "stationary_pause"` and identifies the flanking actions in `evidence.protected_actions`. Additional protected picture ranges appear in `evidence.protected_in_pause` when present.
+
+Suggestions protect the paired source frames in `frame_facts` even before script generation. Edge suggestions list these source intervals in `evidence.protected_frame_facts` when present.
+
+Suggestions also protect source intervals with repeated apparent contacts for the same tool and affected entity within one shot. Head and tail suggestions list these under `evidence.protected_interaction_reviews`. Cuts between actions include them in `evidence.protected_in_pause` when they overlap the gap. The candidate interaction stays in review.
+
+A tail suggestion after a confirmed placement or release can include `evidence.camera_registration`. This records the frame checks used to account for mild camera drift.
+
+Check `quality_flags` in `analyze --json` or `status --json` when automating the workflow. `vlm.review_incomplete` means a visual review for the reported scene exhausted its retries. You can inspect its confirmed evidence or use it in narration. Cut suggestions skip that scene until a new analysis completes the review.
+
+```bash
+reachreel analyze input.mp4 --workdir output/my-job --suggest-cuts --json
+reachreel tune output/my-job --suggest-cuts --json > cut-preview.json
+reachreel evidence output/my-job --cut-preview cut-preview.json --cut-id head --json
+reachreel tune output/my-job --cut-preview cut-preview.json --accept-cut head --dry-run --json
+reachreel tune output/my-job --cut-preview cut-preview.json --accept-cut head --apply --json
+```
+
+Each suggestion lists its ID, source times, measured stationary span, protected action times, potentially affected narration IDs, and seconds saved. Use the IDs present in the saved preview and repeat `--accept-cut` to apply more than one. Acceptance rechecks the selected source ranges and rejects previews whose source, analysis, narration, or cut list has changed. `--dry-run` previews the selected cuts. `--apply` runs the affected downstream stages, and `--undo` restores the edit. Generate and review a fresh preview before accepting more cuts after a successful edit.
+
+The optional `evidence` step exports two clips with the original audio so you can inspect the removed span and play the resulting join. `before.path` and `after.path` locate the clips. `after.join_time` is measured from the start of the after clip and is `null` for a head or tail trim. Exporting evidence leaves the edit pending.
+
+Inspect `narration_timing` for the proposed combination and rerun `--accept-cut` with `--dry-run` for the exact selection. `can_apply: false` identifies a timing conflict. The JSON includes the affected segment and timing, and the actual approval refuses the edit. If the timing status is `unmeasured`, run `reachreel tts output/my-job` or import the per-segment speech, then preview again. Keep `qa --strict` after rendering.
+
+After rendering an accepted edit, export the actual picture and mix around its joins and trimmed edges:
+
+```bash
+reachreel evidence output/my-job --rendered-cuts --json
+```
+
+Each item points to a playable excerpt with up to one second from each adjacent kept clip. `output_time` is the scheduled edit point in `final.mp4`. `before_source_range` and `after_source_range` give the adjacent kept intervals on the source timeline. `output_range` is the requested excerpt window and `duration` is measured from the excerpt. Burned subtitles are visible in the excerpt. Open `final.mp4` for selectable subtitles. A video with no cuts has an empty `items` array. If the edit or render inputs changed, rerun the stage named by the command before exporting again.
+
+Generated narration can carry verified source citations under `segments[].action_evidence` in `script.json`. Checked action rewordings use `relation: "paraphrase"`. A return to view uses `kind: "visibility_return"` and needs both the occlusion and return frames in one kept clip. If an edit removes the last complete occurrence supporting a cited claim, ReachReel disables that segment. Existing scripts can match exact cutting claims and supported return clauses against the saved analysis. The `narration_evidence_lost` field in `--json` reports the segment ID, claim, and source ranges. `script.md` and `review.md` show retained source evidence or indicate that the edit removed it. Changing the narration text clears its stored citations. Use `--undo` to restore the previous cut list and script.
 
 Global subtitle layout and audio mix settings stay on the existing stage commands (`subtitle`, `mix`, `render`) and `reachreel resume output/my-job --subtitle-size 52 --bgm-volume 0.14`, keeping `tune` strictly focused on local segment and cut-list edits.
 
@@ -809,11 +907,33 @@ The browser panel shares the exact same `Pipeline` methods and work directory fi
 
 ## 11. Pre-publish checklist
 
+To draft publishing assets for an existing analyzed job or as part of a new run, use these commands.
+
+```bash
+reachreel package output/my-job
+reachreel package output/my-job --content-language en --json
+reachreel run video.mp4 --workdir output/my-job --package
+```
+
+The package lives under `publish/<draft-id>/` inside the work directory. `cover.jpg` is a still sampled from the source ranges kept by the saved cuts, or from the full source if there are no cuts. ReachReel ranks sample frames for sharpness and exposure, then uses saved scene evidence to pick one that represents the subject of the draft. `metadata.json` records the cover's source timestamp and scene ID when available. It also includes two or three title options and an editable description drafted from the saved scene evidence and `--brief` using the configured Ollama text model. Review the copy and cover before publishing.
+
+`package` uses the saved analysis and can run before rendering. Each successful invocation creates a new draft and records its paths and source, analysis, and cut fingerprints in `manifest.json` under `publishing_package`. Generate a new draft after changing the cuts. The command prints the metadata path, and `--json` reports both file paths. For `run --package --json`, those paths appear under `publishing_package`.
+
 Run through this before publishing:
 
 ```bash
 reachreel qa output/xxx --strict
 ```
+
+For cuts kept in source order with source frame timing preserved, look for `cut_frame_timing` in `qa.json`. It reports the first and last frame times and frame counts for every kept clip. Strict QA fails on a timing mismatch or an unreadable video frame clock.
+
+When timing passes, `cut_frame_content` compares each kept clip's first, middle, and last pictures with the corresponding source frames. Use a mismatch's source and output timestamps to inspect the cut and rerender it. Localized overlays are tolerated. A failed comparison or unavailable images fail strict QA.
+
+For an edit with joins and only original sound, `cut_audio_alignment` compares short audio windows around each join. The report shows the clip, its side of the join, and the measured offset. A positive offset means the sound is late. Strict QA fails if a measured offset exceeds 15 milliseconds in either direction or if none of the windows can be matched reliably. When all sampled windows are quiet in both the source and the output, QA reports the quiet windows without assigning an offset.
+
+If a cut touches a saved evidence timestamp, ReachReel checks the actual source frame before deciding whether the citation survives. For an existing edit with enabled cited narration, `narration_cut_evidence` reports the affected segments and source intervals. If it fails, adjust the cut or the narration and run `reachreel resume` again.
+
+For a line with timed evidence, automatic placement follows the cited occurrence. Check `narration_evidence_timing` for the eligible output windows and for lines that start outside those windows or run past the edit. A start locked with `tune --start` is preserved.
 
 Then confirm by hand:
 

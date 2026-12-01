@@ -69,9 +69,25 @@ output_fps = 30
 | `llm_model` | `qwen3:30b-instruct` | Script-writing model; `qwen3.5:9b` and `qwen3:8b` are alternatives |
 | `vlm_workers` | `2` | VLM concurrency; higher is faster but uses more memory |
 | `vlm_frames_per_scene` | `3` | Number of keyframes extracted per scene |
+| `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `run` to specify the check explicitly. |
 | `vlm_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory |
 | `vlm_frame_dedup` | `4.0` | Frames whose 16x16 grayscale difference from the previous kept frame is below this are dropped before the VLM call; `0` disables it and sends every frame |
 | `llm_temperature` | `0.6` | Script-writing temperature; lower is steadier, higher is more varied |
+
+### Trial a smaller Ollama context
+
+If `ollama ps` reports a large context for the vision model, first test a shorter context with the same model weights, frame size, and sampling. Create a local alias from an installed model. The alias can be registered while jobs are active. Wait until the current model workloads finish before using the alias, because requests for a different context can reload the runner and contend for memory.
+
+```sh
+cat > /tmp/reachreel-vision-32k.Modelfile <<'EOF'
+FROM qwen3-vl:8b-instruct
+PARAMETER num_ctx 32768
+EOF
+ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
+reachreel --no-cache analyze input.mp4 --workdir output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+```
+
+Verify the effective context and model memory with `ollama ps` during analysis. Compare labeled occurrences, subject attribution, unsupported claims, and cuts against a separate work directory using the base model. Omit the model override on the next job to use the configured model again. [Ollama Modelfile reference](https://docs.ollama.com/modelfile)
 
 ---
 
@@ -403,6 +419,7 @@ vlm_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
 vlm_workers = 2
 vlm_frames_per_scene = 3
+cut_completion = "auto"
 vlm_max_width = 768
 vlm_frame_dedup = 4.0
 llm_temperature = 0.6

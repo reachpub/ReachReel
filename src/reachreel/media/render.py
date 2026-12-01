@@ -82,15 +82,25 @@ def unscaled_source_warning(info, settings: Settings) -> str | None:
 def video_cut_filter_graph(cuts: CutList, post_filters: list[str] | None = None) -> str:
     """Build an FFmpeg ``filter_complex`` graph applying hard cuts to ``[0:v]`` -> ``[vout]``."""
     tail = [item for item in (post_filters or []) if item]
-    if len(cuts.clips) == 1:
-        clip = cuts.clips[0]
-        chain = ",".join(
-            [f"trim=start={clip.start:.3f}:end={clip.end:.3f}", "setpts=PTS-STARTPTS", *tail]
-        )
+    if cuts.in_source_order:
+        selection = []
+        clock = []
+        cursor = 0
+        for clip in cuts.clips:
+            start, end = round(clip.start * 1_000_000), round(clip.end * 1_000_000)
+            selection.append(f"gte(pts,{start})*lt(pts,{end})")
+            # Present the first retained frame at the join and map later frames
+            # from their original PTS. A video-only concat estimates the join
+            # from frame spacing, which drifts away from the audio edit clock.
+            clip_time = f"if(isnan(PREV_INPTS)+lt(PREV_INPTS,{start}),{cursor},PTS+({cursor - start}))"
+            clock.append(f"if(gte(PTS,{start})*lt(PTS,{end}),{clip_time},0)")
+            cursor += end - start
+        chain = ",".join(["settb=AVTB", f"select='{'+'.join(selection)}'", f"setpts='{'+'.join(clock)}'", *tail])
         return f"[0:v]{chain}[vout]"
+
     count = len(cuts.clips)
     splits = "".join(f"[v_s{idx}]" for idx in range(count))
-    parts = [f"[0:v]split={count}{splits}"]
+    parts = [f"[0:v]settb=AVTB,split={count}{splits}"]
     concat_inputs: list[str] = []
     for idx, clip in enumerate(cuts.clips):
         parts.append(
@@ -164,6 +174,12 @@ def _render(
     if warning:
         LOG.warning(warning)
 
+    # Keep the adjusted VFR timestamps through the encoder. An explicit fps
+    # filter still produces the requested constant-rate output.
+    clock_args = ["-fps_mode:v", "passthrough", "-enc_time_base:v", "1:90000"] if (
+        cuts is not None and cuts.clips and cuts.in_source_order and not settings.output_fps
+    ) else []
+
     if burned:
         from .subtitles import write_ass_from_srt
 
@@ -215,6 +231,7 @@ def _render(
             video_map,
             "-map",
             "1:a:0",
+            *clock_args,
             "-c:v",
             "libx264",
             "-crf",
@@ -235,6 +252,12 @@ def _render(
         ]
     else:
         # Soft-subtitle fallback: keep the SRT next to the movie.
+        subtitle_input = []
+        subtitle_args = []
+        if subtitles.suffix.lower() != ".srt" or subtitles.read_text(encoding="utf-8-sig", errors="replace").strip():
+            subtitle_input = ["-i", str(subtitles)]
+            subtitle_args = ["-map", "2:s:0", "-c:s", "mov_text", "-metadata:s:s:0",
+                             f"language={subtitle_track_language(settings)}"]
         vf_parts = []
         if settings.output_height:
             vf_parts.append(f"scale=-2:{settings.output_height}:flags=lanczos")
@@ -257,15 +280,14 @@ def _render(
             str(video),
             "-i",
             str(audio),
-            "-i",
-            str(subtitles),
+            *subtitle_input,
             *filter_args,
             "-map",
             video_map,
             "-map",
             "1:a:0",
-            "-map",
-            "2:s:0",
+            *subtitle_args,
+            *clock_args,
             "-c:v",
             "libx264",
             "-crf",
@@ -278,10 +300,6 @@ def _render(
             "aac",
             "-b:a",
             settings.audio_bitrate,
-            "-c:s",
-            "mov_text",
-            "-metadata:s:s:0",
-            f"language={subtitle_track_language(settings)}",
             "-t",
             f"{duration:.3f}",
             "-movflags",

@@ -1,13 +1,18 @@
 Review these {n} representative frames, in time order, from {start:.3f}–{end:.3f}s of the source video.
 {context}
-Describe only what is directly visible. Use the brief for context and the frames as evidence. A frame with a person wearing a helmet does not show them putting it on. Infer motion only when frame-to-frame changes show it. Omit uncertain ages, identities, emotions, intentions, sounds and off-screen events. Return one JSON object and no other text:
+Use the brief for context and the numbered frames as evidence. Choose one target that can be distinguished visually, name its exact visible features, and give the first numbered frame where you recognize it as the anchor. For every later frame report visible, occluded, or unknown for that exact target. An occluded target has a visible blocker in front of it. Use unknown when the target leaves the image, becomes ambiguous, or cannot be associated with the anchor. Set tracking to null when you have no target. Give anchor_box as four integer edges [left, top, right, bottom] in the full image, 0–1000 from left to right and top to bottom. Draw it tightly around the visible target. Give box in the same format for later visible positions, and also for an occlusion only if a specific prior position is traceable.
+
+Compare neighboring frames of the same subject. Look for changes in posture, orientation, interaction with objects, or position relative to a fixed landmark. Report up to two clear changes and cite two different numbered frames that show the change. The action's subject is the evidence link, not the actor. When a person moves or cuts the tracked object, set subject to exactly tracking.target and name the person in text. Skip changes explained only by camera movement, uncertain direction, emotions, and intentions. Skip actions across a loss of the subject. A single frame or indistinguishable frames get an empty actions array. Prefer physical changes over preparatory movements. For a finite knife pass through the tracked object, start the evidence interval at the closest visible frame before contact when available. Include "completion": "blade_clear" when the blade exiting the material defines the end of that pass. Omit completion for actions defined by a new piece separating and for other actions. Return one JSON object:
 {{
   "summary": "one plain, concrete sentence: where this is and what is happening (max 30 words)",
   "place": "recognizable environment or location; write \"unknown\" if unsure",
   "subjects": ["people, animals, or main objects in the frame"],
-  "actions": ["visible movement or changes between frames, in time order"],
-  "details": ["visible position, color, objects, or posture"],
+  "tracking": {{"target": "person with a blue striped sleeve", "anchor_frame": 1, "anchor_box": [120, 240, 220, 460], "observations": [{{"frame": 2, "state": "visible", "box": [140, 245, 240, 465]}}]}},
+  "actions": [{{"from_frame": 1, "to_frame": 2, "subject": "person with a blue striped sleeve", "text": "The person lowers both hands from the railing."}}],
+  "details": ["stable visible position, color, or objects"],
+  "frame_facts": [{{"from_frame": 2, "to_frame": 3, "text": "A red stamp is visible on the envelope."}}],
   "mood": "",
   "narration_hint": ""
 }}
+Put a state that changes within the clip only in frame_facts. This includes counts that may change, a mark appearing, and open or closed states. Use at most two useful states that are fully visible in both cited frames. When a state appears later, cite its later frames. Omit a state if only one frame supports it. Keep changing states and precise counts out of summary, details, subjects, and narration_hint.
 Do not invent names, places, brands, or events that are not visible. Write "unknown" when information is missing.

@@ -1,0 +1,7 @@
+Follow one finite occurrence of "{action}" for "{target}" across all {count} frames, in order. Use the first occurrence, even if the action description says the subject begins or continues an activity. Assign exactly one phase per frame in phases.
+- before: preparation only; the first occurrence has not begun.
+- active: the first occurrence has visibly begun and is still underway.
+- complete: the first occurrence has just finished or its new result remains and the next occurrence has not started.
+- later: the subject has already begun or finished another occurrence.
+- unknown: blocked, ambiguous, or insufficient to judge.
+Use visible physical milestones. For slicing, bringing the blade into view or beside the food is still preparation until contact. {completion} Once the first occurrence visibly ends, never label a later frame active. Give short end_evidence describing the finished physical change between neighboring frames. Use an empty string if the first occurrence does not visibly finish. Return one JSON object.

@@ -1,0 +1,3 @@
+Look for one useful body posture of the tracked person “{target}” during their action. The earlier suggestion “{cue}” is a search hint and may be wrong. Prefer what the legs, torso, or arms visibly do. Omit expressions, clothing, and simply holding equipment. Avoid intentions, scores, outcomes, or changes in direction that depend on camera movement. Use a natural phrase of at most {limit} characters.
+
+Choose a numbered pair from {options}. Both endpoints and the frames between must show the same posture on the tracked person. Offer up to two different facts with pair and text. Return an empty facts list if no useful posture is visible. Return only the JSON object.

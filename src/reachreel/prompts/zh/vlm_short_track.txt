@@ -1,0 +1,1 @@
+第一张图标识参考主体「{target}」。只检查第二张图。仍能从辨识特征认出同一主体时，用 identity same_subject，并框住第二张图里的可见部分。通过服装辨认时，辨识细节需出现在同一身体部位；仅有相似颜色无法确认。主体不可辨认且有具体的前景遮挡物挡住其经过的位置时，用 identity hidden，仅框住遮挡物，并在 occluder 填其名称。否则用 unknown，box 留空。box 是整数左、上、右、下，按第二张完整画面的各维归一化到 0–1000。evidence 简述第二张图的画面依据。返回 identity、box、occluder、evidence。

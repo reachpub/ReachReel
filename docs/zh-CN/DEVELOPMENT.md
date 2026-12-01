@@ -146,6 +146,14 @@ qa
 - `width` / `height` 是**显示分辨率**：如果视频带 90°/270° 旋转元数据，会交换宽高。
 - `coded_width` / `coded_height` 是旋转前的编码尺寸；`0` 表示早于这两个字段的旧工作目录。
 - `frames` 是绝对路径。
+- 有对应数据时，`frame_times` 按 `frames` 的顺序说明解码得到的原片时间戳，`timed_actions` 保存动作候选、原片区间和两个从 1 开始的证据帧编号。数据约定与验收方法见[视频分析与裁剪](VIDEO_ANALYSIS_AND_CUTTING.md)。
+- `visibility` 是可选字段，每个分析窗口以一帧锚定一个主体，证据帧从 1 起算并指向 `frames`。动作还可带原片秒数表示的 `refinement.start` 和 `refinement.end` 证据区间。细查前的候选范围也会保留。
+- 可选的 `visibility.short_track` 记录第一次跟丢附近额外解码的原片时间。可见行的 `box` 标记主体位置。确认遮挡的行记录 `predicted_box`、`blocker_box` 和遮挡物证据。矩形边缘按左、上、右、下排列，归一化到 0–1000。加密抽帧沿用原有帧编号。
+- 可选的 `visibility.frame_exit` 记录测得的主体越界事件，包括已核实的 `anchor`、归一化 `anchor_box`、方向 `edge`、两张相邻解码样本 `before` 和 `after`、确认持续清空的帧 `clear_at`，以及支持结论的边缘窄条数量。分镜窗口在相应的 `shot_visibility[].visibility` 轨迹保存此字段。时间均为原片时间。
+- 可选的 `visibility.frame_return` 保存在同一镜头两个相邻分析窗口的后一个窗口，引用 `exit_scene`、`exit_anchor` 和 `exit_clear_at`。`clear_before`、`before` 和 `after` 记录从同一边缘入画前的清空帧及入画区间，`verified_at` 和 `verified_box` 指明稍后确认身份的证据。`supporting_strips`、`matched_features` 和 `evidence` 记录核查依据。时间均为原片时间，框采用归一化边缘坐标。跨窗缓存键包含两个窗口和入画搜索种子。可选的模型复核失败后会在重新分析时重试。
+- 可选的 `timed_actions[].supported_release_evidence` 保存支撑物、`held_at`、`tracked_from`、`visible_opening`、`clear_at` 和 `clearance_evidence`。物体和抓握框使用归一化画面坐标。运动区间描述可见手指的变化，稍后帧确认手已离开。裁剪投影要求保留完整证据区间。旁白可以从 `visible_opening.after` 开始。
+- 可见的短轨迹行也可能记录 `blocker_box`，用于说明程序如何从过宽的候选框中保留已观察到的后侧主体部分。
+- 过刀动作可以把 `timed_actions[].completion` 设为 `blade_clear`。细查终点需要同一刀刃从接触到退出的相邻解码帧。裁框在已核实的主体位置之间移动，把材料、手和刀保留在复核画面内。
 - `inputs_key` 记录原片以及镜头检测、抽帧所用的配置。执行 VLM 阶段时可以刷新缺少此键的旧 `scenes.json`。
 - VLM 字段可能为空；脚本阶段有兜底。
 
@@ -327,6 +335,7 @@ qa
 | `subtitles.ass` | 硬字幕布局，`PlayResX/Y` = 输出分辨率 |
 | `script.md` | 供人工确认的脚本预览 |
 | `qa.json` | QA 闸门结果 |
+| `evidence/rendered-cuts-*/` | 从特定版本 `final.mp4` 导出的剪接和片头片尾裁剪片段，由清单中的 `rendered_cut_evidence` 索引 |
 | `licenses.md` | `reachreel licenses` 导出的 BGM 授权清单 |
 | `final.mp4` | 成片 |
 | `edit/` | 可选剪辑素材包，`edit/manifest.json` 记录包内相对文件名 |

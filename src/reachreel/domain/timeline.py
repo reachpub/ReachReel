@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import wave
+from collections.abc import Mapping
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -11,6 +12,22 @@ from ..core.util import atomic_write_json, clamp, ffmpeg_bin, run, sha1_file
 from .models import NarrationSegment, QualityFlag, Scene
 
 LOG = logging.getLogger("reachreel.domain.timeline")
+
+
+def common_timing_windows(groups: list[list[tuple[float, float]]]) -> list[tuple[float, float]]:
+    """Find playback intervals shared by every group of possible occurrences."""
+    if not groups:
+        return []
+    common = groups[0]
+    for group in groups[1:]:
+        common = sorted({
+            (max(left, other_left), min(right, other_right))
+            for left, right in common for other_left, other_right in group
+            if max(left, other_left) <= min(right, other_right)
+        })
+        if not common:
+            break
+    return common
 
 
 def _scene_starts(scenes: list[Scene]) -> dict[int, float]:
@@ -23,6 +40,7 @@ def _place(
     *,
     gap: float,
     start_offset: float,
+    evidence_windows: Mapping[int, list[tuple[float, float]]],
     flags: list[QualityFlag] | None = None,
 ) -> None:
     cursor = start_offset
@@ -57,7 +75,11 @@ def _place(
             prev_end = max(prev_end or 0.0, segment.end)
             cursor = max(cursor, segment.end + gap)
             continue
-        anchor = min((starts.get(sid, start_offset) for sid in segment.scene_ids), default=start_offset)
+        windows = evidence_windows.get(segment.id)
+        if windows:
+            anchor = next((left for left, right in windows if cursor <= right), windows[-1][0])
+        else:
+            anchor = min((starts.get(sid, start_offset) for sid in segment.scene_ids), default=start_offset)
         segment.start = round(max(anchor, cursor), 3)
         segment.end = round(segment.start + segment.duration, 3)
         prev_end = max(prev_end or 0.0, segment.end)
@@ -108,6 +130,7 @@ def place_segments(
     *,
     estimate_only: bool = False,
     flags: list[QualityFlag] | None = None,
+    evidence_windows: Mapping[int, list[tuple[float, float]]] | None = None,
 ) -> list[NarrationSegment]:
     if not segments:
         return []
@@ -118,11 +141,13 @@ def place_segments(
             segment.end = 0.0
         return segments
     starts = _scene_starts(scenes)
+    windows = evidence_windows or {}
     _place(
         segments,
         starts,
         gap=settings.min_gap_seconds,
         start_offset=settings.start_offset,
+        evidence_windows=windows,
         flags=None,
     )
     available = max(1.0, video_duration - settings.tail_padding - settings.start_offset)
@@ -152,6 +177,7 @@ def place_segments(
             starts,
             gap=settings.min_gap_seconds,
             start_offset=settings.start_offset,
+            evidence_windows=windows,
             flags=flags,
         )
     elif flags is not None:
@@ -161,6 +187,7 @@ def place_segments(
             starts,
             gap=settings.min_gap_seconds,
             start_offset=settings.start_offset,
+            evidence_windows=windows,
             flags=flags,
         )
     if not estimate_only:

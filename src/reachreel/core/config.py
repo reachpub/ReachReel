@@ -22,6 +22,7 @@ from ..prompts import text as prompt_text
 
 DEFAULT_QWEN3_CUSTOM_VOICE_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit"
 DEFAULT_QWEN3_BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
+CUT_COMPLETIONS = ("auto", "blade_clear", "piece_separated")
 
 
 @dataclass
@@ -40,6 +41,7 @@ class Settings:
     # Mean absolute difference (0-255) between 16x16 grayscale thumbnails below
     # which a frame counts as a duplicate of the previous kept one. 0 disables it.
     vlm_frame_dedup: float = 4.0
+    cut_completion: str = "auto"
     llm_temperature: float = 0.6
 
     # Scene detection
@@ -250,6 +252,8 @@ class Settings:
                 setattr(settings, key, value)
         settings.ui_language = normalize_language(settings.ui_language)
         settings.content_language = normalize_content_language(settings.content_language)
+        if settings.cut_completion not in CUT_COMPLETIONS:
+            raise ValueError("cut_completion must be auto, blade_clear, or piece_separated")
         settings.style_preset = normalize_style_preset(settings.style_preset)
         settings.tts_engine = str(settings.tts_engine or "kokoro").strip().lower()
         settings.subtitle_preset = normalize_subtitle_preset(settings.subtitle_preset)

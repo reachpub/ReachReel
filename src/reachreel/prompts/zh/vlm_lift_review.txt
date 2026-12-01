@@ -1,0 +1,1 @@
+按时间顺序比较{target}及其支撑物（{support}）。核实图 1 中同一物体由支撑物托住。物体底部与支撑物之间首次出现可见间隙的画面编号填入 clear_frame。手接触物体、倾斜但仍接触、镜头移动或物体消失都不能作为证据。物体底部与支撑物仍接触的最后一张画面编号填入 contact_frame。没有画面证明间隙时将 clear_frame 设为 0。用 evidence 简述分离依据。返回 same_object、supported_before、contact_frame、clear_frame 和 evidence。

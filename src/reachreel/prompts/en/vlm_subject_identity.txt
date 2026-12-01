@@ -1,0 +1,5 @@
+The first image shows the reference subject: {target}. Assess the LAST image only. A middle image is an earlier sighting. {alignment}
+
+Decide identity first. If you can recognize the reference subject in the last image by a distinctive mark, shape, clothing detail, or its unchanged landmark, set identity to same_subject. A recognizable target is still the same subject when partially covered. When no identifiable part of the target remains visible, set identity to not_recognized. Use unknown for uncertain identity.
+
+Only if the target is not_recognized, check whether a named foreground blocker covers its established position. If it does, identify that blocker in occluder and set position_basis to fixed_landmark for a stationary target at a recognizable place, or entry_behind_blocker for observed movement behind the blocker. Otherwise set position_basis to unknown and leave occluder empty. Give short evidence specific to the last image. Return JSON with identity, position_basis, occluder, and evidence.

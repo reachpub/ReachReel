@@ -6,11 +6,144 @@
 
 ### Added
 
+- Export a saved workpiece comparison with its original baseline from an adjacent analysis window and require a verified material identity link when scoring it.
+- Retry a failed workpiece registration with one fixed-interval sample sequence inside the same shot.
+- Mark the workpiece comparison area during witness selection and review an alternate when the first view is obstructed.
+- Sample a bounded local region before and after a workpiece contact when representative frames leave the surface change unresolved.
+- Register an apparent tool contact to later exposed views and measure persistent workpiece changes without requiring contact in every witness.
+- Reuse conclusive contact labels for the same native source time, crop, and participant instructions in overlapping short-action reviews.
+- Start pickup and placement narration at the visible result while retaining earlier evidence for cut validation.
+- Report why short-action review withheld a candidate and log source timestamps for accepted witnesses.
+- Cite and place narration separately for repeated short actions with the same wording.
+- Name the tracked participant when drafting short-action wording for a shot with several people.
+- Find the next independently witnessed occurrence when a short-action proposal repeats an already confirmed interval.
+- Find cross-window placement candidates from visible descent and background-registered motion, then require independent support and identity review.
+- Alternate individual action review attempts among eligible participants in a shot with multiple actors.
+- Log action proposal and witness review durations, and reuse identical structured review replies within one scene's analysis.
+- Require adjacent decoded source frames before publishing a precise pickup departure and retain the broader pickup if the native-frame review is inconclusive.
+- Skip the narration request when the minimum line cannot fit, and use fitting, independently cited lines when the initial default writer request fails.
+- Review key-action evidence for up to two anchored participants when a shot has no single tracked subject.
+- Verify up to two distinct key-action candidates per picture group, retaining independently confirmed repetitions with their own source witnesses.
+- Reconstruct short action phases from a contact or separation review that does not see the proposed spatial relation, then verify the starting and result pictures.
+- Refresh cached entity analysis when action-review prompts or wording change.
+- Keep the tracked actor and nearby related objects in a stable action-review crop. Sample short windows more densely and verify each claim against its visible relation.
+- Verify short actions whose visible result differs from their starting state, comparing the same two parts in all three source frames. A sustained change needs two consecutive observations of the new state.
+- Verify brief visible changes on the same tracked person using three separately reviewed action phases. Export the source frames and align narration with the visible result and follow-through.
+- Ground short-action phases in separately labeled source pictures and give verified key actions priority in the default draft when the speaking window permits.
+- Verify short-action wording and its outcome against their respective source frames, then combine the two verified phrases for narration.
+- Prefer confirmed key actions and verified returns when the narration fallback must choose between supported events and static observations.
+- Recover a brief action posture from a visible, tracked actor, independently recheck its two endpoint frames and a middle frame, and make the evidence available to narration.
+- Preserve intervals with repeated apparent contact between the same participants when suggesting stationary cuts.
+- Record source-timed boxes for distinct people and objects, plus review-only interaction candidates with explicit participant roles.
+- Export numbered entity boxes and candidate roles on the saved original frames. Merge repeated same-kind entries whose boxes and source times match across multiple observations.
+- Focus a single-frame review on small candidate tools using visible appearance. Require a nearby crop to corroborate a materially different box and retain the original box in the report.
+- Link apparent tool contact to a named tool, affected entity, source frame and point near both boxes. Show it in candidate evidence.
+- Measure localized workpiece changes that persist after surface alignment and retain all three source witnesses in candidate evidence.
+- Fall back to sequential surface registration for a bounded set of neighboring frames when the initial three-frame registration cannot measure a change.
+- Recheck small opposing contact offsets when nominal surface alignment fails. Add strict workpiece benchmarks for source witnesses, localized regions, participant attribution and negative controls.
+- Link participants across adjacent analysis windows in one continuous shot when distributed feature tracks, a unique matching box and a local identity review agree. Export the two original witness frames.
+- Recover a short narration line from a longer observed fact when no complete fact fits, with independent review and per-scene timing limits.
+- Save paired source witnesses for changing visual states. Use the observed interval for narration timing and recheck it when previewing cuts.
+- Record measured fades to and from black, including at the source edges, and protect the transition intervals in cut suggestions.
+- Measure subject exits at a video frame edge, export source witnesses, and protect the transition in cut previews.
+- Recheck a recent edge direction when a clipped final view makes the apparent direction of subject exit unreliable.
+- Verify when the same subject returns through a frame edge across adjacent analysis windows and export the arrival and identity frames.
+- Save the initial subject box for visibility tracks when available and allow visibility benchmarks to identify the subject by its position in the original frame.
+- Confirm cross-window frame returns when the subject descriptions differ and the later target's continuous source-frame track meets the verified return pose. Keep that reference in evidence and cut checks.
+- Prepare a cover from kept footage, title options, and an editable description with `reachreel package` or `run --package`.
+- Export playable excerpts from the rendered picture and mix at cut joins and trimmed edges, with the corresponding source and output times.
+- Label exported action evidence as confirmed or review-only, including groups with refined timestamps and unconfirmed action text.
+- Forecast narration timing before approving suggested cuts and refuse selections that introduce or worsen measured timing conflicts.
+- Preview and apply quiet stationary pauses between confirmed actions in the same shot, including across analysis window boundaries.
+- Recover removable portions of stationary holds around short sounds and protected picture events, leaving context around each event.
+- Confirm when a hand withdraws from an object that is already supported, with separate source evidence for visible grip motion and later clearance.
+- Recover quiet tails after verified settling when nearby camera planes explain small differences in framing. Preserve local picture detail and report the registration evidence in cut previews.
+- Verify decoded frame timing at each source-order cut in QA when the render preserves source frame timing.
+- Compare finished cuts with their kept source frames in QA, checking every frame near each join and reporting local picture differences.
+- Measure original-audio offsets near joins in ambient-only edits and report offsets and unreadable or ambiguous comparisons in QA.
+- Expose a machine-readable CLI contract for command discovery and the analysis, cut review, and delivery workflow.
+- Add strict benchmark acceptance for source picture changes, subject visibility, cutting, supported interactions, and trim windows.
+- Seek new local knife anchors at camera-compensated motion peaks and export review frames when contact remains unresolved.
+- Refine the start of a verified cut when the tracked blade interrupts the prior workpiece outline in consecutive source frames. Recheck unstable workpiece registration with local texture and recover blade points from visible parallel borders.
+- Export labeled source evidence for saved action boundaries and visibility with `reachreel evidence`.
+- Keep source citations when generated narration uses a verified paraphrase of a confirmed timed action.
+- Measure gradual dissolves below the abrupt-cut threshold and protect their complete source intervals in cut previews.
+- Record picture-change candidates and analysis-window boundary reasons, preserving original timestamps inside merged windows.
+- Apply selected cut suggestions from a saved preview after rechecking revisions and source evidence.
+- Preview quiet stationary lead-ins and tails around confirmed actions with `--suggest-cuts`, including retained ranges, evidence, and estimated time saved.
+- Export before-and-after source clips and the join timestamp for a saved cut suggestion with `reachreel evidence`.
+- Record source ranges for confirmed actions quoted in generated narration and recheck them during cut previews and review.
+- Recover supported placements from rejected cutting proposals and record the first sustained resting pose using local tracking and a wider review crop.
+- Confirm ordinary supported placements of tracked objects even when the coarse action names the hand as the actor.
+- Recover short gaps in placement and pickup registration with nearby measured frame pairs. Track earlier lowering from stable upper object patches and retry placement when the guide box includes pixels at the sides.
+- Confirm supported placements across adjacent analysis windows in one shot and retain their original motion and rest evidence through export and cut review.
+- Identify the direct support for placements and export an independent first-contact bracket when adjacent source frames substantiate it.
+- Derive placement contact from per-frame observations and resample the bracket on the source clock to recover high-rate pictures.
+- Confirm an object pickup from a visible support, export the departure frames, and require that evidence for generated pickup narration.
+- Recover a timed subject-motion action from tracked pixels and a local background fit when the scene has no action candidate.
 - Preview or remove source-edge black frames with `reachreel tune --trim-black`. JSON output lists the proposed source ranges and reasons.
 - Show original scene timecodes alongside output narration timestamps in `script.md` and `review.md`.
+- Record decoded source-frame timestamps and two-frame action evidence in `scenes.json`, with source ranges in `script.md`.
+- Review subject visibility in local crops to distinguish loss, occlusion, and reappearance. Trace one continuously visible action occurrence across local source frames to check its boundaries.
+- Sample around the first uncertain visibility gap and record a short source-time track. Confirm moving-subject occlusion only when a visible blocker covers the projected location.
+- Move action review crops with the confirmed subject positions and verify blade clearance separately for knife passes. Recover missing subject positions and check foreground blocker boxes in local views around a short track.
+- Recover a visible trailing fragment when a separate foreground box explains an oversized subject box. Verify first blade contact with denser source frames near the onset.
+- Check the onset of a knife pass against measured local blade and workpiece geometry before using the visual review.
+- Refine blade-contact onset separately from first-piece separation using a luminance-based workpiece outline. Select the endpoint check with `--cut-completion`.
 
 ### Fixed
 
+- Complete a partially narrated short action with its verified result when the default draft has room for both phases.
+- Link posture review to a unique person box on the same source frame when the tracking and participant descriptions differ.
+- Review apparent tool contact around the intersection of the named participant boxes. Keep the result unresolved when the local view leaves depth ambiguous.
+- Keep horizontal occlusion projection available when a separately verified lower-body fragment is clipped by the bottom of the image.
+- Protect observed-state witness frames in automatic cut suggestions before a script cites them.
+- Require typed evidence for pickup, placement, and supported release in final scene descriptions.
+- Refine same-subject frame returns with a continuous foreground track and preserve the later identity anchor through evidence export and cuts.
+- Recheck native frames before a verified moving occlusion and require the same blocker to establish an earlier onset.
+- Require independent placement evidence for narration that describes putting an object down. Keep static descriptions of supported objects available.
+- Report rejected Ollama requests, including missing models, without retrying the same request.
+- Protect fades from source-edge black trimming by checking native frames around the threshold crossing.
+- Require a newly seeded short visibility track to preserve the previously verified subject's apparent shape, preventing flat supports from replacing a lost subject.
+- Continue local blade review in uncovered intervals, including coarse candidate frames outside a confirmed pass in the same window.
+- Protect tracking gaps and verified reappearance frames when suggesting stationary cuts at the start or end of a clip.
+- Report exhausted visual reviews in `analyze --json` and the manifest. Preserve existing evidence, retry the unavailable review on reanalysis, and exclude affected windows from cut suggestions.
+- Retry disconnected and truncated Ollama responses so a failed optional boundary review preserves evidence already confirmed in the shot.
+- Batch nearby source-frame requests while preserving the exact seek results used as evidence.
+- Export the first observed motion in a confirmed placement when its exact onset is unavailable.
+- Use confirmed timed facts first when generated narration fails evidence review, preserving action citations.
+- Give independently timed narration sentences their own evidence and playback placement, and flag compound lines with disjoint evidence in strict QA.
+- Detect interior holds with light image noise while protecting small moving details and slow camera drift.
+- Use the same noise-tolerant hold measurement at source-order edges and carry action protection across adjacent analysis windows.
+- Place supported narration on the occurrence it cites, reproject the start after cuts, and report missed evidence windows in QA.
+- Resolve rounded action and visibility witnesses against native frame timestamps before accepting cuts. Strict QA detects cited narration that an existing cut left without source evidence.
+- Keep video and audio rendering when an edit disables every narration line and leaves an empty soft subtitle file.
+- Apply cut-evidence checks to knife-use phrases with articleless objects and to more explicit chopping descriptions in scene analysis and narration.
+- Keep source-order cut joins on the planned edit clock for variable-frame-rate footage and preserve gaps in the original audio.
+- Use shorter supported scene facts when the narration budget is tight. Let edits with no fitting fact resume through strict QA, preserving digital silence when there is no other audio.
+- Preserve narration about a return to view only when both visibility witnesses remain in one kept clip.
+- Require verified occlusion and a later subject match before describing a return to view in scene facts or narration.
+- Check camera-only displacement before using an untimed subject movement claim in the summary or narration.
+- Recover supported placements that continue just after a rejected cut proposal, including exact-frame review of unresolved tracking.
+- Analyze shots independently inside merged windows and require action witnesses to stay clear of detected hard cuts and dissolves.
+- Review adjacent frames to suppress brief flashes and continuous pans without discarding isolated jump cuts or short inserts.
+- Keep mixed audio and rendered video at the planned cut duration when loudness normalization shifts the final audio block's timestamp.
+- Allow subtitle generation, rendering, and QA to finish when a cut disables every narration segment.
+- Disable a cutting narration line when an edit removes all confirmed support for a matched claim, retaining the source ranges in cut previews.
+- Review ordinary action boundaries against visible outcomes specific to the action, including ends of actions already underway.
+- Corroborate local background motion across separate regions to recover subject tracks in scenes with mixed movement.
+- Mark action intervals that cross a tracked subject's visibility gap for review and keep them out of the ordinary action list.
+- Keep short visibility projections tied to comparable subject boxes when only a small fragment is visible.
+- Reconcile scene descriptions and generated narration with verified visibility gaps, occlusion, and reappearance.
+- Review the source frames after the last representative sample to verify when a fixed landmark reappears.
+- Confirm cuts already underway in the first source frame and search for their later slice separation without inventing an entry timestamp.
+- Preserve separately verified blade-clearance and slice-separation boundaries after confirming cut entry.
+- Track the visible blade tip through weakened reflections and require fresh clearance evidence for each stroke.
+- Separate successive knife passes within a scene and report their visible entry and withdrawal boundaries independently.
+- Require camera-stabilized entry evidence on the same blade and workpiece before reporting a new cut in analysis or generated narration.
+- Fall back to a complete, shorter observed fact when a scene summary exceeds the narration budget.
+- Verify first-piece separation on adjacent source frames using the visible gap and movement relative to the workpiece.
+- Reject cut links for blade withdrawal and for a tracked tool.
 - Check generated narration against scene facts and reject revisions that exceed the estimated speaking budget of their linked scenes.
 - Keep an explicit `--no-bgm` selection when applying edits or resuming the job.
 

@@ -277,6 +277,7 @@ reachreel run VIDEO [options]
 | `--scene-threshold X` | `0.32` | 镜头切换阈值；越低越敏感 |
 | `--style TEXT` | 内置 | 旁白怎么讲，包括叙述视角、口吻和重点 |
 | `--brief TEXT` | 空 | 视频背景，包括拍摄地、人物以及他们做过或说过的事 |
+| `--package` | 关 | 选定阶段结束后准备封面、备选标题和简介 |
 | `--density X` | `0.62` | 旁白密度 0.2–1.0；越低留白越多 |
 | `--max-speedup X` | `1.32` | 旁白过长时允许的最大加速 |
 | `--asr MODE` | `mlx-whisper` | `mlx-whisper` 或 `none`（用 TTS 时间轴） |
@@ -335,15 +336,76 @@ reachreel run video.mp4 --content-language en --tts-language en-GB --voice bf_em
 
 执行镜头检测、抽帧和 VLM 分析，回显 `scenes.json`，并保存可由 `reachreel script <workdir>` 接续的工作目录。
 
+`source_start_kind` 和 `source_end_kind` 说明原片分析窗口为何开始、结束。`picture_changes` 记录原片事件，也保留合并窗口内的变化。`picture_change` 表示可能的突然切换。`flash` 和 `continuous_camera_motion` 是经过局部复核且未切分窗口的变化。`dissolve` 的 `start` 和 `end` 给出过渡的原片区间，`time` 为靠近中点的审校帧时间。
+
+窗口内出现硬切或叠化时，`analyze` 会分别检查剪接两侧的镜头，并跳过叠化区间内的帧。若有 `shot_visibility`，其中会列出每个已复核镜头的原片区间和可见性轨迹。同一个动作的证据必须来自同一镜头。
+
+若有 `visibility.camera_only_motion`，其中会列出与镜头移动一致的主体画面位移及实测原片区间。分析和旁白用这项测量复核缺少时间证据的主体移动表述。
+
 ```bash
 reachreel analyze video.mp4 --workdir output/analysis
 ```
+
+`scenes.json` 的 `frame_times` 记录解码后实际对应的原片时间，顺序与去重后的 `frames` 一致。`timed_actions` 列出模型报告的候选变化，每项含 `text`、原片秒数 `start` 和 `end`，以及从 1 起算的证据帧编号 `from_frame` 和 `to_frame`。可打开两帧或播放这段原片确认动作。旧任务重新运行 `analyze` 即可补充这类证据。
+
+参与者分析有可用结果时，`entities` 保存个体 ID、名称、类别，以及原片解码时间和可见框。ID 在本次分析的画面范围内有效。`entity_event_candidates` 把原片区间与实体 ID 和候选角色关联起来，供复核。确认动作、编写旁白和保护裁剪仍需要相应证据。
+
+`reachreel evidence --scene` 导出带编号位置框的 `entity_observations` 审片图，以及带候选角色的 `entity_event_review` 审片图。JSON 索引中的 `items[].frames[].entities` 可查到编号对应的原有名称和整帧坐标框。候选事件图标有 `action_status: "review_only"`。
+
+若参与者与同一镜头前一个分析窗中的实体匹配，后窗的实体会记录 `continued_from`，包括前窗实体 ID、原片时间、原位置框、跟踪框和可见匹配依据。`entity_continuity` 审片图用两张原片帧展示跨窗身份。动作候选仍有独立的复核状态。
+
+较小的候选工具经单帧复核后，可以在实体的 `observations[].localization` 中保存选用的 `box`、粗扫框 `coarse_box` 和复核方式 `method`。有裁图交叉核对时，保存整帧坐标 `crop_box`。审片图优先显示复核框。交互是否发生仍需原片时间线上的独立证据。
+
+工具和被操作物出现在同一张原片帧时，候选事件可以保存 `contact_observations`。局部复核查看两框相接的区域，深度无法判断时不保存接触点。审片图用十字标出候选接触位置。`items[].frames[].contact_points` 记录原片时间、两个实体 ID 和 0–1000 的整帧位置。事件仍为 `review_only`。
+
+三张原片帧支持局部表面对照时，候选事件和证据报告可包含 `workpiece_changes`。每项记录同一对工具和被操作物 ID、原片时间 `before`、`changed_at` 和 `retained_at`，以及对照位置、其附近和周边参考区的持续变化像素比例。半径单位为分析帧像素。测量描述可见差异，事件仍为 `review_only`。
+
+`registration: "surface_sequence"` 表示用相邻原片帧完成了被操作物的表面配准。可见变化仍由记录的三张证据帧界定。
+
+`registration: "contact_anchor"` 表示从 `contact_at` 记录的候选接触帧定位比较区域。变化前、变化后和留存帧用于查看工件表面，可以使用工具已移开的画面。
+
+带 `kind: "key_pose"` 的 `frame_facts` 记录已跟踪人物在动作中有用的可见姿态。分析在首帧、中间帧和末帧分别核对同一名参与者。`middle` 保存中间帧的原片时间，`reachreel evidence` 导出三张原片帧。原片区间用于旁白落位和裁剪保护。屈膝姿态、动作结果与精确边界各有不同的证据要求。
+
+两个方向相反的小偏移都支持测量时，`alignment_offsets` 记录它们相对原接触点的偏移，单位与 0–1000 的整帧坐标一致。
+
+```bash
+reachreel evidence output/analysis --scene 1 --json
+```
+
+使用 `scenes.json` 中的镜头 ID。命令重新读取分析输入的原片，输出标有原片时间码的 JPEG。已细化的动作边界和遮挡后的主体重现会并排显示两帧。JSON 索引也会列出跟丢和遮挡的观察点。打开各项的 `image` 即可复核。找不到与记录时间匹配的帧时，该帧标为 `status: unavailable`，该项的 `image` 为 `null`。命令复用已保存的分析结果，无需调用模型。
+
+`cut_review` 是刀具附近出现运动、仍无法确认是否接触手扶食材的复核项，可以打开对应帧查看。确认切割、用于旁白或作为自动裁剪依据时，需要独立的接触证据。
+
+动作项中的 `action_status: confirmed` 表示原片分析已独立确认该动作，`action_status: review_only` 表示动作描述仍需核查。待复核项也可以带有已解码帧和细化边界。旧导出可重新运行 `evidence` 补齐这个字段。
+
+物体已经得到支撑时，`supported_release` 会显示最初的抓握、测得的可见变化，以及确认手已离开的稍后帧。如果变化时部分抓握被挡住，可以查看最后一帧确认手已离开。
+
+模型能锚定主体时，`visibility` 会保存逐采样帧的观察。`tracking_lost` 表示当帧无法核实是同一主体。`occluded` 需要核实具体遮挡物覆盖了主体位置。首次跟丢附近如果加密抽帧，原片时间和位置证据会写入 `visibility.short_track`。`reappeared` 记录可见性中断后再次认出原主体。旁白描述画面重现时，需要同一镜头内先确认遮挡、再确认同一主体可见。采样帧支持主体连续可见时，可以局部核查同一次动作的起止。`timed_actions[].refinement` 中可选的证据区间，用两个原片时间戳界定观察到的起势或完成。标为 `completion: blade_clear` 的过刀动作会单独核查刀刃是否实际退出。
+
+测得主体从画面边缘离场时，会生成 `visibility.frame_exit`。`reachreel evidence` 导出越界前后的画面及后续清空帧。同一主体在同一镜头的相邻分析窗口从该边缘返回时，`visibility.frame_return` 分别记录首次可见入画和稍后的身份确认。对后一个窗口运行 `evidence`，可以一起查看离场前的身份参考和重现帧。两侧证据留在同一个保留片段时，旁白可以引用这次重现。
+
+分析取得初始主体框时，`scenes.json` 会在 `visibility.anchor_box` 保存该框，参考帧由 `visibility.anchor_frame` 指定。坐标以整帧为基准，取值为 0 到 1000，依次为左、上、右、下。
+
+相邻分析窗对同一主体的描述不同时，如果连续原片帧能将后一窗的主体框接到已测得的重现位置，仍可确认重现。可选字段 `visibility.frame_return.track_anchor_at` 记录后一个参考时间。`reachreel evidence` 会导出该帧，引用这项重现的旁白要求该帧与其余证据留在同一个保留片段内。
+
+当两张原片帧都支持某个会变化的画面状态时，`scenes.json` 可以在 `frame_facts` 记录该状态。镜头证据报告会导出这两张帧。引用该状态的旁白按实测区间播放。裁掉任一帧或把证据对拆开时，裁剪预览会指出受影响的旁白。
 
 适合：
 
 - 先看看 VLM 是否看懂画面；
 - 复用分析结果，之后再写稿；
 - 调试 `--brief` / `--scene-threshold`。
+
+#### 让 Agent 调用分析流程
+
+```bash
+reachreel contract --json
+reachreel contract --command tune --json
+```
+
+第一条命令列出已安装的 CLI 命令及其 JSON 选项。`workflows.analyze_and_deliver` 提供执行顺序、参数模板和需要读取的结果字段。将每个 `<placeholder>` 替换为一个参数值。第二条命令展示指定命令的位置参数、选项、取值和可重复项。查询 `cache info` 这样的子命令时，把完整名称作为一个参数传入。
+
+先生成旁白脚本，再保存裁剪预览，使脚本版本进入采纳校验。从 `cut_suggestions` 选择 ID 后可试采纳或正式采纳。裁剪建议与试采纳均不改动工作目录，正式采纳才会保存裁剪。没有选中的 ID 时直接执行 `resume`。流程在渲染后运行 `qa --strict`，可同时检查进程退出码与 QA 的 `summary.exit_code`。
 
 ### 7.3 `reachreel render`
 
@@ -628,7 +690,7 @@ CRF 越大文件越小、画质越低。默认 18，建议 20–23。
 
 ### 10.1 改文案
 
-加上 `--review-script` 会生成 `script.md`。开始和结束列显示预计成片旁白时间。证据列显示关联镜头事实和原片时间码，裁剪后也可按原片时间回查。自动生成的旁白要求每个分句匹配关联镜头或 `brief` 的事实原文。镜头事实本身由模型提取，确认初稿前请按时间码核对原片。需要调整时，编辑下面的文件。
+加上 `--review-script` 会生成 `script.md`。开始和结束列显示预计成片旁白时间，证据列显示镜头事实的原片时间码。报告另有待核对动作及原片区间，裁剪后只显示完整证据区间落在同一个保留片段内的候选。自动写稿使用有独立证据的动作，改写须再次核对动作原文。其他自动生成的旁白分句需匹配关联镜头或 `brief` 的事实原文。需要调整时，编辑下面的文件。
 
 ```text
 output/xxx/script.json
@@ -648,6 +710,8 @@ reachreel run video.mp4 --workdir output/xxx
 - 重做时间轴、字幕、混音、渲染。
 
 渲染完成后，`review.md` 并排显示实测的成片旁白时间和原片镜头时间码。
+
+裁剪后时长不足以容纳完整的画面描述时，ReachReel 可以采用能独立成句的较短事实，也可以从一条现有观察提炼短句，再独立核查短句是否保留原意。若可用时长内没有合适的有据句子，`reachreel script --json` 和 `reachreel status --json` 会返回 `narration_status: no_grounded_narration`。使用 `reachreel resume` 可以渲染无旁白和旁白字幕的版本。原声和已选配乐仍按正常的混音设置处理。
 
 也可以分步做，避免一次跑完整条：
 
@@ -764,7 +828,41 @@ reachreel tune output/my-job --trim-black --apply
 reachreel tune output/my-job --undo --apply
 ```
 
-`--trim-black` 检测原片首尾持续至少 0.5 秒的黑场，保留已有的裁剪和原片中段。预览 JSON 的 `cut_suggestions` 提供建议的原片时间范围与原因。应用后，保留范围写入 `cuts.json`。
+`--trim-black` 检测原片首尾持续至少 0.5 秒的黑场，保留检测到的淡入淡出，裁掉其余首尾黑场。探测媒体后即可使用，已有的裁剪和原片中段会保留。预览 JSON 的 `cut_suggestions` 提供建议的原片时间范围与原因。应用后，保留范围写入 `cuts.json`。
+
+使用 `--suggest-cuts` 预览已确认动作前后的静音静止段，以及同一镜头内动作之间的静音静止段。可以在分析时预览，也可以复用工作目录中的分析结果。较长停顿可以产生多条建议，并保留其中短促的原声或受保护的事件。片中停顿的 `reason` 为 `"stationary_pause"`，两侧动作记录在 `evidence.protected_actions`。有额外受保护画面区间时，还会列在 `evidence.protected_in_pause`。
+
+写稿前的裁剪建议也会保护 `frame_facts` 的两张原片证据帧。首尾建议通过 `evidence.protected_frame_facts` 列出相应的原片区间。
+
+同一镜头内，同一工具和被操作物多次出现候选接触时，裁剪建议也会保护对应区间。首尾建议通过 `evidence.protected_interaction_reviews` 列出。两段动作之间的建议在区间重叠时将其列入 `evidence.protected_in_pause`。候选交互仍供审校。
+
+确认放置或放手后的片尾建议可能包含 `evidence.camera_registration`，其中记录用于核查轻微相机漂移的逐帧测量。
+
+自动化调用时可检查 `analyze --json` 或 `status --json` 的 `quality_flags`。`vlm.review_incomplete` 表示该场景的画面复核已耗尽重试。已有的确认依据仍可回查或用于旁白。裁剪建议会跳过该场景，直到重新分析完成复核。
+
+```bash
+reachreel analyze input.mp4 --workdir output/my-job --suggest-cuts --json
+reachreel tune output/my-job --suggest-cuts --json > cut-preview.json
+reachreel evidence output/my-job --cut-preview cut-preview.json --cut-id head --json
+reachreel tune output/my-job --cut-preview cut-preview.json --accept-cut head --dry-run --json
+reachreel tune output/my-job --cut-preview cut-preview.json --accept-cut head --apply --json
+```
+
+每条建议列出 ID、原片区间、实测静止区间、受保护的动作时间、可能受影响的旁白 ID 和预计节省时长。使用保存预览中列出的 ID，重复传入 `--accept-cut` 可采纳多条。采纳时会复核所选原片区间，原片、分析、旁白或剪辑列表变化后会拒绝旧预览。`--dry-run` 预览所选裁剪，`--apply` 运行受影响的下游阶段，`--undo` 可撤销此次编辑。应用一次后，需重新生成并审阅预览才能继续采纳。
+
+可选的 `evidence` 步骤会导出两段带原声的片段，可查看准备删掉的内容并播放裁后接点。视频路径见 `before.path` 和 `after.path`。`after.join_time` 从裁后片段开头计时，片头或片尾裁剪时为 `null`。导出后仍需单独采纳裁剪。
+
+先查看全部建议组合的 `narration_timing`，再用 `--accept-cut` 和 `--dry-run` 检查实际选择。`can_apply: false` 表示存在时间冲突。JSON 会列出受影响的段落和时间，正式采纳会拒绝此次编辑。如果时间状态为 `unmeasured`，可运行 `reachreel tts output/my-job` 或导入分段配音，再重新预览。成片仍需通过 `qa --strict`。
+
+采纳裁剪并渲染后，可以从成片导出剪接点和片头片尾裁剪处的实际画面及混音：
+
+```bash
+reachreel evidence output/my-job --rendered-cuts --json
+```
+
+每条记录包含可播放片段，从相邻保留片段各取最多一秒。`output_time` 是 `final.mp4` 中计划的剪接时刻。`before_source_range` 和 `after_source_range` 是相邻片段的原片保留区间。`output_range` 是请求截取的成片窗口，`duration` 是导出片段的实测时长。片段保留画面中的硬字幕，可在 `final.mp4` 中查看软字幕。没有裁剪时，`items` 为空。编辑或渲染输入发生变化后，按命令提示重跑对应阶段，再导出证据。
+
+自动旁白引用的原片证据保存在 `script.json` 的 `segments[].action_evidence`。核验通过的动作改写标记为 `relation: "paraphrase"`。遮挡后重现标记为 `kind: "visibility_return"`，遮挡帧和重现帧必须在同一个保留片段内。裁剪移除最后一次能支持某句旁白的完整证据时，ReachReel 会停用该段落。旧脚本也可从保存的分析中匹配精确的切割表述和已支持的重现表述。`--json` 通过 `narration_evidence_lost` 返回段落 ID、对应表述和原片区间。`script.md` 和 `review.md` 显示保留的原片证据，或提示裁剪移除了证据。修改旁白文案会清除原引用。使用 `--undo` 可以恢复先前的剪辑列表和脚本。
 
 全局字幕样式与混音参数仍走现有阶段命令（`subtitle` / `mix` / `render`）或 `reachreel resume output/my-job --subtitle-size 52 --bgm-volume 0.14`，与 `tune` 职责完全不重叠。
 
@@ -811,11 +909,33 @@ reachreel serve output/my-job --port 8760 --open
 
 ## 11. 质量检查清单
 
+为已经完成分析的任务生成发布素材草稿，或在新任务中一并生成。
+
+```bash
+reachreel package output/my-job
+reachreel package output/my-job --content-language en --json
+reachreel run video.mp4 --workdir output/my-job --package
+```
+
+素材包保存在工作目录下的 `publish/<draft-id>/`。有裁剪清单时，`cover.jpg` 从保留的原片区间抽取，否则从整段原片抽取。ReachReel 按清晰度和曝光对候选帧排序，再根据保存的镜头证据选择体现文案主体的封面。`metadata.json` 记录所选封面帧的原片时间和可用的镜头 ID。该文件还包括两个或三个备选标题和一段可编辑的简介，由配置的 Ollama 文本模型根据保存的镜头证据和 `--brief` 撰写。发布前请检查封面和文案。
+
+`package` 复用保存的分析结果，可在渲染前运行。每次成功运行都会生成一份新草稿，并在 `manifest.json` 的 `publishing_package` 中记录文件路径及原片、分析和裁剪的指纹。修改裁剪后应重新生成草稿。命令输出元数据文件路径，使用 `--json` 时会返回两个文件的路径。运行 `run --package --json` 时，这些路径位于 `publishing_package` 下。
+
 发布前建议过一遍：
 
 ```bash
 reachreel qa output/xxx --strict
 ```
+
+如果按原片顺序裁剪且沿用原片帧时序，可在 `qa.json` 查看 `cut_frame_timing`，逐段核对首尾帧时间和帧数。帧时序不符或无法读取时，严格 QA 会返回失败。
+
+时序通过后，`cut_frame_content` 将每个保留片段的首帧、中间帧和尾帧与对应原片画面比较。发现画面不符时，可用报告中的原片和成片时间戳检查裁剪并重新渲染。检查可容忍局部叠加元素。画面不符或无法读取时，严格 QA 会返回失败。
+
+成片存在剪接点且只有原声时，`cut_audio_alignment` 对比每处剪接点附近的短音频。报告标明片段、所在的剪接点一侧和实测偏移。正偏移表示声音滞后。偏移绝对值超过 15 毫秒，或所有区间都无法可靠匹配时，严格 QA 会返回失败。如果原片和成片的所有抽查区间都很安静，QA 会报告安静区间，偏移留空。
+
+裁剪边缘与保存的证据时间重合时，ReachReel 会查原片实际帧时间，再判断引用是否保留。对于已经保存、且仍启用引用旁白的剪辑，`narration_cut_evidence` 会报告受影响的旁白段落和原片区间。若检查失败，调整裁剪或旁白后重新运行 `reachreel resume`。
+
+旁白有时间证据时，自动落点跟随对应的那一次动作。`narration_evidence_timing` 会报告可用的成片区间，并指出起点错过该区间或在成片结束时尚未播完的旁白。通过 `tune --start` 手动锁定的起点会保留。
 
 再人工确认：
 

@@ -818,6 +818,52 @@ def _resolve_audio_override(audio_override: str, base_dir: Path) -> Path:
     return candidate
 
 
+def _default_synthesis_voice(settings: Settings) -> str:
+    if settings.tts_engine == "say":
+        return settings.voice.strip() or settings.resolved_say_voice()
+    return settings.resolved_voice()
+
+
+def _synthesis_options(
+    segment: NarrationSegment, settings: Settings, speed: float, voice: str,
+) -> tuple[float, str, str]:
+    return (
+        segment.speed if segment.speed > 0 else speed,
+        segment.voice.strip() or voice,
+        segment.instruct.strip() or settings.tts_instruct.strip(),
+    )
+
+
+def cached_segment_durations(
+    segments: list[NarrationSegment], workdir: Path, audio_dir: Path, settings: Settings,
+    *, shared_dir: Path | None = None,
+) -> dict[int, float]:
+    """Measure reusable speech before timeline speed adjustment, without generating or copying audio."""
+    durations = {}
+    voice = _default_synthesis_voice(settings)
+    for index, segment in enumerate(segments, start=1):
+        if not segment.enabled:
+            continue
+        if segment.audio_override:
+            try:
+                path = _resolve_audio_override(segment.audio_override, workdir)
+            except RuntimeError:
+                continue
+            duration = _cached_wav_duration(path)
+        else:
+            rate, voice_id, instruct = _synthesis_options(segment, settings, settings.tts_speed, voice)
+            key = tts_cache_key(settings, segment.text, speed=rate, voice=voice_id, instruct=instruct)
+            local = audio_dir / f"seg_{index:03d}_{key}.wav"
+            duration = _cached_wav_duration(local) if local.resolve().is_relative_to(workdir) else None
+            if duration is None and shared_dir is not None:
+                shared = shared_dir / f"{key}.wav"
+                if shared.resolve().is_relative_to(shared_dir.resolve()):
+                    duration = _cached_wav_duration(shared)
+        if duration is not None:
+            durations[segment.id] = duration
+    return durations
+
+
 def synthesize_segments(
     segments: list[NarrationSegment],
     audio_dir: Path,
@@ -842,11 +888,7 @@ def synthesize_segments(
     audio_dir.mkdir(parents=True, exist_ok=True)
     base_dir = (workdir or audio_dir.parent).resolve()
     engine: KokoroEngine | Qwen3TTSEngine | SayEngine | None = None
-    voice_key = (
-        settings.resolved_voice()
-        if settings.tts_engine != "say"
-        else (settings.voice.strip() or settings.resolved_say_voice())
-    )
+    voice_key = _default_synthesis_voice(settings)
     flags: list[QualityFlag] = []
     attempted = 0
     failed = 0
@@ -878,9 +920,7 @@ def synthesize_segments(
             )
             continue
         attempted += 1
-        seg_speed = segment.speed if segment.speed > 0 else speed
-        seg_voice = segment.voice.strip() or voice_key
-        seg_instruct = segment.instruct.strip() or settings.tts_instruct.strip()
+        seg_speed, seg_voice, seg_instruct = _synthesis_options(segment, settings, speed, voice_key)
         key = tts_cache_key(
             settings,
             segment.text,

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import io
 import json
+import os
 import tempfile
 import unittest
 from fractions import Fraction
@@ -13,6 +15,7 @@ from unittest.mock import patch
 from reachreel.cli.main import build_parser, main
 from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json, read_json
+from reachreel.domain.cuts import build_keep_cuts
 from reachreel.domain.models import NarrationSegment
 from reachreel.media.edit_export import (
     _AudioFormat,
@@ -23,6 +26,7 @@ from reachreel.media.edit_export import (
     _write_xmeml,
 )
 from reachreel.media.edit_import import parse_timeline_xml
+from reachreel.media.scene_changes import RegisteredTail
 from reachreel.pipeline.orchestrator import MANIFEST_SCHEMA_VERSION, Pipeline, workdir_status
 
 
@@ -254,6 +258,227 @@ class TimelineXmlRoundTripTest(unittest.TestCase):
 
 
 class ImportAndTunePipelineTest(unittest.TestCase):
+    def test_suggest_cuts_protects_repeated_contact_for_the_same_pair_pending_review(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            path = workdir / "scenes.json"
+            data = read_json(path)
+            scene = data["scenes"][-1]
+            scene["timed_actions"] = [{"text": "The hand moves.", "start": 12.4, "end": 13.2,
+                                       "from_frame": 1, "to_frame": 2,
+                                       "motion_evidence": {"before": 12.4, "after": 13.2}}]
+            pencil, wood = (100, 100, 240, 300), (200, 240, 600, 600)
+            times = [15.0, 16.0]
+            scene["entities"] = [{"id": name, "kind": "object", "label": name,
+                                  "observations": [{"time": time, "box": box} for time in times]}
+                                 for name, box in (("pencil", pencil), ("wood", wood))]
+            event = {"text": "A pencil marks the wood.", "start": 14.8, "end": 16.3,
+                     "participants": [{"entity_id": "pencil", "role": "tool"}, {"entity_id": "wood", "role": "affected"}],
+                     "contact_observations": [{"time": time, "tool_id": "pencil", "affected_id": "wood",
+                                               "point": [220, 270]} for time in times]}
+            scene["entity_event_candidates"] = [event]
+            atomic_write_json(path, data)
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            with (patch("reachreel.pipeline.orchestrator.detect_stationary_edge",
+                        side_effect=lambda _video, low, high, **kw: None if kw["leading"] else (low, high)),
+                  patch("reachreel.pipeline.orchestrator.has_silent_interval", return_value=True)):
+                tail, = pipeline.suggest_cuts()["cut_suggestions"]
+                self.assertEqual((tail["start"], tail["end"]), (17.0, 20.0))
+                self.assertEqual(tail["evidence"]["protected_interaction_reviews"], [[15.0, 16.0]])
+
+                event["contact_observations"][1]["tool_id"] = "idle drill"
+                atomic_write_json(path, data)
+                tail, = pipeline.suggest_cuts()["cut_suggestions"]
+                self.assertEqual(tail["start"], 14.2)
+                self.assertNotIn("protected_interaction_reviews", tail["evidence"])
+    def test_suggest_cuts_keeps_action_context_and_reports_linked_narration_without_writing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            scenes_path = workdir / "scenes.json"
+            data = read_json(scenes_path)
+            data["scenes"][0]["timed_actions"] = [{
+                "text": "The tool comes to rest.", "start": 3.3, "end": 4.2, "from_frame": 1, "to_frame": 2,
+                "placement_evidence": {"support": "board", "rest_confirmed_at": 4.35},
+                "refinement": {"start": {"before": 3.2, "after": 3.3, "evidence": "The tool starts descending."}},
+            }]
+            atomic_write_json(scenes_path, data)
+            script = (workdir / "script.json").read_bytes()
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            with (
+                patch("reachreel.pipeline.orchestrator.detect_stationary_edge", return_value=(0.0, 2.7)) as evidence,
+                patch("reachreel.pipeline.orchestrator.has_silent_interval", return_value=True),
+            ):
+                result = pipeline.suggest_cuts()
+            evidence.assert_called_once()
+            proposal, = result["cut_suggestions"]
+            self.assertEqual((proposal["start"], proposal["end"], proposal["seconds_saved"]), (0.0, 2.2, 2.2))
+            self.assertEqual(proposal["evidence"]["protected_action"], [3.2, 4.35])
+            self.assertEqual(proposal["narration_segment_ids"], [1])
+            self.assertEqual((workdir / "script.json").read_bytes(), script)
+            self.assertFalse((workdir / "cuts.json").exists())
+
+    def test_suggest_cuts_keeps_full_gradual_transition_intervals(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            path = workdir / "scenes.json"
+            data = read_json(path)
+            data["scenes"][0].update(
+                timed_actions=[{
+                    "text": "A subject moves.", "start": 3.3, "end": 4.2, "from_frame": 1, "to_frame": 2,
+                    "motion_evidence": {"before": 3.3, "after": 4.2},
+                }],
+            )
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            for kind in ("dissolve", "fade_from_black", "fade_to_black"):
+                with self.subTest(kind=kind):
+                    data["scenes"][0]["picture_changes"] = [
+                        {"time": 2.3, "kind": kind, "start": 2.0, "end": 2.6, "fit_error": .02},
+                    ]
+                    atomic_write_json(path, data)
+                    with (
+                        patch("reachreel.pipeline.orchestrator.detect_stationary_edge", return_value=(0.0, 1.46)) as scan,
+                        patch("reachreel.pipeline.orchestrator.has_silent_interval", return_value=True),
+                    ):
+                        suggestion, = pipeline.suggest_cuts()["cut_suggestions"]
+                    self.assertEqual(scan.call_args.args[1:3], (0.0, 1.5))
+                    self.assertEqual(suggestion["end"], .96)
+                    self.assertEqual(suggestion["evidence"]["protected_picture_changes"], [[2.0, 2.6]])
+
+    def test_suggest_tail_can_use_a_confirmed_action_across_an_analysis_window(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            path = workdir / "scenes.json"
+            data = read_json(path)
+            _, middle, tail = data["scenes"]
+            middle.update(end=16.0, source_end_kind="analysis_window", timed_actions=[{
+                "text": "A subject moves.", "start": 13.0, "end": 15.0, "from_frame": 1, "to_frame": 2,
+                "motion_evidence": {"before": 13.0, "after": 15.0},
+            }])
+            tail.update(start=16.0, source_start_kind="analysis_window")
+            atomic_write_json(path, data)
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            with (
+                patch("reachreel.pipeline.orchestrator.detect_stationary_edge", return_value=(17.0, 19.967)) as scan,
+                patch("reachreel.pipeline.orchestrator.has_silent_interval", return_value=True),
+            ):
+                suggestion, = pipeline.suggest_cuts()["cut_suggestions"]
+                self.assertEqual(scan.call_args.args[1:3], (15.5, 20.0))
+                self.assertEqual([suggestion["start"], suggestion["end"]], [17.5, 20.0])
+                self.assertEqual(suggestion["evidence"]["protected_action"], [13.0, 15.0])
+                self.assertEqual(suggestion["narration_segment_ids"], [3])
+
+                middle["source_end_kind"] = tail["source_start_kind"] = "picture_change"
+                atomic_write_json(path, data)
+                scan.reset_mock()
+                self.assertEqual(pipeline.suggest_cuts()["cut_suggestions"], [])
+                scan.assert_not_called()
+
+    def test_registered_tail_requires_a_terminal_supported_action(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            path = workdir / "scenes.json"
+            data = read_json(path)
+            tail = data["scenes"][-1]
+            action = {"text": "The tool comes to rest.", "start": 16.0, "end": 17.0,
+                      "from_frame": 1, "to_frame": 2, "placement_evidence": {"support": "board", "rest_confirmed_at": 17.2}}
+            tail["timed_actions"] = [action]
+            atomic_write_json(path, data)
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            with (
+                patch("reachreel.pipeline.orchestrator.detect_stationary_edge", return_value=None),
+                patch("reachreel.pipeline.orchestrator.registered_stationary_tail",
+                      return_value=RegisteredTail((17.72, 19.96), 7.5, 59, 2)) as registered,
+                patch("reachreel.pipeline.orchestrator.has_silent_interval", return_value=True),
+            ):
+                suggestion, = pipeline.suggest_cuts()["cut_suggestions"]
+                self.assertEqual(suggestion["start"], 18.22)
+                self.assertEqual(suggestion["evidence"]["camera_registration"], {
+                    "camera_motion_px": 7.5, "sampled_frames": 59, "layers": 2,
+                })
+                registered.assert_called_once()
+                action.pop("placement_evidence")
+                action["motion_evidence"] = {"before": 16., "after": 17.}
+                atomic_write_json(path, data)
+                registered.reset_mock()
+                self.assertEqual(pipeline.suggest_cuts()["cut_suggestions"], [])
+                registered.assert_not_called()
+
+    def test_accept_cut_preview_selects_a_subset_and_rejects_stale_or_edited_previews(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            scenes_path, script_path = workdir / "scenes.json", workdir / "script.json"
+            scenes = read_json(scenes_path)
+            scenes["scenes"][0]["timed_actions"] = [{
+                "text": "The tool comes to rest.", "start": 3.3, "end": 3.9, "from_frame": 1, "to_frame": 2,
+                "placement_evidence": {"support": "board", "rest_confirmed_at": 4.0},
+            }]
+            scenes["scenes"][-1]["timed_actions"] = [{
+                "text": "A subject moves.", "start": 13.0, "end": 15.0, "from_frame": 1, "to_frame": 2,
+                "motion_evidence": {"before": 13.0, "after": 15.0},
+            }]
+            atomic_write_json(scenes_path, scenes)
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            pipeline.tune(keep_ranges=[(0.0, 7.0), (12.0, 20.0)])
+            cut_path = workdir / "cuts.json"
+            before = cut_path.read_bytes()
+            with (
+                patch("reachreel.pipeline.orchestrator.detect_stationary_edge", side_effect=lambda *_, leading, **__: (
+                    (0.0, 2.7) if leading else (17.0, 19.96)
+                )),
+                patch("reachreel.pipeline.orchestrator.has_silent_interval", return_value=True),
+            ):
+                preview = pipeline.suggest_cuts()
+                self.assertEqual([row["id"] for row in preview["cut_suggestions"]], ["head", "tail"])
+                args = {"cut_preview": preview, "accepted_cut_ids": ["tail"]}
+                dry_run = pipeline.tune(**args, dry_run=True)
+                self.assertEqual(dry_run["accepted_cut_ids"], ["tail"])
+                self.assertEqual(cut_path.read_bytes(), before)
+
+                forged = json.loads(json.dumps(preview))
+                forged["cut_suggestions"][1]["start"] = 14.0
+                with self.assertRaisesRegex(ValueError, "no longer matches"):
+                    pipeline.tune(cut_preview=forged, accepted_cut_ids=["tail"])
+                script = script_path.read_bytes()
+                script_path.write_text(script.decode().replace("Opening line.", "Updated line."))
+                with self.assertRaisesRegex(ValueError, "script_revision"):
+                    pipeline.tune(**args)
+                script_path.write_bytes(script)
+                saved_scenes = scenes_path.read_bytes()
+                scenes["scenes"][0]["summary"] = "New analysis."
+                atomic_write_json(scenes_path, scenes)
+                with self.assertRaisesRegex(ValueError, "analysis_revision"):
+                    pipeline.tune(**args)
+                scenes_path.write_bytes(saved_scenes)
+                manifest = (workdir / "manifest.json").read_bytes()
+                with self.assertRaisesRegex(ValueError, "Unknown"):
+                    pipeline.tune(cut_preview=preview, accepted_cut_ids=["center"])
+                with self.assertRaisesRegex(ValueError, "unique"):
+                    pipeline.tune(cut_preview=preview, accepted_cut_ids=["tail", "tail"])
+                self.assertEqual(cut_path.read_bytes(), before)
+                self.assertEqual((workdir / "manifest.json").read_bytes(), manifest)
+
+                descriptor = os.open(workdir, os.O_RDONLY)
+                try:
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with self.assertRaisesRegex(RuntimeError, "Another operation"):
+                        pipeline.tune(**args)
+                    self.assertEqual(cut_path.read_bytes(), before)
+                finally:
+                    os.close(descriptor)
+
+                applied = pipeline.tune(**args)
+                self.assertEqual(applied["cuts"]["clips"], [{"id": 1, "start": 0.0, "end": 7.0},
+                                                            {"id": 2, "start": 12.0, "end": 17.5}])
+                self.assertEqual(applied["seconds_saved"], 2.5)
+                with self.assertRaisesRegex(ValueError, "cuts_revision"):
+                    pipeline.tune(**args)
+                pipeline.tune(undo=True)
+                self.assertEqual(read_json(cut_path), json.loads(before))
+                video.write_bytes(b"replacement-video")
+                with self.assertRaisesRegex(RuntimeError, r"scenes\.json changed"):
+                    pipeline.tune(**args)
+                self.assertEqual(cut_path.read_bytes(), before)
+
     def test_trim_black_previews_and_applies_only_source_edges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _, workdir = _seed_workdir(Path(tmp))
@@ -373,6 +598,128 @@ class ImportAndTunePipelineTest(unittest.TestCase):
             restored = read_json(workdir / "script.json")
             self.assertTrue(restored["segments"][0].get("enabled", True))
             self.assertEqual(restored["segments"][1]["text"], "Tuned middle line.")
+
+    def test_cuts_disable_a_line_only_when_its_last_confirmed_action_is_lost(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video, workdir = _seed_workdir(root)
+            scene_path, script_path = workdir / "scenes.json", workdir / "script.json"
+            scenes = read_json(scene_path)
+            line = "The knife cuts into the held food."
+            scenes["scenes"][1].update(actions=[line], timed_actions=[
+                {"text": line, "start": start, "end": start + .5, "onset": "blade_contact",
+                 "from_frame": 1, "to_frame": 2, "cut_evidence": {"before": start - .1, "after": start + .1}}
+                for start in (6.0, 8.0)
+            ])
+            atomic_write_json(scene_path, scenes)
+            script = read_json(script_path)
+            script["segments"][1]["text"] = line
+            script["segments"].append({"id": 4, "scene_ids": [2], "text": "There is a wooden board."})
+            atomic_write_json(script_path, script)
+            pipe = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+
+            one_pass = pipe.tune(cut_ranges=[(5.8, 6.7)], dry_run=True)
+            self.assertEqual(one_pass["narration_evidence_lost"], [])
+            ranges = [(0.0, 5.8), (6.0, 7.8), (8.0, 20.0)]
+            preview = pipe.tune(keep_ranges=ranges, dry_run=True)
+            self.assertEqual(preview["narration_evidence_lost"], [{
+                "segment_id": 2,
+                "claims": [{"claim": line.rstrip(".").lower(), "source_ranges": [
+                    {"scene_id": 2, "start": 5.9, "end": 6.5},
+                    {"scene_id": 2, "start": 7.9, "end": 8.5},
+                ]}],
+            }])
+            self.assertEqual(read_json(script_path), script)
+            self.assertFalse((workdir / "cuts.json").exists())
+
+            whole_scene = pipe.tune(cut_ranges=[(5.0, 12.0)], dry_run=True)
+            self.assertEqual(whole_scene["narration_evidence_lost"], preview["narration_evidence_lost"])
+
+            result = pipe.tune(keep_ranges=ranges)
+            self.assertEqual(result["narration_evidence_lost"], preview["narration_evidence_lost"])
+            rows = read_json(script_path)["segments"]
+            self.assertFalse(rows[1]["enabled"])
+            self.assertTrue(rows[3].get("enabled", True))
+            self.assertEqual(read_json(scene_path), scenes)
+
+            pipe.tune(undo=True)
+            self.assertEqual(read_json(script_path), script)
+            cuts_file = root / "editor-cuts.json"
+            atomic_write_json(cuts_file, build_keep_cuts(ranges, 20.0).to_dict())
+            import_preview = pipe.import_artifacts(cuts_file=cuts_file, dry_run=True)
+            self.assertEqual(import_preview["narration_evidence_lost"], preview["narration_evidence_lost"])
+            imported = pipe.import_artifacts(cuts_file=cuts_file)
+            self.assertEqual(imported["narration_evidence_lost"], preview["narration_evidence_lost"])
+            self.assertFalse(read_json(script_path)["segments"][1]["enabled"])
+
+    def test_cut_checks_recorded_placement_witnesses_and_discards_them_on_text_edit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp))
+            scenes_path, script_path = workdir / "scenes.json", workdir / "script.json"
+            scenes = read_json(scenes_path)
+            narration = "The tool comes to rest on the board."
+            scenes["scenes"][1].update(summary=narration, actions=[narration], timed_actions=[{
+                "text": narration, "start": 6.0, "end": 7.0, "from_frame": 1, "to_frame": 2,
+                "placement_evidence": {"support": "board", "rest_confirmed_at": 7.3},
+            }])
+            atomic_write_json(scenes_path, scenes)
+            script = read_json(script_path)
+            script["segments"][1].update(text=narration, action_evidence={
+                "narration": narration, "witnesses": [{
+                    "claim": narration.rstrip(".").lower(), "scene_id": 2, "fact": narration,
+                    "start": 6.0, "end": 7.3,
+                }],
+            })
+            atomic_write_json(script_path, script)
+            pipe = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            preview = pipe.tune(cut_ranges=[(7.2, 7.4)], dry_run=True)
+            lost, = preview["narration_evidence_lost"]
+            self.assertEqual(lost["segment_id"], 2)
+            self.assertEqual(lost["claims"][0]["source_ranges"], [{"scene_id": 2, "start": 6.0, "end": 7.3}])
+            self.assertEqual(read_json(script_path), script)
+            pipe.tune(segment_id=2, text="A board is visible.", cut_ranges=[(7.2, 7.4)])
+            edited = read_json(script_path)["segments"][1]
+            self.assertTrue(edited.get("enabled", True))
+            self.assertNotIn("action_evidence", edited)
+
+    def test_cut_checks_both_visibility_return_witnesses_in_the_same_kept_clip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video, workdir = _seed_workdir(root)
+            scenes_path, script_path = workdir / "scenes.json", workdir / "script.json"
+            scenes = read_json(scenes_path)
+            line = "The sign reappears."
+            scenes["scenes"][1].update(summary=line, details=[line, "A street is visible."], visibility={
+                "target": "sign", "anchor_frame": 1, "observations": [
+                    {"frame": 1, "time": 5.5, "state": "visible"},
+                    {"frame": 2, "time": 6.0, "state": "occluded"},
+                    {"frame": 3, "time": 7.0, "state": "reappeared"},
+                    {"frame": 4, "time": 9.0, "state": "occluded"},
+                    {"frame": 5, "time": 9.5, "state": "reappeared"},
+                ],
+            })
+            atomic_write_json(scenes_path, scenes)
+            script = read_json(script_path)
+            script["segments"][1]["text"] = line
+            atomic_write_json(script_path, script)
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
+            self.assertEqual(pipeline.tune(cut_ranges=[(6.4, 6.6)], dry_run=True)["narration_evidence_lost"], [])
+
+            keep = [(0., 6.4), (6.6, 9.5), (9.6, 20.)]
+            preview = pipeline.tune(keep_ranges=keep, dry_run=True)
+            expected = [{"segment_id": 2, "claims": [{"claim": "the sign reappears", "source_ranges": [
+                {"scene_id": 2, "start": 6., "end": 7.}, {"scene_id": 2, "start": 9., "end": 9.5},
+            ]}]}]
+            self.assertEqual(preview["narration_evidence_lost"], expected)
+            self.assertEqual(read_json(script_path), script)
+            self.assertEqual(pipeline.tune(keep_ranges=keep)["narration_evidence_lost"], expected)
+            self.assertFalse(read_json(script_path)["segments"][1]["enabled"])
+            pipeline.tune(undo=True)
+            self.assertEqual(read_json(script_path), script)
+
+            cuts_file = root / "return-cuts.json"
+            atomic_write_json(cuts_file, build_keep_cuts(keep, 20.).to_dict())
+            self.assertEqual(pipeline.import_artifacts(cuts_file=cuts_file, dry_run=True)["narration_evidence_lost"], expected)
 
     def test_cli_wiring_tune_import_resume_export(self) -> None:
         parser = build_parser()

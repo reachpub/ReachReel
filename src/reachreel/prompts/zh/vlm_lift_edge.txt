@@ -1,0 +1,1 @@
+图 1 是{target}由{support}托住的早期参考。后面的图为间隔很短的连续画面，局部保留物体底边和支撑面。观察两条边缘之间的细窄区域，第一次出现可见间隙就将该图编号写入 clear_frame，即使初始间隙很窄也要记录。只有阴影或倾斜无法确认分离。把物体仍接触支撑面的最后一张图编号填入 contact_frame。看不见间隙时把 clear_frame 设为 0。返回 same_object、supported_before、contact_frame、clear_frame 和 evidence。

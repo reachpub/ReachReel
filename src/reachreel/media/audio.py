@@ -19,6 +19,36 @@ AUDIO_EXTS = {".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus"}
 BGM_CATALOG = "manifest.json"
 
 
+def silent_source_intervals(path: Path, start: float, end: float) -> list[tuple[float, float]]:
+    """Measure silence on the first source audio stream using source timestamps."""
+    proc = run(
+        [ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-copyts", "-start_at_zero",
+         "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(path),
+         "-map", "0:a:0", "-vn", "-af", "silencedetect=n=-50dB:d=0.1", "-f", "null", "-"],
+        check=False, timeout=60,
+    )
+    if proc.returncode != 0:
+        return []
+    first = None
+    intervals = []
+    for kind, timestamp in re.findall(r"silence_(start|end):\s*([-+\d.eE]+)", proc.stderr):
+        time = float(timestamp)
+        if kind == "start":
+            first = time
+        elif first is not None:
+            left, right = max(start, first), min(end, time)
+            if left < right:
+                intervals.append((left, right))
+            first = None
+    return intervals
+
+
+def has_silent_interval(path: Path, start: float, end: float) -> bool:
+    """Require measured silence across the entire proposed source removal."""
+    return any(left <= start + .002 and right >= end - .002
+               for left, right in silent_source_intervals(path, start, end))
+
+
 def load_bgm_catalog(directory: Path) -> dict[str, dict[str, Any]]:
     """Load optional per-track metadata from ``<bgm_dir>/manifest.json``."""
     path = directory / BGM_CATALOG
@@ -244,16 +274,20 @@ def normalize_audio_wav(
     return round(duration, 3)
 
 
-def _ambient_cut_filters(cuts: CutList) -> list[str]:
+def source_audio_cut_filters(cuts: CutList) -> list[str]:
     """Build FFmpeg audio trim/concat filters mapping ``[0:a]`` to ``[amb_src]``."""
+    # Fill source-clock gaps before cutting so a late-starting stream or an
+    # early end cannot pull the audible part of a later clip toward the join.
+    last = max(clip.end for clip in cuts.clips)
+    clock = f"[0:a]aresample=48000:async=1:first_pts=0,apad=whole_dur={last:.3f}[amb_clock]"
     if len(cuts.clips) == 1:
         clip = cuts.clips[0]
         return [
-            f"[0:a]atrim=start={clip.start:.3f}:end={clip.end:.3f},asetpts=PTS-STARTPTS[amb_src]"
+            clock, f"[amb_clock]atrim=start={clip.start:.3f}:end={clip.end:.3f},asetpts=PTS-STARTPTS[amb_src]"
         ]
     count = len(cuts.clips)
     splits = "".join(f"[amb_s{idx}]" for idx in range(count))
-    parts = [f"[0:a]asplit={count}{splits}"]
+    parts = [clock, f"[amb_clock]asplit={count}{splits}"]
     concat_inputs: list[str] = []
     for idx, clip in enumerate(cuts.clips):
         parts.append(
@@ -276,7 +310,7 @@ def mix_filter_graph(
     """Return the ``filter_complex`` parts that produce ``[premix]``.
 
     Pure string construction so the ducking graph can be asserted without
-    running FFmpeg. ``mix_audio`` appends the loudnorm/limiter pair on top.
+    running FFmpeg. ``mix_audio`` normalizes and limits mixes with audible inputs.
     """
     filters: list[str] = []
     use_ambient = bool(has_ambient and settings.ambient_volume > 0)
@@ -298,7 +332,7 @@ def mix_filter_graph(
     if use_ambient:
         amb_in = "[0:a]"
         if cuts is not None and cuts.clips:
-            filters.extend(_ambient_cut_filters(cuts))
+            filters.extend(source_audio_cut_filters(cuts))
             amb_in = "[amb_src]"
         filters.append(
             f"{amb_in}aformat=sample_rates=48000:channel_layouts=stereo,"
@@ -337,6 +371,7 @@ def mix_audio(
     duration: float,
     has_ambient: bool,
     settings: Settings,
+    has_narration: bool = True,
     cuts: CutList | None = None,
 ) -> None:
     inputs = ["-i", str(video), "-i", str(narration_wav)]
@@ -351,13 +386,16 @@ def mix_audio(
         cuts=cuts,
     )
 
-    measured = None
-    if settings.two_pass_loudnorm:
-        measured = _measure_loudness(inputs, filters, duration, settings)
-    filters.append(
-        f"[premix]{_loudnorm_filter(settings, measured)},"
-        "alimiter=limit=0.95:level=false[aout]"
-    )
+    if has_narration or has_ambient or bgm_wav is not None:
+        measured = _measure_loudness(inputs, filters, duration, settings) if settings.two_pass_loudnorm else None
+        # Loudnorm can jump the final block's timestamp, although the PCM is continuous.
+        filters.append(
+            f"[premix]{_loudnorm_filter(settings, measured)},"
+            "alimiter=limit=0.95:level=false,asetpts=N/SR/TB[aout]"
+        )
+    else:
+        # Preserve digital silence. The loudnorm/limiter chain can corrupt short silent tracks.
+        filters.append("[premix]anull[aout]")
 
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     run(

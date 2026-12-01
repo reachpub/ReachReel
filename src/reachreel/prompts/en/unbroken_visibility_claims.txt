@@ -1,0 +1,4 @@
+\b(?:throughout|always|continuously|constantly|consistently|uninterruptedly|the (?:whole|entire) time)\b[^.!?;]{0,45}\b(?:visible|in view|in sight|unobstructed)\b
+\b(?:visible|in view|in sight|unobstructed)\b[^.!?;]{0,45}\b(?:throughout|at all times|the (?:whole|entire) time|in (?:all|every) (?:the )?(?:frames?|samples?|shots?))\b
+\b(?:stays?|stay(?:ed|ing)|remains?|remain(?:ed|ing))\s+(?:fully\s+|clearly\s+)?(?:visible|in view|in sight|unobstructed)\b
+\bnever\s+(?:(?:leaves?|left|drops?|dropped|goes?|went) (?:out of )?(?:view|sight|the frame)|disappears?|disappeared|(?:is|was|gets?|becomes?) (?:obscured|hidden|blocked|occluded))\b

@@ -1,0 +1,2 @@
+\b<subject>\b(?:\s+(?:then|finally|suddenly|eventually|now|later|has|had)){0,4}\s+(?:reappear(?:s|ed|ing)?|re[- ]?enter(?:s|ed|ing)?\s+(?:the\s+)?(?:frame|view)|(?:comes?|came|returns?|returned)\s+(?:back\s+)?(?:into|to)\s+(?:the\s+)?(?:view|frame)|(?:is|was)\s+visible\s+again|emerg(?:es|ed|ing)\s+from\s+behind)\b
+(?:back\s+in\s+view\s+is|back\s+in\s+frame\s+is)\s+(?:the\s+)?<subject>\b

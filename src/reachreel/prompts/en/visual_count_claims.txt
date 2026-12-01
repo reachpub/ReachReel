@@ -1,0 +1,2 @@
+\b(?:[2-9]|[1-9][0-9]+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b(?=\s+\S)
+\b(?:exactly|only)\s+(?:1|one)\b(?=\s+\S)

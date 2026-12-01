@@ -11,6 +11,7 @@ import subprocess
 import sys
 import unicodedata
 from collections.abc import Iterable, Sequence
+from contextlib import nullcontext
 from functools import lru_cache
 from pathlib import Path
 from tempfile import mkstemp
@@ -89,26 +90,32 @@ def run(
     capture: bool = True,
     timeout: float | None = None,
     env: dict[str, str] | None = None,
+    stderr_log: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Run a command, logging it at debug level and raising a readable error."""
     args = [str(c) for c in cmd]
     LOG.debug("$ %s", " ".join(args))
-    try:
-        proc = subprocess.run(
-            args,
-            cwd=str(cwd) if cwd else None,
-            check=False,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            capture_output=capture,
-            timeout=timeout,
-            env={**os.environ, **env} if env else None,
-        )
-    except FileNotFoundError as exc:
-        raise RuntimeError(t("error.command_not_found", command=args[0])) from exc
-    except subprocess.TimeoutExpired as exc:
-        raise RuntimeError(t("error.command_timeout", command=" ".join(args))) from exc
+    pipe = subprocess.PIPE if capture else None
+    with stderr_log.open("wb") if stderr_log is not None else nullcontext(pipe) as stderr:
+        try:
+            proc = subprocess.run(
+                args,
+                cwd=str(cwd) if cwd else None,
+                check=False,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                stdout=pipe,
+                stderr=stderr,
+                timeout=timeout,
+                env={**os.environ, **env} if env else None,
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(t("error.command_not_found", command=args[0])) from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(t("error.command_timeout", command=" ".join(args))) from exc
+    if stderr_log is not None and (capture or check):
+        proc.stderr = stderr_log.read_text(encoding="utf-8", errors="replace")
     if check and proc.returncode != 0:
         stderr = (proc.stderr or "").strip()
         tail = "\n".join(stderr.splitlines()[-25:])

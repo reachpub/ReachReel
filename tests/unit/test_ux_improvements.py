@@ -122,6 +122,39 @@ class BinaryDiscoveryAndAlignmentTests(unittest.TestCase):
 
 
 class CliFlagsAndJsonPurityTests(unittest.TestCase):
+    def test_contract_lists_current_commands_and_parseable_workflow(self) -> None:
+        report = io.StringIO()
+        with redirect_stdout(report), patch.object(Pipeline, "__init__", side_effect=AssertionError("Opened a job")):
+            self.assertEqual(main(["contract", "--json"]), 0)
+        data = json.loads(report.getvalue())
+        self.assertEqual(data["schema_version"], 1)
+        self.assertEqual(data["commands"]["analyze"]["json_flag"], "--json")
+        self.assertIsNone(data["commands"]["serve"]["json_flag"])
+        self.assertIn("cache info", data["commands"])
+        self.assertEqual(data["commands"]["cache"]["subcommands"], ["info", "clean"])
+        self.assertTrue(data["commands"]["cache"]["subcommand_required"])
+        steps = data["workflows"]["analyze_and_deliver"]["steps"]
+        parser = build_parser()
+        args = {"<video>": "video.mp4", "<workdir>": "job", "<scene_id>": "1",
+                "<cut_id>": "head", "<preview_file>": "cut-preview.json"}
+        for step in steps.values():
+            with self.subTest(step=step):
+                self.assertTrue(parser.parse_args([args.get(token, token) for token in step["argv"]]).json)
+        self.assertFalse(steps["suggest_cuts"]["writes_workdir"])
+        self.assertFalse(steps["preview_selection"]["writes_workdir"])
+        self.assertTrue(steps["accept_selection"]["writes_workdir"])
+        self.assertTrue(steps["qa"]["writes_workdir"])
+
+        focused = io.StringIO()
+        with redirect_stdout(focused):
+            self.assertEqual(main(["contract", "--command", "tune", "--json"]), 0)
+        options = json.loads(focused.getvalue())["commands"]["tune"]["arguments"]
+        by_name = {option["name"]: option for option in options}
+        self.assertEqual(by_name["accept_cut"]["flags"], ["--accept-cut"])
+        self.assertEqual(by_name["accept_cut"]["value_count"], 1)
+        self.assertTrue(by_name["accept_cut"]["repeatable"])
+        self.assertEqual(by_name["dry_run"]["value_count"], 0)
+
     def test_global_flags_accepted_after_subcommand(self) -> None:
         parser = build_parser()
         args = parser.parse_args([

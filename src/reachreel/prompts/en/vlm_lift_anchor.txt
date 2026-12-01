@@ -1,0 +1,1 @@
+Inspect {target} in this frame. Report supported=true only when the object visibly sits on a definite supporting surface or item. Name that support. Give box as four full-image 0–1000 integer edges around just the object that could be lifted. Exclude its support, other objects and the hand. If uncertain, set supported=false and give an empty box.

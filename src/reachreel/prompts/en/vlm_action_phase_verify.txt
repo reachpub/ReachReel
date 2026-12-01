@@ -1,0 +1,5 @@
+Inspect this source picture of {target}. Is the following observation supported by the visible state in this one picture? {claim}
+
+The phase compares {moving_part} with {reference_part}. The previous review of this picture noted: {observed}
+
+Independently locate both parts in this picture. The phrase must describe this visible relation or its immediate visible result. A release or an object moving toward a target does not establish arrival, a score, or a later result. The earlier observation may be wrong. Return supported false if either part is missing, the relation is unclear, or the phrase goes beyond it. In evidence, give the visible reason for the verdict.

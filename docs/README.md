@@ -27,6 +27,7 @@ Language policy / 语言策略: **all documentation is bilingual.**
 | Document | 中文 | English |
 |---|---|---|
 | Development / 开发文档 | [zh-CN/DEVELOPMENT.md](zh-CN/DEVELOPMENT.md) | [en/DEVELOPMENT.md](en/DEVELOPMENT.md) |
+| Video analysis and cutting / 视频分析与裁剪 | [zh-CN/VIDEO_ANALYSIS_AND_CUTTING.md](zh-CN/VIDEO_ANALYSIS_AND_CUTTING.md) | [en/VIDEO_ANALYSIS_AND_CUTTING.md](en/VIDEO_ANALYSIS_AND_CUTTING.md) |
 | Desktop and multi-frontend architecture / 桌面版与多前端架构 | [zh-CN/DESKTOP_ARCHITECTURE.md](zh-CN/DESKTOP_ARCHITECTURE.md) | [en/DESKTOP_ARCHITECTURE.md](en/DESKTOP_ARCHITECTURE.md) |
 | Localization / 多语言与本地化 | [zh-CN/LOCALIZATION.md](zh-CN/LOCALIZATION.md) | [en/LOCALIZATION.md](en/LOCALIZATION.md) |
 | Language and voice specification / 语言与音色规范 | [zh-CN/LANGUAGES.md](zh-CN/LANGUAGES.md) | [en/LANGUAGES.md](en/LANGUAGES.md) |
@@ -68,6 +69,7 @@ docs/
     CONFIGURATION.md
     BGM.md
     DEVELOPMENT.md
+    VIDEO_ANALYSIS_AND_CUTTING.md
     DESKTOP_ARCHITECTURE.md
     LOCALIZATION.md
     ROADMAP.md
@@ -76,6 +78,7 @@ docs/
     CONFIGURATION.md
     BGM.md
     DEVELOPMENT.md
+    VIDEO_ANALYSIS_AND_CUTTING.md
     DESKTOP_ARCHITECTURE.md
     LOCALIZATION.md
     ROADMAP.md

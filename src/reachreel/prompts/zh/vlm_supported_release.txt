@@ -1,0 +1,3 @@
+比较有编号的首张和末张画面中的{target}。清楚辨认是同一物体才把 same_object 设为 true。两张画面都能看到物体底面接触同一个支撑面才把 supported_before_and_after 设为 true。首张画面可见手握住物体才把 touching_first 设为 true。末张原本抓握的手已明显离开，且没有其他手可见地抓握物体，才把 separated_last 设为 true。接触状态看不清时，对应值填 false。
+
+在首张画面标出仅含物体的 object_box 和抓握手指与手掌的 grip_box，不要包含手臂、支撑面或无关的手。框为 0 到 1000 的整数 [左, 上, 右, 下]，看不清位置时填空数组。support 只填写支撑物的简短名称，evidence 用一句话说明可见证据。

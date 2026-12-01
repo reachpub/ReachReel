@@ -1,0 +1,1 @@
+Use just this source frame to check whether the tracked person “{target}” visibly has the posture “{fact}”. Treat a different person, hidden joints, or ambiguous posture as unsupported. Describe how the visible limb or torso supports the state. Do not infer a transition or outcome. Return a JSON object with supported and evidence.

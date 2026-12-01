@@ -1,15 +1,22 @@
 """Pipeline orchestration."""
 from __future__ import annotations
 
+import fcntl
 import json
+import math
+import os
 import shlex
 import shutil
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict, replace
 from datetime import datetime
+from functools import partial, wraps
+from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from tempfile import TemporaryDirectory
+from typing import Any, TypeVar
 
 from ..core.cache import cache_root, tts_cache_dir, video_key, vlm_cache_path
 from ..core.config import Settings, public_ollama_url, settings_to_dict
@@ -24,6 +31,7 @@ from ..core.util import (
     pad_display,
     platform_supported,
     read_json,
+    sha1_file,
     sha1_text,
 )
 from ..domain.cuts import (
@@ -38,44 +46,104 @@ from ..domain.models import (
     NarrationSegment,
     QualityFlag,
     Scene,
+    TimedAction,
     VideoInfo,
+    action_source_range,
+    action_visibility_gap,
+    frame_return_evidence_end,
+    gradual_picture_range,
     merge_quality_flags,
 )
+from ..domain.models import load_narration_segments as _load_segments
 from ..domain.timeline import build_narration_track, place_segments, save_timeline
-from ..engines.tts import synthesize_segments
+from ..engines.tts import cached_segment_durations, synthesize_segments
 from ..engines.vlm import OllamaClient, analyze_scenes
-from ..generation.script import generate_script
+from ..generation.script import (
+    generate_publishing_copy,
+    generate_script,
+    lost_narration_claims,
+    narration_witness_ranges,
+    scene_claim_conflicts,
+)
 from ..i18n import t
 from ..media.audio import (
     AUDIO_EXTS,
     bgm_metadata,
+    has_silent_interval,
     mix_audio,
     normalize_audio_wav,
     pick_bgm,
     prepare_bgm_loop,
+    silent_source_intervals,
 )
 from ..media.edit_export import NARRATION_MODES
+from ..media.evidence import export_rendered_cut_evidence, export_scene_evidence, render_cut_review
 from ..media.render import output_dimensions, render
+from ..media.scene_changes import (
+    SCENE_CHANGE_VERSION,
+    preserve_edge_fade,
+    registered_stationary_tail,
+)
 from ..media.scenes import (
+    crop_frame,
+    decode_rgb_frame,
     detect_black_intervals,
     detect_scenes,
+    detect_stationary_edge,
+    detect_stationary_intervals,
     extract_frames,
     load_scenes,
     probe_video,
+    project_source_scenes,
+    sample_cover_candidates,
+    sample_source_frames,
     save_scenes,
 )
 from ..media.subtitles import build_subtitles, validate_srt, write_ass, write_srt
-from ..prompts import load_content, load_prompt
-from .stage_inputs import NARRATION_STAGES, RENDER_STAGES, STAGE_ARTIFACTS, StageInputs
+from ..prompts import SUPPORTED_LANGUAGES, load_content, load_prompt
+from .narration_timing import forecast_narration_issues, narration_windows
+from .stage_inputs import (
+    NARRATION_OMITTED,
+    NARRATION_STAGES,
+    RENDER_STAGES,
+    STAGE_ARTIFACTS,
+    StageInputs,
+    is_empty_timeline,
+    script_omits_narration,
+)
 
 STAGE_ORDER = ["probe", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"]
 EDIT_FORMATS = ("mp4", "mov")
 MANIFEST_SCHEMA_VERSION = 2
 MAX_HISTORY_SNAPSHOTS = 20
+CUT_PREVIEW_VERSION = 1
+_CutPreviewInputs = tuple[VideoInfo, list[Scene], CutList, list[NarrationSegment], dict[str, str]]
+
+_Result = TypeVar("_Result")
+
+
+def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _Result]:
+    """Prevent concurrent CLI/Studio writers from replacing the same job checkpoint."""
+    @wraps(method)
+    def locked(self: Pipeline, *args: Any, **kwargs: Any) -> _Result:
+        # Undo goes through its own locked entry point.
+        if kwargs.get("dry_run") or kwargs.get("undo"):
+            return method(self, *args, **kwargs)
+        descriptor = os.open(self.workdir, os.O_RDONLY)
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError(t("error.workdir_busy", workdir=self.workdir)) from exc
+            return method(self, *args, **kwargs)
+        finally:
+            os.close(descriptor)
+
+    return locked
 
 _ANALYSIS_OPTIONS = (
     "vlm_model", "content_language", "brief", "scene_threshold", "min_scene_seconds",
-    "max_scene_seconds", "max_scenes", "vlm_frames_per_scene", "vlm_max_width", "vlm_frame_dedup",
+    "max_scene_seconds", "max_scenes", "vlm_frames_per_scene", "vlm_max_width", "vlm_frame_dedup", "cut_completion",
 )
 
 # User-facing names accepted by `run --only`. `tts` includes the timeline stage;
@@ -178,6 +246,7 @@ class Pipeline:
         self.bgm_disabled = False
         self._no_bgm: bool | None = None
         self.qa_report = None
+        self.publishing_package: dict[str, Any] | None = None
         self.burned_subtitles: bool | None = None
         self.quality_flags: list[QualityFlag] = []
         # Stages re-executed in this process; their old quality flags are dropped.
@@ -229,6 +298,7 @@ class Pipeline:
         info = self.load_video()
         settings = self.settings
         self._scene_inputs_key = _data_key((
+            SCENE_CHANGE_VERSION,
             self.video_cache_key(), self.video.stat().st_mtime_ns, info.duration,
             settings.scene_threshold, settings.min_scene_seconds, settings.max_scene_seconds,
             settings.max_scenes, settings.vlm_frames_per_scene, settings.vlm_max_width,
@@ -240,7 +310,8 @@ class Pipeline:
                 with suppress(OSError, ValueError, KeyError, TypeError):
                     cached_info, cached_scenes = load_scenes(self.scenes_path)
                     if Path(cached_info.path).resolve() == self.video and cached_scenes and all(
-                        scene.frames and all(Path(frame).is_file() for frame in scene.frames)
+                        (scene.frames or not scene.shot_spans) and len(scene.frame_times) == len(scene.frames)
+                        and all(Path(frame).is_file() for frame in scene.frames)
                         for scene in cached_scenes
                     ):
                         if cached_info != info:
@@ -301,6 +372,12 @@ class Pipeline:
                 context=self.settings.brief,
                 content_language=self.settings.content_language,
                 frame_dedup=self.settings.vlm_frame_dedup,
+                sample_frames=partial(sample_source_frames, self.video, width=self.settings.vlm_max_width),
+                crop_frame=crop_frame,
+                decode_rgb=decode_rgb_frame,
+                cut_completion=self.settings.cut_completion,
+                entity_analysis=True,
+                refinement_source=f"{self.video_cache_key()}:{self.video.stat().st_mtime_ns}",
             )
         )
         info = self.load_video()
@@ -340,20 +417,27 @@ class Pipeline:
             return cuts.edited_duration
         return self.load_video().duration
 
+    @property
+    def narration_status(self) -> str | None:
+        return NARRATION_OMITTED if self._segments == [] else None
+
     def effective_scenes(self) -> list[Scene]:
         assert self._scenes is not None
         cuts = self.load_cuts()
         if cuts is None:
             return self._scenes
-        projected, _ = cuts.project_scenes(self._scenes)
+        projected, _ = project_source_scenes(self.video, cuts, self._scenes)
         return projected or self._scenes
 
-    def _degraded_scene_ids(self) -> set[int]:
+    def _degraded_scene_ids(self, *, require_complete_reviews: bool = False) -> set[int]:
         manifest = _read_dict_json(self.manifest_path)
+        usable = {"vlm.partial_shots"}
+        if not require_complete_reviews:
+            usable.add("vlm.review_incomplete")
         return {
             flag.get("params", {}).get("scene")
             for flag in manifest.get("quality_flags") or []
-            if str(flag.get("code", "")).startswith("vlm.")
+            if str(flag.get("code", "")).startswith("vlm.") and flag.get("code") not in usable
         }
 
     def write_script(self, *, reuse: bool = True) -> None:
@@ -379,10 +463,17 @@ class Pipeline:
             "content_language": language,
         }
         inputs_key = _data_key((
+            "confirmed-action-evidence-17",
             options, settings.ollama_url, settings.llm_model,
             load_prompt(language, "script"), load_content(language),
-            [{key: value for key, value in scene.to_dict().items() if key != "frames"}
+            load_prompt(language, "short_scene_fact"), load_prompt(language, "short_fact_scope"),
+            [load_prompt(lang, name) for lang in SUPPORTED_LANGUAGES
+             for name in ("cut_claims", "lift_claims", "placement_transition_claims", "supported_release_claims",
+                          "unbroken_visibility_claims",
+                          "target_motion_claims", "target_return_claims")],
+            [{key: value for key, value in scene.to_dict().items() if key not in {"frames", "frame_times"}}
              for scene in active_scenes],
+            [scene.kept_source_spans for scene in active_scenes],
         ))
         if reuse and self.script_path.exists() and self.resume and not self.force:
             data = read_json(self.script_path, {})
@@ -398,7 +489,7 @@ class Pipeline:
             )
             if segments and edited and cached_language != language:
                 raise self._script_language_mismatch(cached_language)
-            if segments and cached_language == language and (
+            if (segments or script_omits_narration(data)) and cached_language == language and (
                 edited or not generation or generation.get("inputs_key") == inputs_key
             ):
                 self._segments = segments
@@ -421,14 +512,21 @@ class Pipeline:
                 "style_preset": settings.resolved_style_preset(),
                 "style": settings.resolved_style(),
                 "segments": serialized,
-                "generation": {"inputs_key": inputs_key, "segments_key": _data_key(serialized)},
+                "generation": {
+                    "inputs_key": inputs_key, "segments_key": _data_key(serialized),
+                    **({"status": NARRATION_OMITTED} if not segments else {}),
+                },
             },
         )
         self._segments = segments
+        if not segments:
+            LOG.info(t("status.narration_omitted"))
 
     def make_voice(self) -> None:
         assert self._segments is not None
         self.refreshed_stages.add("tts")
+        if not self._segments:
+            return
         self.quality_flags.extend(
             synthesize_segments(
                 self._segments,
@@ -449,12 +547,14 @@ class Pipeline:
         assert self._segments is not None
         assert self._scenes is not None
         duration = self.effective_duration()
+        scenes = self.effective_scenes()
         place_segments(
             self._segments,
-            self.effective_scenes(),
+            scenes,
             duration,
             self.settings,
             flags=self.quality_flags,
+            evidence_windows=narration_windows(self.video, self._segments, scenes, self.load_cuts()),
         )
         build_narration_track(
             self._segments,
@@ -485,6 +585,7 @@ class Pipeline:
         )
 
     def make_mix(self, *, bgm_file: Path | None, no_bgm: bool) -> None:
+        assert self._segments is not None
         info = self.load_video()
         cuts = self.load_cuts()
         duration = cuts.edited_duration if cuts is not None else info.duration
@@ -521,6 +622,7 @@ class Pipeline:
             duration=duration,
             has_ambient=info.has_audio,
             settings=self.settings,
+            has_narration=any(segment.enabled for segment in self._segments),
             cuts=cuts,
         )
 
@@ -619,6 +721,7 @@ class Pipeline:
                 old.unlink()
         return snap_path
 
+    @_serialize_workdir_write
     def undo_last_edit(self, *, dry_run: bool = False) -> dict[str, Any]:
         """Restore the most recent ``.history/`` snapshot of ``script.json`` and ``cuts.json``."""
         snapshots = sorted(self.history_dir.glob("*.json")) if self.history_dir.is_dir() else []
@@ -702,28 +805,43 @@ class Pipeline:
         manifest["imports"] = history[-30:]
         atomic_write_json(self.manifest_path, manifest)
 
-    def _disable_dropped_scene_segments(
+    def _check_cut_narration(
         self,
-        cuts: CutList,
+        cuts: CutList | None,
         segments: list[NarrationSegment],
-    ) -> list[int]:
-        """Disable segments whose linked scenes are completely removed by ``cuts``."""
-        if not self.scenes_path.is_file() or not segments:
-            return []
+        warnings: list[str],
+    ) -> tuple[bool, list[dict[str, Any]]]:
+        """Disable enabled segments that lose their linked scenes or a source witness."""
+        if cuts is None or not self.scenes_path.is_file() or not segments:
+            return False, []
         try:
-            _, raw_scenes = load_scenes(self.scenes_path)
+            info, raw_scenes = load_scenes(self.scenes_path)
         except (OSError, ValueError, KeyError, TypeError):
-            return []
-        _, dropped_scenes = cuts.project_scenes(raw_scenes)
-        if not dropped_scenes:
-            return []
-        disabled_ids: list[int] = []
-        for seg in segments:
-            if seg.enabled and seg.scene_ids and all(sid in dropped_scenes for sid in seg.scene_ids):
-                seg.enabled = False
-                disabled_ids.append(seg.id)
-        return disabled_ids
+            return False, []
+        if Path(info.path).resolve() != self.video:
+            return False, []
+        projected, dropped_scenes = project_source_scenes(self.video, cuts, raw_scenes)
+        degraded = self._degraded_scene_ids()
+        original = {scene.id: scene for scene in raw_scenes if scene.id not in degraded}
+        retained = {scene.id: scene for scene in projected if scene.id not in degraded}
+        dropped_segments: list[int] = []
+        lost_evidence: list[dict[str, Any]] = []
+        for segment in segments:
+            if not segment.enabled or not segment.scene_ids:
+                continue
+            if claims := lost_narration_claims(segment, original, retained):
+                segment.enabled = False
+                lost_evidence.append({"segment_id": segment.id, "claims": claims})
+            elif all(scene_id in dropped_scenes for scene_id in segment.scene_ids):
+                segment.enabled = False
+                dropped_segments.append(segment.id)
+        if dropped_segments:
+            warnings.append(t("tune.cut_narration_scenes", ids=", ".join(map(str, dropped_segments))))
+        if lost_evidence:
+            warnings.append(t("tune.cut_narration_evidence", ids=", ".join(str(row["segment_id"]) for row in lost_evidence)))
+        return bool(dropped_segments or lost_evidence), lost_evidence
 
+    @_serialize_workdir_write
     def import_artifacts(
         self,
         *,
@@ -777,6 +895,7 @@ class Pipeline:
                 for sid, new_text in updated_texts.items():
                     if sid in by_id and by_id[sid].text != new_text:
                         by_id[sid].text = new_text
+                        by_id[sid].action_evidence = None
                         updated_count += 1
                 script_mutated = True
                 imported_items.append(
@@ -893,14 +1012,14 @@ class Pipeline:
                 }
             )
 
-        if cuts_to_write is not None and segments:
-            dropped_disabled = self._disable_dropped_scene_segments(cuts_to_write, segments)
-            if dropped_disabled:
-                script_mutated = True
-                warnings.append(
-                    "Auto-disabled narration segment(s) whose linked scenes were cut: "
-                    + ", ".join(str(sid) for sid in dropped_disabled)
-                )
+        if segment_audio:
+            audio_ids = {segment_id for segment_id, _ in segment_audio}
+            for segment in segments:
+                if segment.id in audio_ids:
+                    segment.enabled = True
+            script_mutated = True
+        cut_disabled, lost_evidence = self._check_cut_narration(cuts_to_write, segments, warnings)
+        script_mutated |= cut_disabled
 
         # Predict affected stages for dry_run.
         predicted_stages = _predict_import_stages(
@@ -919,6 +1038,7 @@ class Pipeline:
                 "workdir": str(self.workdir),
                 "imported": imported_items,
                 "warnings": warnings,
+                "narration_evidence_lost": lost_evidence,
                 "affected_stages": predicted_stages,
                 "timeline": timeline_plan.to_dict() if timeline_plan is not None else None,
             }
@@ -935,8 +1055,6 @@ class Pipeline:
                 duration = normalize_audio_wav(path.expanduser().resolve(), dst_wav, channels=1, sample_rate=48000)
                 by_id[seg_id].audio_override = f"imports/{dst_wav.name}"
                 by_id[seg_id].duration = duration
-                by_id[seg_id].enabled = True
-                script_mutated = True
 
         if script_mutated:
             self._write_script_data(segments, existing_script_data)
@@ -1040,6 +1158,7 @@ class Pipeline:
             "workdir": str(self.workdir),
             "imported": imported_items,
             "warnings": warnings,
+            "narration_evidence_lost": lost_evidence,
             "affected_stages": status["pending_stages"],
             "next_stage": status["next_stage"],
             "next_command": status["next_command"],
@@ -1060,6 +1179,16 @@ class Pipeline:
             return None, []
         if tail - head < MIN_CLIP_SECONDS:
             raise ValueError(t("error.tune_trim_all_black"))
+        if head > 0:
+            head = round(preserve_edge_fade(self.video, head, duration, leading=True), 3)
+            if head < 0.5:
+                head = 0.0
+        if tail < duration:
+            tail = round(preserve_edge_fade(self.video, tail, duration, leading=False), 3)
+            if round(duration - tail, 3) < 0.5:
+                tail = duration
+        if head <= 0 and tail >= duration:
+            return None, []
         cuts = self.load_cuts() or build_keep_cuts([(0.0, duration)], duration)
         kept = []
         suggestions = []
@@ -1079,6 +1208,293 @@ class Pipeline:
         result.validate(duration)
         return result, suggestions
 
+    def _cut_preview_inputs(self) -> _CutPreviewInputs:
+        source_revision = self.stage_inputs.source_key()
+        if not source_revision or not self.scenes_path.is_file():
+            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir))
+        self._require_current(("vlm",))
+        info, scenes = load_scenes(self.scenes_path)
+        if Path(info.path).resolve() != self.video:
+            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir))
+        duration = round(info.duration, 3)
+        saved_cuts = self.load_cuts()
+        cuts = saved_cuts or build_keep_cuts([(0.0, duration)], duration)
+        script = _read_dict_json(self.script_path)
+        revisions = {
+            "source_revision": source_revision,
+            "analysis_revision": sha1_text(self.scenes_path.read_text(encoding="utf-8")),
+            "cuts_revision": _data_key(saved_cuts.to_dict() if saved_cuts is not None else None),
+            "script_revision": _data_key(script),
+        }
+        return info, scenes, cuts, _load_segments(script), revisions
+
+    def suggest_cuts(self) -> dict[str, Any]:
+        """Preview removals of quiet stationary holds around confirmed source actions."""
+        return self._suggest_cuts(*self._cut_preview_inputs())
+
+    def _suggest_cuts(
+        self, info: VideoInfo, scenes: list[Scene], cuts: CutList, segments: list[NarrationSegment],
+        revisions: dict[str, str], *, forecast_timing: bool = True,
+    ) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "ok": True, "dry_run": True, "workdir": str(self.workdir), "cut_suggestions": [],
+            "cut_preview_version": CUT_PREVIEW_VERSION, **revisions, "proposed_cuts": None, "seconds_saved": 0.0,
+            "narration_timing": {"status": "not_applicable", "conflicts": [], "unmeasured_segment_ids": []},
+        }
+        if not cuts.in_source_order:
+            result["warnings"] = [t("tune.suggest_source_order")]
+            return result
+        contexts = _pause_contexts(scenes, self._degraded_scene_ids(require_complete_reviews=True))
+        planned, suggestions = cuts, []
+        tolerance = min(0.10, max(0.05, 1.0 / info.fps)) if info.fps > 0 else 0.05
+        for index, leading in ((0, True), (-1, False)):
+            clip = planned.clips[index]
+            edge = clip.start if leading else clip.end
+            context = next((windows for windows in contexts if (
+                windows[0].start <= edge < windows[-1].end if leading else windows[0].start < edge <= windows[-1].end
+            )), None)
+            if context is None:
+                continue
+            windows = [scene for scene in context if scene.start < clip.end and scene.end > clip.start]
+            edge_scene = windows[0] if leading else windows[-1]
+            single_clip = replace(cuts, clips=[clip])
+            kept_scenes, _ = project_source_scenes(self.video, single_clip, windows)
+            confirmed = [action for scene in kept_scenes for action in scene.confirmed_actions]
+            if not confirmed:
+                continue
+            action_ranges = [_protected_action_span(action) for scene in windows for action in scene.timed_actions]
+            protected = [(left, right) for left, right in action_ranges if left < clip.end and right >= clip.start]
+            action_start = min(left for left, _ in protected)
+            action_end = max(right for _, right in protected)
+            picture_ranges = {(change["time"], change["time"]) for window in windows for change in window.picture_changes
+                              if change["kind"] == "picture_change" and clip.start <= change["time"] < clip.end}
+            picture_ranges.update(
+                interval for window in scenes for change in window.picture_changes
+                if (interval := gradual_picture_range(change)) is not None
+                and interval[0] < min(clip.end, windows[-1].end) and interval[1] > max(clip.start, windows[0].start)
+            )
+            visibility_ranges = {span for window in windows for span in _uncertain_visibility_spans(window)
+                                 if span[0] < clip.end and span[1] >= clip.start}
+            frame_fact_ranges = _frame_fact_spans(kept_scenes)
+            interaction_ranges = {
+                (left, right) for left, right in _interaction_review_spans(windows)
+                if left < clip.end and clip.start <= right
+            }
+            protected_ranges = picture_ranges | visibility_ranges | frame_fact_ranges | interaction_ranges
+            protected_ranges.add((action_start, action_end))
+            first = min(left for left, _ in protected_ranges)
+            last = max(right for _, right in protected_ranges)
+            low, high = (edge, min(clip.end, first - .5, edge + 8.0)) if leading else (
+                max(clip.start, last + .5, edge - 8.0), edge
+            )
+            if high - low < 1.5:
+                continue
+            hold = detect_stationary_edge(self.video, low, high, leading=leading, tolerance=tolerance)
+            registration = None
+            if hold is None and not leading and any(
+                _protected_action_span(action)[1] == action_end
+                and any(key in action for key in ("placement_evidence", "supported_release_evidence"))
+                for action in confirmed
+            ):
+                registration = registered_stationary_tail(self.video, low, high, tolerance=tolerance)
+                if registration is not None:
+                    hold = registration.interval
+            if hold is None:
+                continue
+            start, end = (edge, math.floor((hold[1] - .5) * 1000 + 1e-6) / 1000) if leading else (
+                math.ceil((hold[0] + .5) * 1000 - 1e-6) / 1000, edge
+            )
+            if round(end - start, 3) < .75:
+                continue
+            if info.has_audio and not has_silent_interval(self.video, start, end):
+                shortened = _edge_silence_removal(self.video, hold, start, end, leading=leading)
+                if shortened is None:
+                    continue
+                start, end = shortened
+            if round(end - start, 3) < .75:
+                continue
+            proposed = _remove_preview_interval(planned, start, end)
+            disabled, _ = self._check_cut_narration(proposed, [replace(segment) for segment in segments], [])
+            if disabled:
+                continue
+            planned = proposed
+            affected = {window.id for window in windows if window.start < end and window.end > start}
+            suggestions.append({
+                "id": "head" if leading else "tail",
+                "start": start, "end": end, "seconds_saved": round(end - start, 3),
+                "reason": "stationary_leadin" if leading else "stationary_tail",
+                "evidence": {
+                    "scene_id": edge_scene.id, "stationary_interval": [round(time, 3) for time in hold],
+                    "protected_action": [action_start, action_end],
+                    **({"protected_picture_changes": [list(span) for span in sorted(picture_ranges)]} if picture_ranges else {}),
+                    **({"protected_visibility": [list(span) for span in sorted(visibility_ranges)]} if visibility_ranges else {}),
+                    **({"protected_frame_facts": [list(span) for span in sorted(frame_fact_ranges)]} if frame_fact_ranges else {}),
+                    **({"protected_interaction_reviews": [list(span) for span in sorted(interaction_ranges)]}
+                       if interaction_ranges else {}),
+                    **({"camera_registration": {
+                        "camera_motion_px": registration.camera_motion_px, "sampled_frames": registration.sampled_frames,
+                        "layers": registration.layers,
+                    }} if registration is not None else {}),
+                    "audio": "silent_below_minus_50_db" if info.has_audio else "no_audio_stream",
+                },
+                "narration_segment_ids": [segment.id for segment in segments if segment.enabled and affected.intersection(segment.scene_ids)],
+            })
+        planned, pauses = self._suggest_stationary_pauses(info, contexts, planned, segments, tolerance)
+        suggestions.extend(pauses)
+        if suggestions:
+            result.update(cut_suggestions=suggestions, proposed_cuts=planned.to_dict(),
+                          seconds_saved=round(cuts.edited_duration - planned.edited_duration, 3))
+        if forecast_timing and suggestions:
+            timing = self._cut_narration_timing(info, scenes, planned, segments)
+            result["narration_timing"] = timing
+            if notice := _cut_timing_notice(timing):
+                result.setdefault("warnings", []).append(notice)
+        return result
+
+    def _cut_narration_timing(
+        self, info: VideoInfo, scenes: list[Scene], cuts: CutList | None, segments: list[NarrationSegment],
+    ) -> dict[str, Any]:
+        active = [segment for segment in segments if segment.enabled]
+        if cuts is None or not active:
+            return {"status": "not_applicable", "conflicts": [], "unmeasured_segment_ids": []}
+        durations = cached_segment_durations(
+            segments, self.workdir, self.tts_dir, self.settings,
+            shared_dir=tts_cache_dir(self.shared_cache_root) if self.shared_cache_root is not None else None,
+        )
+        missing = [segment.id for segment in active if segment.id not in durations]
+        # Locked starts remain predictable even if another line has no audio.
+        spoken = [
+            replace(segment, duration=durations[segment.id]) for segment in active
+            if segment.id in durations and (not missing or segment.start_override is not None)
+        ]
+        if not spoken:
+            return {"status": "unmeasured", "conflicts": [], "unmeasured_segment_ids": missing}
+        baseline = forecast_narration_issues(
+            self.video, spoken, scenes, self.load_cuts(), info.duration, self.settings,
+        )
+        proposed = forecast_narration_issues(self.video, spoken, scenes, cuts, info.duration, self.settings)
+        # The estimate-only planner approximates the duration of speed-adjusted speech.
+        tolerance = .05 if any(segment.start_override is None and not segment.audio_override for segment in spoken) else .002
+        conflicts = []
+        for key, issue in proposed.items():
+            kind = key[1]
+            if "seconds" not in issue:
+                if key not in baseline:
+                    conflicts.append({**issue, "kind": kind})
+                continue
+            limit = max(tolerance, 1 / self.settings.output_fps) if (
+                kind == "outside_evidence_window" and self.settings.output_fps > 0
+            ) else tolerance
+            if issue["seconds"] > baseline.get(key, {}).get("seconds", 0) + limit:
+                conflicts.append({**issue, "kind": kind, "seconds": round(issue["seconds"], 3)})
+        status = "conflict" if conflicts else "unmeasured" if missing else "checked"
+        return {"status": status, "conflicts": conflicts, "unmeasured_segment_ids": missing}
+
+    def _suggest_stationary_pauses(
+        self, info: VideoInfo, contexts: list[list[Scene]], planned: CutList, segments: list[NarrationSegment],
+        tolerance: float,
+    ) -> tuple[CutList, list[dict[str, Any]]]:
+        suggestions = []
+        for windows in contexts:
+            anchors = sorted(
+                ((_protected_action_span(action), scene.id, action)
+                 for scene in windows for action in scene.confirmed_actions),
+                key=lambda item: item[0],
+            )
+            if len(anchors) < 2:
+                continue
+            changes = []
+            for change in (change for scene in windows for change in scene.picture_changes):
+                interval = gradual_picture_range(change)
+                separates_shots = interval is not None or change["kind"] == "picture_change"
+                changes.append((interval or (change["time"], change["time"]), separates_shots))
+            protected = [_protected_action_span(action) for scene in windows for action in scene.timed_actions]
+            protected.extend(span for scene in windows for span in _uncertain_visibility_spans(scene))
+            protected.extend(span for span, _ in changes)
+            interaction_ranges = _interaction_review_spans(windows)
+            for (before, before_id, previous), (after, after_id, following) in pairwise(anchors):
+                low, high = before[1], min(after[0], before[1] + 8.0)
+                if high - low < 1.75:
+                    continue
+                if any(separates_shots and start <= after[1] and before[0] < end
+                       for (start, end), separates_shots in changes):
+                    continue
+                clip = next((clip for clip in planned.clips if clip.start <= before[0] and after[1] <= clip.end), None)
+                if clip is None:
+                    continue
+                choice = [scene for scene in windows if scene.start <= after[1] and scene.end > before[0]]
+                kept, _ = project_source_scenes(self.video, replace(planned, clips=[clip]), choice)
+                confirmed = {item.id: item.confirmed_actions for item in kept}
+                if previous not in confirmed.get(before_id, ()) or following not in confirmed.get(after_id, ()):
+                    continue
+                scene_ids = [scene.id for scene in choice]
+                protected_in_gap = sorted({
+                    (start, end) for start, end in (*protected, *_frame_fact_spans(kept), *interaction_ranges)
+                    if start < high and low < end
+                })
+                holds = detect_stationary_intervals(self.video, low, high, tolerance=tolerance)
+                for hold, (start, end) in (
+                    (stationary, interval) for stationary in holds for interval in _quiet_pause_removals(
+                        stationary, protected_in_gap, audio_source=self.video if info.has_audio else None,
+                    )
+                ):
+                    proposed = _remove_preview_interval(planned, start, end)
+                    disabled, _ = self._check_cut_narration(proposed, [replace(segment) for segment in segments], [])
+                    if disabled:
+                        continue
+                    planned = proposed
+                    suggestions.append({
+                        "id": f"pause-{round(start * 1000)}-{round(end * 1000)}", "start": start, "end": end,
+                        "reason": "stationary_pause", "seconds_saved": round(end - start, 3),
+                        "evidence": {
+                            "scene_id": before_id, "scene_ids": scene_ids,
+                            "stationary_interval": [round(time, 3) for time in hold],
+                            "protected_actions": [list(before), list(after)],
+                            **({"protected_in_pause": [list(span) for span in protected_in_gap]}
+                               if protected_in_gap else {}),
+                            "audio": "silent_below_minus_50_db" if info.has_audio else "no_audio_stream",
+                        },
+                        "narration_segment_ids": [
+                            segment.id for segment in segments
+                            if segment.enabled and any(scene_id in segment.scene_ids for scene_id in scene_ids)
+                        ],
+                    })
+        return planned, suggestions
+
+    def _resolve_cut_preview(
+        self, preview: dict[str, Any], accepted_ids: list[str], inputs: _CutPreviewInputs,
+    ) -> tuple[CutList, list[dict[str, Any]], float]:
+        if not isinstance(preview, dict) or type(preview.get("cut_preview_version")) is not int or (
+            preview["cut_preview_version"] != CUT_PREVIEW_VERSION
+        ):
+            raise ValueError(t("error.cut_preview_format"))
+        saved = preview.get("cut_suggestions")
+        if not isinstance(saved, list) or any(
+            not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in saved
+        ):
+            raise ValueError(t("error.cut_preview_format"))
+        by_id = {row["id"]: row for row in saved}
+        if len(by_id) != len(saved) or len(set(accepted_ids)) != len(accepted_ids):
+            raise ValueError(t("error.cut_preview_duplicate"))
+        for cut_id in accepted_ids:
+            if cut_id not in by_id:
+                raise ValueError(t("error.cut_preview_unknown", id=cut_id))
+        _require_cut_preview_revisions(preview, inputs[-1])
+        current = self._suggest_cuts(*inputs, forecast_timing=False)
+        valid = {row["id"]: row for row in current["cut_suggestions"]}
+        selected = []
+        cuts = inputs[2]
+        for cut_id in accepted_ids:
+            row = valid.get(cut_id)
+            if row is None or row != by_id[cut_id]:
+                raise ValueError(t("error.cut_preview_mismatch", id=cut_id))
+            selected.append(row)
+        planned = cuts
+        for row in sorted(selected, key=lambda item: item["start"]):
+            planned = _remove_preview_interval(planned, row["start"], row["end"])
+        return planned, selected, round(cuts.edited_duration - planned.edited_duration, 3)
+
+    @_serialize_workdir_write
     def tune(
         self,
         *,
@@ -1095,18 +1511,23 @@ class Pipeline:
         keep_ranges: list[tuple[float, float]] | None = None,
         reset_cuts: bool = False,
         trim_black: bool = False,
+        cut_preview: dict[str, Any] | None = None,
+        accepted_cut_ids: list[str] | None = None,
         undo: bool = False,
         dry_run: bool = False,
     ) -> dict[str, Any]:
         """Apply structured local fine-tuning edits (per-segment or Cut List)."""
-        if undo:
-            return self.undo_last_edit(dry_run=dry_run)
-
         has_seg_edit = any(
             value is not None
             for value in (text, voice, instruct, speed, start, gain_db, enabled)
         ) or clear_audio_override
-        has_cut_edit = bool(cut_ranges or keep_ranges or reset_cuts)
+        has_approval = cut_preview is not None or accepted_cut_ids is not None
+        if has_approval and (cut_preview is None or not accepted_cut_ids or has_seg_edit or segment_id is not None
+                             or any((cut_ranges, keep_ranges, reset_cuts, trim_black, undo))):
+            raise ValueError(t("error.cut_preview_approval"))
+        if undo:
+            return self.undo_last_edit(dry_run=dry_run)
+        has_cut_edit = bool(cut_ranges or keep_ranges or reset_cuts or has_approval)
         if not has_seg_edit and not has_cut_edit and not trim_black:
             raise ValueError(t("error.tune_nothing"))
         if has_seg_edit and segment_id is None:
@@ -1135,6 +1556,8 @@ class Pipeline:
                 cleaned = text.strip()
                 if not cleaned:
                     raise ValueError("Segment --text cannot be empty.")
+                if target.text != cleaned:
+                    target.action_evidence = None
                 target.text = cleaned
                 changes.append(f"segment {segment_id}: updated text")
             if voice is not None:
@@ -1173,7 +1596,11 @@ class Pipeline:
 
         new_cuts: CutList | None = None
         cut_result = {}
-        if trim_black:
+        if cut_preview is not None and accepted_cut_ids:
+            new_cuts, selected, seconds = self._resolve_cut_preview(cut_preview, accepted_cut_ids, self._cut_preview_inputs())
+            cut_result.update(cuts=new_cuts.to_dict(), accepted_cut_ids=accepted_cut_ids, seconds_saved=seconds)
+            changes.extend(t(f"tune.{row['reason']}", start=row["start"], end=row["end"]) for row in selected)
+        elif trim_black:
             new_cuts, suggestions = self._trim_black_edges(info)
             cut_result["cut_suggestions"] = suggestions
             if new_cuts is not None:
@@ -1198,14 +1625,21 @@ class Pipeline:
         elif reset_cuts:
             changes.append("cuts: reset to full source video")
 
-        if new_cuts is not None and segments:
-            dropped_disabled = self._disable_dropped_scene_segments(new_cuts, segments)
-            if dropped_disabled:
-                script_mutated = True
-                warnings.append(
-                    "Auto-disabled narration segment(s) whose linked scenes were cut: "
-                    + ", ".join(str(sid) for sid in dropped_disabled)
-                )
+        cut_disabled, lost_evidence = self._check_cut_narration(new_cuts, segments, warnings)
+        script_mutated |= cut_disabled
+        cut_result["narration_evidence_lost"] = lost_evidence
+        if cut_preview is not None:
+            current_info, current_scenes, _, _, revisions = self._cut_preview_inputs()
+            _require_cut_preview_revisions(cut_preview, revisions)
+            if cut_disabled:
+                raise ValueError(t("error.cut_preview_narration"))
+            timing = self._cut_narration_timing(current_info, current_scenes, new_cuts, segments)
+            can_apply = timing["status"] != "conflict"
+            cut_result.update(can_apply=can_apply, narration_timing=timing)
+            if notice := _cut_timing_notice(timing):
+                if not can_apply and not dry_run:
+                    raise ValueError(notice)
+                warnings.append(notice)
 
         if dry_run:
             predicted = _predict_import_stages(
@@ -1291,7 +1725,7 @@ class Pipeline:
             return
         data = read_json(self.script_path, {})
         segments = _load_segments(data)
-        if not segments:
+        if not segments and not script_omits_narration(data):
             raise self._missing_input(self.script_path, "script", str(self.workdir))
         language = data.get("content_language")
         if language and language != self.settings.content_language:
@@ -1307,11 +1741,14 @@ class Pipeline:
     def load_timeline(self) -> None:
         data = read_json(self.timeline_path, {})
         segments = _load_segments(data)
-        if segments and any(segment.audio_path for segment in segments):
+        if _timeline_is_ready(data, segments, narration_omitted=(
+            not segments and script_omits_narration(_read_dict_json(self.script_path))
+        )):
             self._segments = segments
             return
         raise self._missing_input(self.timeline_path, "tts", str(self.workdir))
 
+    @_serialize_workdir_write
     def stage_analyze(self) -> None:
         started = time.time()
         inputs = self.stage_inputs.capture("vlm")
@@ -1320,6 +1757,227 @@ class Pipeline:
         self.write_manifest(
             started=started, burned=None, announce=False, artifact_inputs={"vlm": inputs}
         )
+
+    @_serialize_workdir_write
+    def export_evidence(self, scene_id: int) -> dict[str, Any]:
+        source_revision = self.stage_inputs.source_key()
+        if source_revision is None or not self.scenes_path.is_file():
+            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir))
+        self._require_current(("vlm",))
+        analysis_revision = sha1_text(self.scenes_path.read_text(encoding="utf-8"))
+        info, scenes = load_scenes(self.scenes_path)
+        if Path(info.path).resolve() != self.video:
+            raise ValueError(t("error.workdir_other_video", video=info.path, current=self.video))
+        scene_index = next((index for index, scene in enumerate(scenes) if scene.id == scene_id), None)
+        if scene_index is None:
+            raise ValueError(t("error.evidence_scene", scene=scene_id))
+        scene = scenes[scene_index]
+        previous = scenes[scene_index - 1] if scene_index > 0 else None
+        revision = _data_key((5, source_revision, analysis_revision))[:12]
+        directory = self.workdir / "evidence" / f"scene-{scene_id:04d}-{revision}"
+        if not all(path.resolve().is_relative_to(self.workdir)
+                   for path in (directory, self.manifest_path, self.scenes_path)):
+            raise ValueError(t("error.evidence_path"))
+        with TemporaryDirectory(dir=self.workdir, prefix=".evidence-") as temporary:
+            staging = Path(temporary)
+            items = export_scene_evidence(self.video, scene, staging, previous_scene=previous)
+            if (self.stage_inputs.source_key() != source_revision
+                    or sha1_text(self.scenes_path.read_text(encoding="utf-8")) != analysis_revision):
+                raise RuntimeError(t("error.evidence_changed"))
+            directory.mkdir(parents=True, exist_ok=True)
+            for item in items:
+                if name := item["image"]:
+                    path = directory / name
+                    (staging / name).replace(path)
+                    item["image"] = str(path)
+        index = directory / "index.json"
+        entry = {"index": str(index), "source_revision": source_revision, "analysis_revision": analysis_revision}
+        report = {"ok": True, "schema_version": 1, "source": str(self.video), "scene_id": scene_id, **entry, "items": items}
+        atomic_write_json(index, report)
+        manifest = _read_dict_json(self.manifest_path) or {"video": asdict(info), "workdir": str(self.workdir)}
+        entries = manifest.get("analysis_evidence") or {}
+        manifest["analysis_evidence"] = {**entries, str(scene_id): entry}
+        atomic_write_json(self.manifest_path, manifest)
+        return report
+
+    @_serialize_workdir_write
+    def export_cut_review(self, preview: dict[str, Any], cut_id: str) -> dict[str, Any]:
+        """Export the source excerpt and the simulated edit for one verified suggestion."""
+        inputs = self._cut_preview_inputs()
+        info, _, cuts, _, revisions = inputs
+        _, selected, _ = self._resolve_cut_preview(preview, [cut_id], inputs)
+        row, = selected
+        start, end = row["start"], row["end"]
+        clip = next(clip for clip in cuts.clips if clip.start <= start < end <= clip.end)
+        before = build_keep_cuts([(max(clip.start, start - 1), min(clip.end, end + 1))], info.duration)
+        after = _remove_preview_interval(before, start, end)
+        revision = _data_key((1, revisions, row))[:12]
+        directory = self.workdir / "evidence" / f"cut-{revision}"
+        index = directory / "index.json"
+        destinations = (index, directory / "before.mp4", directory / "after.mp4")
+        if not all(path.resolve().is_relative_to(self.workdir)
+                   for path in (*destinations, self.manifest_path, self.scenes_path)):
+            raise ValueError(t("error.evidence_path"))
+        report: dict[str, Any] = {
+            "ok": True, "schema_version": 1, "cut_id": cut_id, "source": str(self.video), **revisions,
+            "index": str(index), "removed_source_range": [start, end], "source_audio": info.has_audio,
+        }
+        with TemporaryDirectory(dir=self.workdir, prefix=".cut-review-") as temporary:
+            staging = Path(temporary) / "bundle"
+            staging.mkdir()
+            for label, local_cuts in (("before", before), ("after", after)):
+                name = f"{label}.mp4"
+                details = render_cut_review(self.video, info, local_cuts, staging / name)
+                report[label] = {**details, "path": str(directory / name)}
+            _require_cut_preview_revisions(preview, self._cut_preview_inputs()[-1])
+            atomic_write_json(staging / index.name, report)
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            if directory.is_dir():
+                for target in (*destinations[1:], index):
+                    (staging / target.name).replace(target)
+            else:
+                staging.replace(directory)
+        manifest = _read_dict_json(self.manifest_path) or {"video": asdict(info), "workdir": str(self.workdir)}
+        entries = manifest.get("cut_review_evidence") or {}
+        entry = {"index": str(index), "cut_id": cut_id, **revisions}
+        manifest["cut_review_evidence"] = {**entries, revision: entry}
+        atomic_write_json(self.manifest_path, manifest)
+        return report
+
+    @_serialize_workdir_write
+    def export_rendered_cut_review(self) -> dict[str, Any]:
+        """Export playable excerpts from the rendered file bound to the saved cuts."""
+        if not self.output_path.is_file():
+            raise self._missing_input(self.output_path, "render", str(self.workdir))
+        if not self.manifest_path.resolve().is_relative_to(self.workdir):
+            raise ValueError(t("error.evidence_path"))
+        manifest = _read_dict_json(self.manifest_path)
+        self._require_current(("render", *RENDER_STAGES))
+        render_inputs = (manifest.get("artifact_inputs") or {}).get("render") or {}
+        rendered_key = self.stage_inputs.rendered_key()
+        if not rendered_key or render_inputs.get("output") != rendered_key or "cuts.json" not in render_inputs:
+            raise RuntimeError(self.stage_inputs.stale_message("render"))
+        cuts = self.load_cuts()
+        revision = _data_key((1, rendered_key, render_inputs["cuts.json"]))[:12]
+        directory = self.workdir / "evidence" / f"rendered-cuts-{revision}"
+        index = directory / "index.json"
+        entry = {"index": str(index), "render_revision": rendered_key}
+        if not index.resolve().is_relative_to(self.workdir):
+            raise ValueError(t("error.evidence_path"))
+        with TemporaryDirectory(dir=self.workdir, prefix=".rendered-cuts-") as temporary:
+            staging = Path(temporary) / "bundle"
+            staging.mkdir()
+            items = export_rendered_cut_evidence(self.output_path, cuts, staging)
+            destinations = [directory / item["path"] for item in items]
+            if not all(path.resolve().is_relative_to(self.workdir) for path in destinations):
+                raise ValueError(t("error.evidence_path"))
+            for item, target in zip(items, destinations, strict=True):
+                item["path"] = str(target)
+            report = {"ok": True, "schema_version": 1, "rendered": str(self.output_path), **entry, "items": items}
+            self._require_current(("render", *RENDER_STAGES))
+            if self.stage_inputs.rendered_key() != rendered_key:
+                raise RuntimeError(self.stage_inputs.stale_message("render"))
+            atomic_write_json(staging / index.name, report)
+            directory.parent.mkdir(parents=True, exist_ok=True)
+            if directory.is_dir():
+                for target in (*destinations, index):
+                    (staging / target.name).replace(target)
+            else:
+                staging.replace(directory)
+        manifest = _read_dict_json(self.manifest_path)
+        manifest["rendered_cut_evidence"] = entry
+        atomic_write_json(self.manifest_path, manifest)
+        return report
+
+    @_serialize_workdir_write
+    def export_publishing_package(self) -> dict[str, Any]:
+        return self._export_publishing_package()
+
+    def _export_publishing_package(self) -> dict[str, Any]:
+        root = self.workdir / "publish"
+        if any(not path.resolve().is_relative_to(self.workdir)
+               for path in (self.manifest_path, self.scenes_path, self.cuts_path, root)):
+            raise RuntimeError(t("error.package_path"))
+
+        def revisions() -> dict[str, str | None]:
+            return {
+                "source": self.stage_inputs.source_key(),
+                "analysis": sha1_file(self.scenes_path) if self.scenes_path.is_file() else None,
+                "cuts": sha1_file(self.cuts_path) if self.cuts_path.is_file() else None,
+            }
+
+        inputs = revisions()
+        self._require_current(("vlm",))
+        try:
+            info, scenes = load_scenes(self.scenes_path)
+            if not inputs["source"] or not scenes or Path(info.path).resolve() != self.video:
+                raise ValueError("Scene analysis does not match the source")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise self._missing_input(
+                self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir)
+            ) from exc
+        try:
+            cuts = self.load_cuts()
+            if cuts is not None:
+                cuts.validate(info.duration)
+            elif self.cuts_path.exists():
+                raise ValueError("The cut list could not be read")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError(t("error.package_cuts", path=self.cuts_path)) from exc
+
+        kept = [(clip.start, clip.end) for clip in cuts.clips] if cuts else [(0.0, info.duration)]
+        shots = [span for scene in scenes for span in scene.shot_spans]
+        spans = [(max(start, left), min(end, right)) for start, end in kept for left, right in shots
+                 if max(start, left) < min(end, right)]
+        candidates = sample_cover_candidates(self.video, spans or kept)
+        if not candidates and spans and spans != kept:
+            candidates = sample_cover_candidates(self.video, kept)
+        if not candidates:
+            raise RuntimeError(t("error.package_cover"))
+
+        visible_scenes = project_source_scenes(self.video, cuts, scenes)[0] if cuts else scenes
+        degraded = self._degraded_scene_ids()
+        settings = self.settings
+        cover_scenes = [next((scene.id for scene in scenes if scene.start <= timestamp < scene.end), None)
+                        for timestamp, _ in candidates]
+        titles, description, cover_index = generate_publishing_copy(
+            [scene for scene in visible_scenes if scene.id not in degraded],
+            cover_scenes=cover_scenes,
+            client=OllamaClient(settings.ollama_url, settings.llm_model),
+            brief=settings.brief,
+            content_language=settings.content_language,
+        )
+        source_time, jpeg = candidates[cover_index]
+        with TemporaryDirectory(dir=self.workdir, prefix=".publish-") as temporary:
+            staging = Path(temporary) / "package"
+            staging.mkdir()
+            (staging / "cover.jpg").write_bytes(jpeg)
+            atomic_write_json(staging / "metadata.json", {
+                "schema_version": 1,
+                "content_language": settings.content_language,
+                "titles": titles,
+                "description": description,
+                "cover": {"path": "cover.jpg", "source_time": source_time,
+                          "scene_id": cover_scenes[cover_index]},
+                "inputs": inputs,
+            })
+            if inputs != revisions():
+                raise RuntimeError(t("error.package_inputs_changed"))
+            root.mkdir(exist_ok=True)
+            directory = root / Path(temporary).name.removeprefix(".publish-")
+            staging.rename(directory)
+        manifest = _read_dict_json(self.manifest_path)
+        if not manifest:
+            manifest = {"video": asdict(info), "workdir": str(self.workdir)}
+        report = {
+            "ok": True,
+            "metadata": str(directory / "metadata.json"),
+            "cover": str(directory / "cover.jpg"),
+            "inputs": inputs,
+        }
+        manifest["publishing_package"] = report
+        atomic_write_json(self.manifest_path, manifest)
+        return report
 
     def stage_script(self, *, refresh_analysis: bool = False) -> None:
         if refresh_analysis or self._analysis_settings_changed():
@@ -1366,7 +2024,9 @@ class Pipeline:
             return
         data = read_json(self.timeline_path, {}) or {}
         segments = _load_segments(data)
-        if segments:
+        if segments or _timeline_is_ready(
+            data, segments, narration_omitted=script_omits_narration(_read_dict_json(self.script_path)),
+        ):
             self._segments = segments
 
     def _require_render_inputs(self) -> None:
@@ -1436,6 +2096,7 @@ class Pipeline:
                 artifact_inputs={stage: inputs} if inputs else None,
             )
 
+    @_serialize_workdir_write
     def run(
         self,
         *,
@@ -1448,6 +2109,7 @@ class Pipeline:
         only: str | list[str] | tuple[str, ...] | None = None,
         dry_run: bool = False,
         review_script: bool = False,
+        package: bool = False,
         print_qa: bool = True,
         force_selected: bool = True,
     ) -> Path:
@@ -1466,12 +2128,14 @@ class Pipeline:
                 asr_engine=asr_engine,
                 bgm_file=bgm_file,
                 no_bgm=no_bgm,
+                package=package,
             )
             return self.output_path
 
         started = time.time()
         effective_no_bgm = self._resolve_no_bgm(no_bgm, bgm_file)
         self._no_bgm = effective_no_bgm
+        self.publishing_package = None
         explicit = selected is not None
         non_qa_stages = [stage for stage in stages if stage != "qa"]
         self.executed_stages = []
@@ -1504,6 +2168,9 @@ class Pipeline:
             if print_qa:
                 print_report(self.qa_report)
             attach_to_manifest(self.workdir, self.qa_report)
+        if package:
+            self.publishing_package = self._export_publishing_package()
+            LOG.info("Publishing package ready: %s", self.publishing_package["metadata"])
         if explicit or review_script:
             if "render" in stages and not review_script:
                 return self.output_path
@@ -1523,6 +2190,7 @@ class Pipeline:
         asr_engine: str = "mlx-whisper",
         bgm_file: Path | None = None,
         no_bgm: bool = False,
+        package: bool = False,
     ) -> dict[str, Any]:
         """Build a structured execution plan without calling models or writing files."""
         info = self.load_video()
@@ -1614,6 +2282,7 @@ class Pipeline:
                 "strict": qa_strict,
             },
             "stages": stage_entries,
+            **({"publishing_package": True} if package else {}),
         }
 
     def print_dry_run(
@@ -1628,6 +2297,7 @@ class Pipeline:
         asr_engine: str = "mlx-whisper",
         bgm_file: Path | None = None,
         no_bgm: bool = False,
+        package: bool = False,
     ) -> None:
         """Describe what `run` would do without touching models or writing files."""
         plan = self.dry_run_plan(
@@ -1640,6 +2310,7 @@ class Pipeline:
             asr_engine=asr_engine,
             bgm_file=bgm_file,
             no_bgm=no_bgm,
+            package=package,
         )
         video = plan["video"]
         models = plan["models"]
@@ -1692,6 +2363,8 @@ class Pipeline:
                 lines.append(f"  [skip] {stage:<10} {entry['label']}")
             else:
                 lines.append(f"  [run ] {stage:<10} {entry['label']}  {entry['note']}")
+        if package:
+            lines.append(t("dry_run.package"))
         lines += [
             "",
             t("dry_run.dry_only"),
@@ -1736,7 +2409,9 @@ class Pipeline:
             "burned_subtitles": self.burned_subtitles,
             "artifacts": status["artifacts"],
             "quality_flags": status["quality_flags"],
+            **({"narration_status": status["narration_status"]} if "narration_status" in status else {}),
             "qa": qa_payload,
+            **({"publishing_package": self.publishing_package} if self.publishing_package else {}),
             "next_stage": status["next_stage"],
             "next_command": status["next_command"],
             "resume_command": status["resume_command"],
@@ -1819,7 +2494,10 @@ class Pipeline:
             for segment in segments
         ]
         if scenes:
-            place_segments(estimates, scenes, duration, self.settings, estimate_only=True)
+            place_segments(
+                estimates, scenes, duration, self.settings, estimate_only=True,
+                evidence_windows=narration_windows(self.video, estimates, scenes, self.load_cuts()),
+            )
         lines = [
             f"# {t('script_md.title', name=self.video.stem)}",
             "",
@@ -1827,6 +2505,7 @@ class Pipeline:
             t("script_md.language", language=self.settings.content_language),
             t("script_md.scenes", count=len(scenes)),
             t("script_md.segments", count=len(segments)),
+            *([t("status.narration_omitted")] if self.narration_status else []),
             t("script_md.characters", count=sum(len(s.text) for s in segments if s.enabled)),
             t(
                 "script_md.estimated",
@@ -1842,22 +2521,42 @@ class Pipeline:
         degraded = self._degraded_scene_ids()
         by_id = {scene.id: scene for scene in scenes}
         source_by_id = {scene.id: scene for scene in self._scenes or []}
+        original = {sid: scene for sid, scene in source_by_id.items() if sid not in degraded}
+        retained = {sid: scene for sid, scene in by_id.items() if sid not in degraded}
         for segment in estimates:
             scene_ids = ", ".join(str(scene_id) for scene_id in segment.scene_ids)
             evidence = []
             for scene_id in segment.scene_ids:
                 scene = by_id.get(scene_id)
-                summary = "" if scene is None or scene_id in degraded else " ".join(
-                    part for part in (scene.summary, *scene.actions, *scene.details, *scene.subjects) if part
-                )
+                summary = ""
+                if scene is not None and scene_id not in degraded:
+                    summary = " ".join(
+                        part for part in (scene.summary, *scene.untimed_actions, *scene.details, *scene.subjects)
+                        if part and not scene_claim_conflicts(scene, part)
+                    )
                 source = source_by_id.get(scene_id)
                 source_range = t("script_md.source_range", start=source.start, end=source.end) if source else ""
                 evidence.append(f"{scene_id}{source_range}: {summary or t('script_md.missing_evidence')}")
+            evidence.extend(_witness_labels(segment, original, retained))
             lines.append(
                 f"| {segment.id} | {scene_ids} | {segment.start:.1f} | "
                 f"{segment.end:.1f} | {_markdown_cell(segment.text)} | "
                 f"{_markdown_cell(' / '.join(evidence) or t('script_md.missing_evidence'))} |"
             )
+        action_candidates = []
+        for scene in scenes:
+            if scene.id in degraded:
+                continue
+            for action in scene.timed_actions:
+                line = t(
+                    "script_md.action_candidate", scene=scene.id, start=action["start"], end=action["end"],
+                    first=action["from_frame"], last=action["to_frame"], text=_markdown_cell(action["text"]),
+                )
+                if gap := action_visibility_gap(action, scene.visibility):
+                    line += " " + t("script_md.action_review_only", time=gap["time"], state=gap["state"])
+                action_candidates.append(line)
+        if action_candidates:
+            lines += ["", t("script_md.actions_section"), "", *action_candidates]
         if self.settings.brief.strip():
             lines += ["", t("script_md.brief", brief=_markdown_cell(self.settings.brief))]
         lines += [
@@ -1881,7 +2580,10 @@ class Pipeline:
                     scenes = cached_scenes
         source_scenes = {scene.id: scene for scene in scenes or []}
         cuts = self.load_cuts()
-        projected = cuts.project_scenes(scenes)[0] if cuts is not None and scenes else scenes
+        projected = project_source_scenes(self.video, cuts, scenes)[0] if cuts is not None and scenes else scenes
+        degraded = self._degraded_scene_ids()
+        original = {sid: scene for sid, scene in source_scenes.items() if sid not in degraded}
+        retained = {scene.id: scene for scene in projected or [] if scene.id not in degraded}
         lines = [
             f"# {self.video.stem}",
             "",
@@ -1898,6 +2600,7 @@ class Pipeline:
                 segments=len(segments),
                 characters=sum(len(s.text) for s in segments),
             ),
+            *([t("status.narration_omitted")] if self.narration_status else []),
             t("review.bgm", path=self.bgm_path)
             if self.bgm_source and self.bgm_path.exists()
             else t("review.bgm_none"),
@@ -1908,13 +2611,14 @@ class Pipeline:
             "|---|---|---|---|",
         ]
         for segment in segments:
-            ranges = ", ".join(
+            witnesses = _witness_labels(segment, original, retained)
+            ranges = ", ".join(witnesses) if witnesses else ", ".join(
                 f"{source_scenes[sid].start:.3f}-{source_scenes[sid].end:.3f}s"
                 for sid in segment.scene_ids if sid in source_scenes
             )
             lines.append(
                 f"| {segment.id} | {segment.start:.1f}-{segment.end:.1f}s | "
-                f"{_markdown_cell(segment.text)} | {ranges} |"
+                f"{_markdown_cell(segment.text)} | {_markdown_cell(ranges)} |"
             )
         shot_ends = {scene.id: scene.end for scene in projected or []}
         overflow = []
@@ -2020,9 +2724,18 @@ class Pipeline:
         }
         if artifact_inputs and "vlm" in artifact_inputs:
             data["analysis_settings_key"] = self._analysis_settings_key()
+            if exports := existing.get("analysis_evidence"):
+                analysis_revision = sha1_text(self.scenes_path.read_text(encoding="utf-8"))
+                source_revision = artifact_inputs["vlm"].get("source")
+                data["analysis_evidence"] = {
+                    key: entry for key, entry in exports.items()
+                    if entry.get("analysis_revision") == analysis_revision and entry.get("source_revision") == source_revision
+                }
         if self._no_bgm is not None:
             data["no_bgm"] = self._no_bgm
         if artifact_inputs and "render" in artifact_inputs:
+            if (data.get("rendered_cut_evidence") or {}).get("render_revision") != artifact_inputs["render"].get("output"):
+                data.pop("rendered_cut_evidence", None)
             settings = self.settings
             data["render_settings"] = {
                 "output_height": settings.output_height,
@@ -2061,6 +2774,152 @@ class Pipeline:
             LOG.info("Done: %s (%.1fs)", self.output_path, time.time() - started)
 
 
+def _protected_action_span(action: TimedAction) -> tuple[float, float]:
+    first, last = action_source_range(action)
+    for bracket in action.get("refinement", {}).values():
+        first, last = min(first, bracket["before"]), max(last, bracket["after"])
+    return first, last
+
+
+def _frame_fact_spans(scenes: list[Scene]) -> set[tuple[float, float]]:
+    return {(fact["start"], fact["end"]) for scene in scenes for fact in scene.retained_frame_facts}
+
+
+def _interaction_review_spans(scenes: list[Scene]) -> set[tuple[float, float]]:
+    """Keep repeat observations available for editorial review without confirming the action."""
+    spans: set[tuple[float, float]] = set()
+    for scene in scenes:
+        observations = {item["id"]: {row["time"] for row in item["observations"]} for item in scene.entities}
+        for event in scene.entity_event_candidates:
+            roles = {part["entity_id"]: part["role"] for part in event["participants"]}
+            times_by_pair: dict[tuple[str, str], set[float]] = {}
+            for row in event.get("contact_observations", []):
+                tool, affected, time = row["tool_id"], row["affected_id"], row["time"]
+                if (roles.get(tool) == "tool" and roles.get(affected) == "affected"
+                        and event["start"] <= time <= event["end"] and time in observations.get(tool, ())
+                        and time in observations.get(affected, ())):
+                    times_by_pair.setdefault((tool, affected), set()).add(time)
+            for low, high in scene.shot_spans:
+                for times in times_by_pair.values():
+                    retained = [time for time in times if low <= time < high]
+                    if len(retained) >= 2:
+                        spans.add((min(retained), max(retained)))
+    return spans
+
+
+def _edge_silence_removal(
+    video: Path, hold: tuple[float, float], start: float, end: float, *, leading: bool,
+) -> tuple[float, float] | None:
+    first, last = (start, hold[1]) if leading else (hold[0], end)
+    for left, right in silent_source_intervals(video, first, last):
+        if leading and left <= start + .002:
+            return start, min(end, math.floor((right - .5) * 1000 + 1e-6) / 1000)
+        if not leading and right >= end - .002:
+            return max(start, math.ceil((left + .5) * 1000 - 1e-6) / 1000), end
+    return None
+
+
+def _quiet_pause_removals(
+    hold: tuple[float, float], protected: list[tuple[float, float]], *, audio_source: Path | None,
+) -> list[tuple[float, float]]:
+    """Find removable portions that keep context around picture and sound evidence."""
+    first, last = hold
+    low, high = first + .5, last - .5
+    picture = []
+    for left, right in protected:
+        if left - .5 >= high:
+            break
+        if left - .5 > low:
+            picture.append((low, left - .5))
+        low = max(low, right + .5)
+    if low < high:
+        picture.append((low, high))
+    if not any(end - start >= .749999 for start, end in picture):
+        return []
+    sound = [(first, last)] if audio_source is None else silent_source_intervals(audio_source, first, last)
+    removals = []
+    for silent_start, silent_end in sound:
+        silence_low = silent_start + .5 if silent_start - first > .002 else silent_start
+        silence_high = silent_end - .5 if last - silent_end > .002 else silent_end
+        for start, end in picture:
+            left = math.ceil(max(start, silence_low) * 1000 - 1e-6)
+            right = math.floor(min(end, silence_high) * 1000 + 1e-6)
+            if right - left >= 750:
+                removals.append((left / 1000, right / 1000))
+    return removals
+
+
+def _pause_contexts(scenes: list[Scene], degraded: set[int]) -> list[list[Scene]]:
+    """Join adjacent usable analysis windows across sampling splits."""
+    contexts: list[list[Scene]] = []
+    for scene in sorted(scenes, key=lambda item: item.start):
+        if scene.id in degraded:
+            continue
+        if contexts:
+            previous = contexts[-1][-1]
+            if (previous.end == scene.start
+                    and previous.source_end_kind == scene.source_start_kind == "analysis_window"):
+                contexts[-1].append(scene)
+                continue
+        contexts.append([scene])
+    return contexts
+
+
+def _uncertain_visibility_spans(scene: Scene) -> list[tuple[float, float]]:
+    spans = []
+    for track in scene.visibility_tracks:
+        states: dict[float, set[str]] = {}
+        if exit_proof := track.get("frame_exit"):
+            states[exit_proof["before"]] = {"tracking_lost"}
+        if arrival := track.get("frame_return"):
+            spans.append((scene.start, frame_return_evidence_end(arrival)))
+        for observation in (*track["observations"], *track.get("short_track", [])):
+            states.setdefault(observation["time"], set()).add(observation["state"])
+        first = None
+        for timestamp, labels in sorted(states.items()):
+            if labels & {"occluded", "tracking_lost"}:
+                first = timestamp if first is None else first
+            elif first is not None:
+                spans.append((first, timestamp))
+                first = None
+            elif "reappeared" in labels:
+                spans.append((timestamp, timestamp))
+        if first is not None:
+            spans.append((first, scene.end))
+    return spans
+
+
+def _remove_preview_interval(cuts: CutList, start: float, end: float) -> CutList:
+    """Subtract a measured interval from one kept clip, preserving labels."""
+    for index, clip in enumerate(cuts.clips):
+        if clip.start <= start < end <= clip.end:
+            kept = []
+            if clip.start < start:
+                kept.append(replace(clip, end=start))
+            if end < clip.end:
+                clip_id = max(item.id for item in cuts.clips) + 1 if kept else clip.id
+                kept.append(replace(clip, id=clip_id, start=end))
+            proposed = replace(cuts, clips=[*cuts.clips[:index], *kept, *cuts.clips[index + 1:]])
+            proposed.validate()
+            return proposed
+    raise ValueError(t("error.cut_preview_format"))
+
+
+def _require_cut_preview_revisions(preview: dict[str, Any], current: dict[str, str]) -> None:
+    changed = [key for key, value in current.items() if preview.get(key) != value]
+    if changed:
+        raise ValueError(t("error.cut_preview_stale", revisions=", ".join(changed)))
+
+
+def _cut_timing_notice(timing: dict[str, Any]) -> str:
+    if timing["status"] == "conflict":
+        ids = sorted({item["segment_id"] for item in timing["conflicts"]})
+        return t("tune.cut_timing_conflict", ids=", ".join(map(str, ids)))
+    if timing["status"] == "unmeasured":
+        return t("tune.cut_timing_unmeasured", ids=", ".join(map(str, timing["unmeasured_segment_ids"])))
+    return ""
+
+
 def _data_key(value: Any) -> str:
     return sha1_text(json.dumps(value, ensure_ascii=False, sort_keys=True))
 
@@ -2079,6 +2938,21 @@ def _flag_stage(code: str) -> str:
         "asr": "subtitles",
         "qa": "qa",
     }.get(prefix, "")
+
+
+def _witness_labels(segment: NarrationSegment, original: dict[int, Scene], retained: dict[int, Scene]) -> list[str]:
+    before = narration_witness_ranges(segment, original)
+    if not any(before.values()):
+        return []
+    after = narration_witness_ranges(segment, retained)
+    ranges = sorted({source for occurrences in after.values() for source in occurrences})
+    keys = {"action": "cut_witness", "visibility_return": "return_witness", "frame_fact": "frame_fact_witness"}
+    labels = [t(f"script_md.{keys[source.kind]}",
+                scene=source.scene_id, start=source.start, end=source.end) for source in ranges]
+    missing_kinds = {source.kind for claim, occurrences in before.items() if not after.get(claim)
+                     for source in occurrences}
+    labels.extend(t(f"script_md.{key}_removed") for kind, key in keys.items() if kind in missing_kinds)
+    return labels
 
 
 def _parse_script_md_updates(path: Path) -> dict[int, str]:
@@ -2121,46 +2995,15 @@ def _predict_import_stages(
     return [stage for stage in STAGE_ORDER if stage in affected]
 
 
-def _load_segments(data: dict[str, Any]) -> list[NarrationSegment]:
-    result = []
-    items = data.get("segments") if isinstance(data, dict) else None
-    if not isinstance(items, list):
-        return result
-    for item in items:
-        try:
-            raw_start_override = item.get("start_override")
-            start_override = (
-                float(raw_start_override)
-                if raw_start_override is not None and raw_start_override != ""
-                else None
-            )
-            result.append(
-                NarrationSegment(
-                    id=int(item["id"]),
-                    scene_ids=[int(x) for x in item.get("scene_ids", [])],
-                    text=str(item["text"]),
-                    audio_path=str(item.get("audio_path") or ""),
-                    duration=float(item.get("duration") or 0),
-                    start=float(item.get("start") or 0),
-                    end=float(item.get("end") or 0),
-                    tts_speed=float(item.get("tts_speed") or 1.0),
-                    instruct=str(item.get("instruct") or "").strip(),
-                    voice=str(item.get("voice") or "").strip(),
-                    speed=float(item.get("speed") or 0.0),
-                    start_override=start_override,
-                    gain_db=float(item.get("gain_db") or 0.0),
-                    audio_override=str(item.get("audio_override") or "").strip(),
-                    enabled=bool(item.get("enabled", True)),
-                )
-            )
-        except (KeyError, TypeError, ValueError):
-            continue
-    return result
-
-
 def _read_dict_json(path: Path) -> dict[str, Any]:
     data = read_json(path, {})
     return data if isinstance(data, dict) else {}
+
+
+def _timeline_is_ready(data: Any, segments: list[NarrationSegment], *, narration_omitted: bool) -> bool:
+    if segments:
+        return any(segment.audio_path for segment in segments) or not any(segment.enabled for segment in segments)
+    return narration_omitted and is_empty_timeline(data)
 
 
 def workdir_status(workdir: Path) -> dict[str, Any]:
@@ -2196,6 +3039,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     )
 
     script_segments = _load_segments(script_data)
+    narration_omitted = script_omits_narration(script_data)
     generation = script_data.get("generation")
     script_edited = bool(
         script_segments
@@ -2209,8 +3053,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     tts_done = (
         (workdir / "timeline.json").is_file()
         and (workdir / "narration.wav").is_file()
-        and bool(timeline_segments)
-        and any(segment.audio_path for segment in timeline_segments)
+        and _timeline_is_ready(timeline_data, timeline_segments, narration_omitted=narration_omitted)
     )
 
     stage_statuses: dict[str, str] = {}
@@ -2231,7 +3074,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             else:
                 status = "ok"
         elif stage == "script":
-            exists = bool(script_segments)
+            exists = bool(script_segments) or narration_omitted
             status = "ok" if exists else "missing"
         elif stage == "tts":
             exists = tts_done
@@ -2381,6 +3224,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
         "settings": summary_settings,
         "cuts": cuts_info,
         "script_edited": script_edited,
+        **({"narration_status": NARRATION_OMITTED} if narration_omitted else {}),
         "stages": stage_entries,
         "artifacts": artifacts,
         "quality_flags": quality_flags,
@@ -2411,6 +3255,8 @@ def print_status(report: dict[str, Any]) -> None:
     ]
     if report["script_edited"]:
         lines.append(t("status.script_edited"))
+    if report.get("narration_status") == NARRATION_OMITTED:
+        lines.append(t("status.narration_omitted"))
     lines += ["", t("status.stages")]
     labels = {
         "ok": t("status.state_ok"),

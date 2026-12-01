@@ -1,0 +1,5 @@
+首张图显示参考主体「{target}」。只判断最后一张图。中间帧是较早的一次观察。{alignment}
+
+先判断身份。最后一张图能凭标记、形状、衣着特征或同一处参照物认出参考主体时，identity 填 same_subject。只被挡住一部分且仍能辨认时，同样填 same_subject。主体没有任何可辨认的部分露出时填 not_recognized。不确定身份时填 unknown。
+
+只有 identity 为 not_recognized 时，才进一步判断具体前景物体是否挡住了主体已知的位置。能确认时填写遮挡物 occluder。固定主体有同一位置参照时，position_basis 填 fixed_landmark。看到移动主体进入遮挡物后方时填 entry_behind_blocker。否则 position_basis 填 unknown，occluder 填空字符串。evidence 简述最后一张图上的依据。返回包含 identity、position_basis、occluder 和 evidence 的 JSON。

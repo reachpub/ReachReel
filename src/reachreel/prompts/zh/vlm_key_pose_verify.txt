@@ -1,0 +1,1 @@
+只看这一张原片帧，核对目标人物「{target}」是否明显呈现姿态「{fact}」。另一名人物、关节被挡住或姿态不清时，返回 supported 为 false。说明能看见的肢体或躯干姿势，不推断动作前后变化或结果。返回含 supported 和 evidence 的 JSON 对象。

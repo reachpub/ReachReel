@@ -1,0 +1,1 @@
+首张图显示参考主体「{target}」。只判断最后一张图。如果有中间帧，那是较早的一次可见观察。{alignment} 对照相同的辨识特征及附近参照物。最后一张图还能认出主体时，返回 same_subject，即使主体局部被挡。主体不可辨认且具体的前景遮挡物盖住其已知位置时，返回 occluded。主体停在同一处可辨认的位置时，position_basis 用 fixed_landmark。看得到移动主体进入遮挡物后方时，用 entry_behind_blocker。裁图证据不足、主体已离开，或物体只在主体附近时，返回 unknown。只返回包含 state、position_basis、occluder 和 evidence 的 JSON。evidence 简述最后一张图上的依据。没有位置依据时用 unknown，没有遮挡物时填空字符串。

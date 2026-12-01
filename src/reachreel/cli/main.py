@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..core.config import STYLE_PRESETS, Settings
+from ..core.config import CUT_COMPLETIONS, STYLE_PRESETS, Settings
 from ..core.util import read_json, setup_logging
 from ..domain.cuts import parse_ranges, parse_timestamp
 from ..i18n import current_language, negotiate_language, set_language, supported_languages, t
@@ -29,6 +29,7 @@ from ..pipeline.orchestrator import (
     review_stages,
     workdir_status,
 )
+from .contract import describe_cli
 
 
 def _scan_option(argv: list[str], name: str) -> str | None:
@@ -55,6 +56,16 @@ def _emit_json(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2))
 
 
+def _print_cut_suggestions(result: dict[str, Any]) -> None:
+    suggestions = result["cut_suggestions"]
+    print(t("tune.suggest_count", count=len(suggestions), seconds=result["seconds_saved"]))
+    for proposal in suggestions:
+        description = t(f"tune.{proposal['reason']}", start=proposal["start"], end=proposal["end"])
+        print(f"  - [{proposal['id']}] {description}")
+    for warning in result.get("warnings", []):
+        print(f"  {warning}")
+
+
 def _overrides(args: argparse.Namespace) -> dict:
     return {
         "content_language": getattr(args, "content_language", None),
@@ -64,6 +75,7 @@ def _overrides(args: argparse.Namespace) -> dict:
         "vlm_workers": getattr(args, "vlm_workers", None),
         "vlm_frames_per_scene": getattr(args, "vlm_frames", None),
         "vlm_frame_dedup": getattr(args, "vlm_dedup", None),
+        "cut_completion": getattr(args, "cut_completion", None),
         "scene_threshold": getattr(args, "scene_threshold", None),
         "voice": getattr(args, "voice", None),
         "tts_engine": getattr(args, "tts", None),
@@ -372,10 +384,12 @@ def build_parser() -> argparse.ArgumentParser:
     run_vision.add_argument("--vlm-workers", type=int, default=None, help=t("cli.vlm_workers"))
     run_vision.add_argument("--vlm-frames", type=int, default=None, help=t("cli.vlm_frames"))
     run_vision.add_argument("--vlm-dedup", type=float, default=None, help=t("cli.vlm_dedup"))
+    run_vision.add_argument("--cut-completion", choices=CUT_COMPLETIONS, help=t("cli.cut_completion"))
     run_vision.add_argument("--scene-threshold", type=float, default=None, help=t("cli.scene_threshold"))
 
     run_exec = run.add_argument_group(t("cli.group_execution"))
     run_exec.add_argument("--review-script", action="store_true", help=t("cli.review_script"))
+    run_exec.add_argument("--package", action="store_true", help=t("cli.package_flag"))
     run_exec.add_argument("--only", default=None, help=t("cli.only"))
     run_exec.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
     run_exec.add_argument("--force", action="store_true", help=t("cli.force"))
@@ -408,8 +422,36 @@ def build_parser() -> argparse.ArgumentParser:
     analyze.add_argument("--workdir", type=Path, default=None, help=t("cli.workdir"))
     analyze.add_argument("--out", default=None, help=t("cli.out"))
     analyze.add_argument("--force", action="store_true", help=t("cli.force"))
+    analyze.add_argument("--cut-completion", choices=CUT_COMPLETIONS, help=t("cli.cut_completion"))
+    analyze.add_argument("--suggest-cuts", action="store_true", help=t("cli.suggest_cuts"))
     analyze.add_argument("--json", action="store_true", help=t("cli.json"))
     _add_global_flags(analyze)
+
+    package = sub.add_parser("package", help=t("cli.package"))
+    package.add_argument("workdir", type=Path, help=t("cli.workdir_pos"))
+    package.add_argument("--config", help=t("cli.config"))
+    package.add_argument("--content-language", choices=["zh", "en"], default=argparse.SUPPRESS,
+                         help=t("cli.package_content_language"))
+    package.add_argument("--ollama-url", help=t("cli.ollama_url"))
+    package.add_argument("--llm-model", help=t("cli.llm_model"))
+    package.add_argument("--brief", help=t("cli.brief"))
+    package.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(package)
+
+    evidence = sub.add_parser("evidence", help=t("cli.evidence"))
+    evidence.add_argument("workdir", type=Path, help=t("cli.workdir_pos"))
+    evidence_kind = evidence.add_mutually_exclusive_group(required=True)
+    evidence_kind.add_argument("--scene", type=int, help=t("cli.evidence_scene"))
+    evidence_kind.add_argument("--cut-preview", type=Path, metavar="FILE", help=t("cli.cut_preview"))
+    evidence_kind.add_argument("--rendered-cuts", action="store_true", help=t("cli.evidence_rendered_cuts"))
+    evidence.add_argument("--cut-id", metavar="ID", help=t("cli.evidence_cut_id"))
+    evidence.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(evidence)
+
+    contract = sub.add_parser("contract", help=t("cli.contract"))
+    contract.add_argument("--command", dest="command_name", metavar="NAME", help=t("cli.contract_command"))
+    contract.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(contract)
 
     # ---- script ----
     script = sub.add_parser("script", help=t("cli.script"))
@@ -541,6 +583,9 @@ def build_parser() -> argparse.ArgumentParser:
     tune_cuts.add_argument("--keep", default=None, metavar="RANGES", help=t("cli.tune_keep"))
     tune_cuts.add_argument("--reset-cuts", action="store_true", help=t("cli.tune_reset_cuts"))
     tune_cuts.add_argument("--trim-black", action="store_true", help=t("cli.tune_trim_black"))
+    tune_cuts.add_argument("--suggest-cuts", action="store_true", help=t("cli.suggest_cuts"))
+    tune_cuts.add_argument("--cut-preview", type=Path, metavar="FILE", help=t("cli.cut_preview"))
+    tune_cuts.add_argument("--accept-cut", action="append", metavar="ID", help=t("cli.accept_cut"))
 
     tune_exec = tune.add_argument_group(t("cli.tune_group_exec"))
     tune_exec.add_argument("--undo", action="store_true", help=t("cli.tune_undo"))
@@ -717,6 +762,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if getattr(args, "lang", None):
         set_language(args.lang)
+    if args.command == "contract":
+        try:
+            report = describe_cli(parser, args.command_name)
+        except KeyError as exc:
+            parser.error(t("error.contract_command", name=exc.args[0]))
+        if args.json:
+            _emit_json(report)
+        else:
+            print(t("cli.contract_json_hint"))
+            print("\n".join(report["commands"]))
+        return 0
     setup_logging(bool(getattr(args, "verbose", False)))
 
     if args.command == "doctor":
@@ -971,6 +1027,7 @@ def main(argv: list[str] | None = None) -> int:
                         asr_engine=args.asr,
                         bgm_file=bgm_arg,
                         no_bgm=args.no_bgm,
+                        package=args.package,
                     )
             except RuntimeError as exc:
                 _emit_json(
@@ -998,9 +1055,10 @@ def main(argv: list[str] | None = None) -> int:
                     only=only,
                     dry_run=args.dry_run,
                     review_script=args.review_script,
+                    package=args.package,
                     print_qa=not args.json,
                 )
-        except RuntimeError as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             if args.json:
                 _emit_json(
                     {
@@ -1032,10 +1090,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "analyze":
         settings, _ = _source_context(args, parser)
         pipeline = Pipeline(args.video, settings, workdir=args.workdir, force=args.force)
+        suggestions = {}
         try:
             with _guard_json_stdout(args.json):
                 pipeline.stage_analyze()
-        except RuntimeError as exc:
+                if args.suggest_cuts:
+                    suggestions = pipeline.suggest_cuts()
+        except (OSError, RuntimeError, ValueError) as exc:
             if args.json:
                 _emit_json({"ok": False, "workdir": str(pipeline.workdir), "error": str(exc)})
                 return 1
@@ -1047,10 +1108,59 @@ def main(argv: list[str] | None = None) -> int:
                     "stage": "vlm",
                     "workdir": str(pipeline.workdir),
                     "output": str(pipeline.scenes_path),
+                    "quality_flags": [flag.to_dict() for flag in pipeline.quality_flags],
+                    **suggestions,
                 }
             )
         else:
             print(pipeline.scenes_path)
+            if suggestions:
+                _print_cut_suggestions(suggestions)
+        return 0
+
+    if args.command == "package":
+        workdir = args.workdir.expanduser().resolve()
+        if any(not (workdir / name).resolve().is_relative_to(workdir)
+               for name in ("manifest.json", "scenes.json")):
+            parser.error(t("error.package_path"))
+        video, settings, _ = _workdir_context(workdir, args, parser)
+        pipeline = Pipeline(video, settings, workdir=workdir, create_dir=False)
+        try:
+            with _guard_json_stdout(args.json):
+                report = pipeline.export_publishing_package()
+        except (OSError, RuntimeError, ValueError) as exc:
+            if args.json:
+                _emit_json({"ok": False, "workdir": str(workdir), "error": str(exc)})
+                return 1
+            parser.exit(1, f"{parser.prog}: {exc}\n")
+        if args.json:
+            _emit_json(report)
+        else:
+            print(report["metadata"])
+        return 0
+
+    if args.command == "evidence":
+        video, settings, _ = _workdir_context(args.workdir, args, parser)
+        pipeline = Pipeline(video, settings, workdir=args.workdir, create_dir=False)
+        try:
+            if (args.cut_preview is None) != (args.cut_id is None):
+                raise ValueError(t("error.evidence_cut_args"))
+            if args.cut_preview is not None:
+                preview = json.loads(args.cut_preview.read_text(encoding="utf-8"))
+                report = pipeline.export_cut_review(preview, args.cut_id)
+            elif args.rendered_cuts:
+                report = pipeline.export_rendered_cut_review()
+            else:
+                report = pipeline.export_evidence(args.scene)
+        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
+            if args.json:
+                _emit_json({"ok": False, "error": str(exc)})
+                return 1
+            parser.exit(1, f"{parser.prog}: {exc}\n")
+        if args.json:
+            _emit_json(report)
+        else:
+            print(report["index"])
         return 0
 
     if args.command in {"script", "tts", "subtitle", "mix", "render"}:
@@ -1110,6 +1220,8 @@ def main(argv: list[str] | None = None) -> int:
             }
             if args.command == "render":
                 payload["burned_subtitles"] = pipeline.burned_subtitles
+            if args.command == "script" and pipeline.narration_status is not None:
+                payload["narration_status"] = pipeline.narration_status
             _emit_json(payload)
         elif args.command == "render":
             print(f"{out_path} (burned={pipeline.burned_subtitles})")
@@ -1220,6 +1332,20 @@ def main(argv: list[str] | None = None) -> int:
         if bgm_source:
             pipeline.bgm_source = Path(bgm_source)
         try:
+            if args.suggest_cuts:
+                if any(value is not None for value in (
+                    args.segment, args.text, args.voice, args.instruct, args.speed, args.start, args.gain_db,
+                    args.cut_preview, args.accept_cut,
+                )) or any((args.enable, args.disable, args.cut, args.keep, args.trim_black, args.clear_audio_override,
+                           args.undo, args.reset_cuts, args.apply)):
+                    raise ValueError(t("error.suggest_cuts_preview_only"))
+                with _guard_json_stdout(args.json):
+                    preview = pipeline.suggest_cuts()
+                if args.json:
+                    _emit_json(preview)
+                else:
+                    _print_cut_suggestions(preview)
+                return 0
             start_val: float | str | None = None
             if args.start is not None:
                 start_val = (
@@ -1232,6 +1358,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             cut_ranges = parse_ranges(args.cut) if args.cut else None
             keep_ranges = parse_ranges(args.keep) if args.keep else None
+            cut_preview = json.loads(args.cut_preview.read_text(encoding="utf-8")) if args.cut_preview else None
             with _guard_json_stdout(args.json):
                 result = pipeline.tune(
                     segment_id=args.segment,
@@ -1247,6 +1374,8 @@ def main(argv: list[str] | None = None) -> int:
                     keep_ranges=keep_ranges,
                     reset_cuts=args.reset_cuts,
                     trim_black=args.trim_black,
+                    cut_preview=cut_preview,
+                    accepted_cut_ids=args.accept_cut,
                     undo=args.undo,
                     dry_run=args.dry_run,
                 )

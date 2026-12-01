@@ -1,0 +1,6 @@
+对「{target}」只核对这两个部位之间的可见关系：{moving_part} 与 {reference_part}。使用每张图前给出的字母作为字段名，各图独立判断。
+
+直接看见这个关系时填 initial：{initial_state}
+直接看见这个关系时填 active：{active_state}
+直接看见这个关系时填 {result_label}：{result_state}
+忽略「重新」等涉及其他时间的词。初始与结果若说的是本图中同一个、可直接核实的关系，填 initial_and_result。如果任一部位看不清、关系无法确定，或也可能符合动作中状态，填 unknown。阴影、反光、二维重叠和取景变化不足以证明接触或分离。evidence 写明该图直接可见的关系。

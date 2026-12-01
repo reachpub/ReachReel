@@ -146,6 +146,14 @@ All intermediate files live under `workdir/` and use UTF-8 JSON.
 - `width` / `height` are the **display resolution**: if the video carries 90°/270° rotation metadata, width and height are swapped.
 - `coded_width` / `coded_height` are the encoded frame size before rotation is applied; `0` means an old work directory that predates these fields.
 - `frames` are absolute paths.
+- When available, `frame_times` gives decoded source timestamps in the same order as `frames`. `timed_actions` contains action candidates with source ranges and two 1-based evidence frame numbers. See [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md) for the contract and evaluation procedure.
+- `visibility` is optional and scoped to one visually anchored subject per analysis window. Its 1-based frame references address `frames`. An action can also carry optional `refinement.start` and `refinement.end` evidence brackets in source seconds. Refinement preserves the candidate's coarse range.
+- When present, `visibility.short_track` records additional decoded source times around the first loss. A short-track `box` marks a visible subject. An `occluded` row records `predicted_box`, `blocker_box`, and blocker evidence. Box edges are normalized to 0–1000 and ordered left, top, right, bottom. These samples leave the original frame numbering intact.
+- `visibility.frame_exit` is an optional event for a measured crossing of one physical frame edge. It records the verified `anchor` and normalized `anchor_box`, the `edge`, the adjacent decoded bracket `before` and `after`, a sustained-clearance frame at `clear_at`, and the number of supporting edge strips. Subdivided windows store it on the relevant `shot_visibility[].visibility` track. These fields use the source clock.
+- `visibility.frame_return` is optional on the later of two adjacent analysis windows within one shot. It references `exit_scene`, `exit_anchor` and `exit_clear_at`. `clear_before`, `before` and `after` bracket the return through the same edge, and `verified_at` and `verified_box` identify the later identity witness. `supporting_strips`, `matched_features` and `evidence` describe the checks. All timestamps use the source clock and the box uses normalized edges. The boundary cache keys include both windows and the entry search seed. A failed optional model review is retried on reanalysis.
+- Optional `timed_actions[].supported_release_evidence` records the visual support, `held_at`, `tracked_from`, `visible_opening`, `clear_at`, and `clearance_evidence`. The object and grip boxes use normalized image coordinates. The motion bracket describes the visible fingers, and the later frame confirms clearance. Cut projection requires the full witness range. Narration can start from `visible_opening.after`.
+- A visible short-track row may also record the `blocker_box` used to isolate an observed trailing fragment from an oversized location proposal.
+- A knife pass can set `timed_actions[].completion` to `blade_clear`. Its refined completion requires adjacent decoded samples showing the same blade in contact and then clear. The crop moves between verified subject positions to keep the workpiece, hand, and blade in the review frame.
 - `inputs_key` records the source and the settings used for scene detection and frame extraction. A run that selects the VLM stage can refresh older `scenes.json` files that lack the key.
 - VLM fields may be empty; the script stage has a fallback.
 
@@ -327,6 +335,7 @@ Key fields:
 | `subtitles.ass` | Burned-in subtitle layout, `PlayResX/Y` = output resolution |
 | `script.md` | Human-readable script preview for the review gate |
 | `qa.json` | QA gate results |
+| `evidence/rendered-cuts-*/` | Playable cut and trim excerpts from a specific `final.mp4` revision, indexed by `rendered_cut_evidence` in the manifest |
 | `licenses.md` | BGM license list exported by `reachreel licenses` |
 | `final.mp4` | Final cut |
 | `edit/` | Optional editing bundle with a relative file inventory in `edit/manifest.json` |

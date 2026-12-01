@@ -200,6 +200,8 @@ See [LOCALIZATION.md §4](LOCALIZATION.md) (split table / migration steps / bann
 
 ### P1-2 VLM scene understanding upgrade
 
+The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md) records the active implementation, candidate review rules, and evaluation order.
+
 - done: representative-frame deduplication — near-identical keyframes are dropped before the VLM call, so a static long shot sends one frame instead of three;
 - instead of uniform frame sampling, choose representative frames by "visual change/motion intensity";
 - in-scene action recognition (jumping, turning, water flow direction);
@@ -247,7 +249,7 @@ See [LOCALIZATION.md §4](LOCALIZATION.md) (split table / migration steps / bann
 - smart vertical reframing (face/subject tracking);
 - intro/outro/title cards/progress bar;
 - transitions (fade in/out, cross dissolve);
-- cover image export;
+- Done. Export a cover from kept source footage with `reachreel package`.
 - multi-platform master presets (Douyin/Xiaohongshu/Bilibili/YouTube).
 
 ### P1-7 Batch and project management
@@ -304,7 +306,8 @@ Do not use Gradio/Streamlit, and do not build a timeline editor.
 
 - export to Jianying/CapCut drafts;
 - publish directly to YouTube/Bilibili/Douyin (requires user authorization);
-- generate titles/descriptions/tags.
+- Done. Draft title options and a description with `reachreel package` or `run --package`.
+- generate tags and a photo album from selected stills.
 
 `reachreel export` provides editing bundles with Premiere Pro / DaVinci Resolve XML and FCPXML timelines, plus separate media and caption files for Jianying and CapCut.
 

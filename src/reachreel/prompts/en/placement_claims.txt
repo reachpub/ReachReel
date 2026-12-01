@@ -1,0 +1,1 @@
+\b(?:place(?:s|d)?|placing|put(?:s|ting)?|set(?:s|ting)?|lower(?:s|ed|ing)?)\b[^.!?]{0,80}\b(?:down|on|onto|into)\b
