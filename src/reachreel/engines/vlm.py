@@ -2390,14 +2390,17 @@ def _action_phase_sheet(samples: list[tuple[float, str]]) -> str | None:
 
 def _phase_contact_spans(contacts: list[str]) -> list[tuple[int, int, int]]:
     spans = []
+    returned_runs: set[int] = set()
     for state, run in groupby(range(len(contacts)), key=contacts.__getitem__):
         active = tuple(run)
         prior, following = active[0] - 1, active[-1] + 1
         if state == "unknown" or prior < 0 or contacts[prior] in (state, "unknown"):
             continue
         if following < len(contacts) and contacts[following] == contacts[prior]:
-            spans.append((prior, active[len(active) // 2], following))
-        elif len(active) >= 2:
+            settled = following + 1 if following + 1 < len(contacts) and contacts[following + 1] == contacts[prior] else following
+            spans.append((prior, active[len(active) // 2], settled))
+            returned_runs.add(active[-1])
+        elif len(active) >= 2 and prior not in returned_runs:
             spans.append((prior, active[0], active[1]))
     return spans
 
@@ -2584,7 +2587,10 @@ def _draft_action_phase_wording(
         phrase = text(language, "vlm.phase_narration", active=active_claim, result=result_claim)
         if (len(phrase) > (24 if language == "zh" else 80) or asserts_cut(phrase)
                 or any(check(phrase) for check, _ in SUPPORT_EVIDENCE)):
-            rejection_reason = "wording exceeded its length or evidence scope"
+            if any(check(phrase) for check, _ in SUPPORT_EVIDENCE):
+                rejection_reason = "disallowed grip wording"
+            else:
+                rejection_reason = "wording exceeded its length or evidence scope"
             LOG.info("Withheld short action wording at %.3f s: %s", witnesses[1][0], rejection_reason)
             continue
         verified = []
@@ -2598,7 +2604,8 @@ def _draft_action_phase_wording(
             instruction = review_prompt.format(target=target, claim=claim, observed=observations[index],
                                                moving_part=relation["moving_part"],
                                                reference_part=relation["reference_part"])
-            if visual.direct_contact and index != 0:
+            if (visual.direct_contact and visual.contacts is not None
+                    and index != 0 and (index != 1 or visual.contacts[index] == "separated")):
                 instruction += text(language, "vlm.phase_required_contact", observation=contact_claims[index])
             phase = "initial" if index == 0 else "active" if index == 1 else "result"
             review = _review_images(client, request, instruction, _PHASE_REVIEW_SCHEMA, max_tokens=160,

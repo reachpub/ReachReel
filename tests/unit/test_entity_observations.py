@@ -412,6 +412,7 @@ class EntityObservationTests(unittest.TestCase):
 
     def test_contact_witnesses_keep_a_visible_departure_and_return(self):
         self.assertEqual(vlm._phase_contact_spans(["touching", "separated", "touching"]), [(0, 1, 2)])
+        self.assertEqual(vlm._phase_contact_spans(["touching", "separated", "touching", "touching"]), [(0, 1, 3)])
         self.assertEqual(vlm._phase_contact_spans(["touching", "separated", "unknown", "touching"]), [])
         self.assertEqual(vlm._phase_contact_spans(["unknown", "separated", "touching", "touching"]), [(1, 2, 3)])
 
@@ -477,7 +478,7 @@ class EntityObservationTests(unittest.TestCase):
         self.assertIsNotNone(result)
         phrase, witnesses, observations, identity = result
         self.assertEqual(phrase, "")
-        self.assertEqual([time for time, _ in witnesses], [2., 3., 4.])
+        self.assertEqual([time for time, _ in witnesses], [2., 3., 5.])
         self.assertEqual(observations, ("Visible touching.", "Visible separated.", "Visible touching."))
         self.assertEqual(identity, "Same skater.")
         self.assertEqual(review.call_count, 4)
