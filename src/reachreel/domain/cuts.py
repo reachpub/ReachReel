@@ -211,12 +211,14 @@ class CutList:
                 kept_source_spans=source_spans[scene.id],
                 actions=[*scene.untimed_actions, *(
                     action["text"] for action in actions
-                    if "cut_review" not in action and action_visibility_gap(action, scene.visibility) is None
+                    if action.get("text") and "cut_review" not in action
+                    and action_visibility_gap(action, scene.visibility) is None
                 )],
             )
-            removed = scene.interrupted_action_texts | ({action["text"] for action in scene.confirmed_actions} - {
-                action["text"] for action in kept.confirmed_actions
-            })
+            removed = scene.interrupted_action_texts | (
+                {action["text"] for action in scene.confirmed_actions if action.get("text")}
+                - {action["text"] for action in kept.confirmed_actions if action.get("text")}
+            )
             if kept.summary in removed:
                 kept.summary = ""
             if kept.hint in removed:

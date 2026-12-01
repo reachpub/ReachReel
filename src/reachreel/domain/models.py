@@ -139,6 +139,8 @@ class ActionPhaseEvidence(TypedDict):
     context_end: float
     observations: tuple[str, str, str]
     identity: str
+    relation: NotRequired[dict[str, str]]
+    wording_status: NotRequired[Literal["verified", "withheld"]]
 
 
 class TimedAction(TypedDict):
@@ -528,13 +530,15 @@ class Scene:
     def interrupted_action_texts(self) -> set[str]:
         interrupted, intact = set(), set()
         for action in self.timed_actions:
+            if not action["text"]:
+                continue
             texts = interrupted if self.action_crosses_picture_change(action) else intact
             texts.add(action["text"])
         return interrupted - intact
 
     @property
     def untimed_actions(self) -> list[str]:
-        candidates = {action["text"] for action in self.timed_actions}
+        candidates = {action["text"] for action in self.timed_actions if action["text"]}
         return [action for action in self.actions if action not in candidates]
 
     @property

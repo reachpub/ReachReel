@@ -267,7 +267,7 @@ class EntityObservationTests(unittest.TestCase):
                 ("different skater", observed, False, True, [], "identity review did not confirm continuity"),
                 ("continuous rolling", ("initial",) * 6, True, True, [], "no visible state sequence"),
                 ("obscured result", (*observed[:4], "unknown", "initial"), True, True, [], "no visible state sequence"),
-                ("unconfirmed outcome wording", observed, True, False, [], "result witness at 1.300 s did not verify"),
+                ("unconfirmed outcome wording", observed, True, False, [""], "result witness at 1.300 s did not verify"),
             ):
                 with self.subTest(label=label):
                     scene = Scene(1, 0, 3, frames=[str(still)] * 2, frame_times=[.4, 2.4])
@@ -293,8 +293,9 @@ class EntityObservationTests(unittest.TestCase):
                             return {"supported": visible_result or not result, "evidence": "Visible on the selected frame."}
                         if "active_claim" in fields:
                             self.assertIn("blue skater", prompt)
-                            self.assertNotIn(proposal["changes"][0]["reference_part"], prompt)
-                            self.assertNotIn("Visible active picture.", prompt)
+                            if _kwargs.get("review_stage") == "Action phase wording":
+                                self.assertNotIn(proposal["changes"][0]["reference_part"], prompt)
+                                self.assertNotIn("Visible active picture.", prompt)
                             return {"active_claim": active_claim, "result_claim": result_claim}
                         if "contact" in fields[next(iter(fields))]["properties"]:
                             return {key: {"contact": "unknown", "contact_evidence": ""} for key in fields}
@@ -341,20 +342,20 @@ class EntityObservationTests(unittest.TestCase):
                     for key, state in zip(vlm._PHASE_FRAME_KEYS, observed)}
 
         with patch.object(vlm, "_review_images", side_effect=[
-            {}, review_states(states), claim, verified, verified, identity,
+            {}, review_states(states), identity, claim, verified, verified,
         ]) as review:
             result = vlm._confirm_action_phases(client, proposal, samples, "blue player", "en")
         self.assertIsNotNone(result)
         self.assertEqual([time for time, _ in result[1]], [2., 3., 4.])
-        wording = review.call_args_list[2].args[2]
+        wording = review.call_args_list[3].args[2]
         self.assertIn("blue player", wording)
         self.assertNotIn("Visible initial.", wording)
         self.assertNotIn("Visible active.", wording)
         self.assertNotIn("Visible result.", wording)
-        self.assertEqual(review.call_args_list[4].args[1][0]["image_url"]["url"], "picture-4")
+        self.assertEqual(review.call_args_list[5].args[1][0]["image_url"]["url"], "picture-4")
         self.assertIn(proposal["result_state"], review.call_args_list[1].args[2])
-        self.assertIn("Visible result.", review.call_args_list[4].args[2])
-        self.assertIn(proposal["moving_part"], review.call_args_list[4].args[2])
+        self.assertIn("Visible result.", review.call_args_list[5].args[2])
+        self.assertIn(proposal["moving_part"], review.call_args_list[5].args[2])
 
         for observed in ((*states[:3], "unknown", "result"), (*states[:3], "initial", "initial")):
             with self.subTest(observed=observed), patch.object(vlm, "_review_images", return_value=review_states(observed)):
@@ -362,12 +363,12 @@ class EntityObservationTests(unittest.TestCase):
 
         returned = {**proposal, "result_state": "The ball is back in contact with the fingers"}
         shared = ("initial_and_result", "initial_and_result", "active", "initial_and_result", "initial_and_result")
-        with patch.object(vlm, "_review_images", side_effect=[{}, review_states(shared), claim, verified, verified, identity]):
+        with patch.object(vlm, "_review_images", side_effect=[{}, review_states(shared), identity, claim, verified, verified]):
             self.assertIsNotNone(vlm._confirm_action_phases(client, returned, samples, "blue player", "en"))
 
         persistent = {**proposal, "active_state": proposal["result_state"]}
         lasting = ("initial", "initial", "active", "active", "unknown")
-        with patch.object(vlm, "_review_images", side_effect=[{}, review_states(lasting), claim, verified, verified, identity]):
+        with patch.object(vlm, "_review_images", side_effect=[{}, review_states(lasting), identity, claim, verified, verified]):
             result = vlm._confirm_action_phases(client, persistent, samples, "blue player", "en")
         self.assertIsNotNone(result)
         self.assertEqual([time for time, _ in result[1]], [2., 3., 4.])
@@ -389,18 +390,19 @@ class EntityObservationTests(unittest.TestCase):
                           "contact_evidence": f"Visible {contact}." if contact != "unknown" else ""}
                     for key, contact, state in zip(vlm._PHASE_FRAME_KEYS, contacts, guessed, strict=True)}
         with patch.object(vlm, "_review_images", side_effect=[
-            observed, {"active_claim": "The player releases the ball", "result_claim": "it rises away from the hand"},
-            *[{"supported": True, "evidence": "The relation is visible."}] * 3,
+            observed,
             {"same_subject": True, "evidence": "Same blue shirt."},
+            {"active_claim": "The player releases the ball", "result_claim": "it rises away from the hand"},
+            *[{"supported": True, "evidence": "The relation is visible."}] * 3,
         ]) as review:
             result = vlm._confirm_action_phases(client, proposal, samples, "blue player", "en")
         self.assertIsNotNone(result)
         self.assertEqual([time for time, _ in result[1]], [6., 7., 8.])
         self.assertNotIn(proposal["active_state"], review.call_args_list[0].args[2])
-        self.assertIn("blue player", review.call_args_list[1].args[2])
-        self.assertIn("Visible touching.", review.call_args_list[1].args[2])
-        self.assertIn("Visible separated.", review.call_args_list[3].args[2])
-        self.assertIn("A clear gap separates the shooting hand from the ball.", review.call_args_list[3].args[2])
+        self.assertIn("blue player", review.call_args_list[2].args[2])
+        self.assertIn("Visible touching.", review.call_args_list[2].args[2])
+        self.assertIn("Visible separated.", review.call_args_list[4].args[2])
+        self.assertIn("A clear gap separates the shooting hand from the ball.", review.call_args_list[4].args[2])
 
         missing = {key: {**row, "state": "unknown", "evidence": ""} for key, row in observed.items()}
         missing["Z"]["contact_evidence"] = ""
@@ -428,19 +430,71 @@ class EntityObservationTests(unittest.TestCase):
                                  "evidence": f"Visible {contact}."}
                            for key, contact in zip(vlm._PHASE_FRAME_KEYS, states, strict=True)}
         with patch.object(vlm, "_review_images", side_effect=[
-            observed, {"active_claim": "The skater lifts the board", "result_claim": "it returns to the ground"},
-            *[{"supported": True, "evidence": "The relation is visible."}] * 3,
+            observed,
             {"same_subject": True, "evidence": "Same skater and board."},
+            {"active_claim": "The skater lifts the board", "result_claim": "it returns to the ground"},
+            *[{"supported": True, "evidence": "The relation is visible."}] * 3,
         ]) as review:
             result = vlm._confirm_action_phases(client, proposal, samples, "skater", "en", occupied=((3., 4.),))
         self.assertIsNotNone(result)
         self.assertEqual([time for time, _ in result[1]], [5., 6., 7.])
-        self.assertEqual(review.call_args_list[2].args[1][0]["image_url"]["url"], "picture-5")
+        self.assertEqual(review.call_args_list[3].args[1][0]["image_url"]["url"], "picture-5")
         with patch.object(vlm, "_review_images", side_effect=[observed, observed_states]) as review:
             self.assertIsNone(vlm._confirm_action_phases(
                 client, proposal, samples, "skater", "en", occupied=((3., 4.), (6., 7.)),
             ))
         self.assertTrue(all(len(call.args[1]) == 2 * len(samples) for call in review.call_args_list))
+
+    def test_decoupled_phase_confirmation_checks_identity_before_wording_and_keeps_visual_event(self):
+        client = vlm.OllamaClient("http://localhost", "fake")
+        proposal = {"before": 2, "active": 3, "after": 4,
+                    "moving_part": "the wheels", "reference_part": "the ground",
+                    "initial_state": "wheels touch the ground",
+                    "active_state": "wheels are above the ground",
+                    "result_state": "wheels touch the ground"}
+        samples = [(float(index), f"picture-{index}") for index in range(1, 8)]
+        contacts = ("touching", "touching", "separated", "touching", "touching", "touching", "touching")
+        observed = {key: {"contact": contact, "contact_evidence": f"Visible {contact}."}
+                    for key, contact in zip(vlm._PHASE_FRAME_KEYS, contacts, strict=True)}
+        # 1. Identity failure stops immediately without making any wording or witness-verify calls.
+        with patch.object(vlm, "_review_images", side_effect=[
+            observed, {"same_subject": False, "evidence": "Different person."},
+        ]) as review:
+            self.assertIsNone(vlm._confirm_action_phases(client, proposal, samples, "skater", "en"))
+        self.assertEqual(review.call_count, 2)
+
+        # 2. Wording failure on both attempts preserves the confirmed visual event with empty text.
+        client_ok = vlm.OllamaClient("http://localhost", "fake")
+        overlong = {"active_claim": "The skater performs an extraordinarily long over-budget jump",
+                    "result_claim": "lands smoothly back down onto the concrete pavement"}
+        with patch.object(vlm, "_review_images", side_effect=[
+            observed,
+            {"same_subject": True, "evidence": "Same skater."},
+            overlong,
+            overlong,
+        ]) as review:
+            result = vlm._confirm_action_phases(client_ok, proposal, samples, "skater", "en")
+        self.assertIsNotNone(result)
+        phrase, witnesses, observations, identity = result
+        self.assertEqual(phrase, "")
+        self.assertEqual([time for time, _ in witnesses], [2., 3., 4.])
+        self.assertEqual(observations, ("Visible touching.", "Visible separated.", "Visible touching."))
+        self.assertEqual(identity, "Same skater.")
+        self.assertEqual(review.call_count, 4)
+
+        # 3. Grounded concise retry recovers verified wording after an over-length first attempt.
+        client_retry = vlm.OllamaClient("http://localhost", "fake")
+        with patch.object(vlm, "_review_images", side_effect=[
+            observed,
+            {"same_subject": True, "evidence": "Same skater."},
+            overlong,
+            {"active_claim": "The skater jumps", "result_claim": "lands on the board"},
+            *[{"supported": True, "evidence": "Verified."}] * 3,
+        ]) as review:
+            recovered = vlm._confirm_action_phases(client_retry, proposal, samples, "skater", "en")
+        self.assertIsNotNone(recovered)
+        self.assertEqual(recovered[0], "The skater jumps, then lands on the board.")
+        self.assertEqual(review.call_count, 7)
 
     def test_action_pose_requires_the_tracked_actor_on_each_witness_frame(self):
         scene = Scene(1, 0, 4)

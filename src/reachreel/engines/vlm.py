@@ -11,6 +11,7 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass
 from functools import partial
 from http.client import HTTPException
 from itertools import groupby, pairwise, zip_longest
@@ -25,6 +26,7 @@ import numpy as np
 from ..core.util import atomic_write_json, read_json, sha1_file, sha1_text
 from ..domain.models import (
     ActionBoundary,
+    ActionPhaseEvidence,
     EntityContactObservation,
     EntityContinuity,
     EntityEventCandidate,
@@ -2448,10 +2450,21 @@ def _phase_contact_observations(
     return [contact for contact, _ in observations], [proof for _, proof in observations]
 
 
-def _confirm_action_phases(
+@dataclass(frozen=True)
+class _ConfirmedVisualPhase:
+    witnesses: list[tuple[float, str]]
+    observations: tuple[str, str, str]
+    identity: str
+    relation: dict[str, str]
+    direct_contact: bool
+    contacts: tuple[str, str, str] | None = None
+
+
+def _confirm_visual_action_phase(
     client: OllamaClient, row: dict[str, Any], samples: list[tuple[float, str]], target: str, language: str,
     *, occupied: tuple[tuple[float, float], ...] = (),
-) -> tuple[str, list[tuple[float, str]], tuple[str, str, str], str] | None:
+) -> _ConfirmedVisualPhase | None:
+    """Confirm a structured 3-frame visual event and subject identity without requiring narration prose."""
     indexes = [row.get(phase) for phase in _ACTION_WITNESS_PHASES]
     if not all(type(index) is int for index in indexes) or not 1 <= indexes[0] < indexes[1] < indexes[2] <= len(samples):
         return None
@@ -2509,53 +2522,111 @@ def _confirm_action_phases(
             return None
     before, active, after = min(spans, key=lambda span: abs(first + span[1] - center))
     witnesses = [local[before], local[active], local[after]]
-    prompt = load_prompt(language, "vlm_action_phase_claim").format(target=target)
-    if direct_contact:
-        prompt += text(language, "vlm.phase_contact_witnesses", before=evidence[before],
-                       active=evidence[active], after=evidence[after])
-    description = _review_images(client, _numbered_views(witnesses), prompt, _PHASE_CLAIM_SCHEMA, max_tokens=100,
-                                 review_stage="Action phase wording")
-    active_claim, result_claim = (
-        _evidence_text(description.get(key)).rstrip(" .!?\u3002\uff01\uff1f")
-        for key in ("active_claim", "result_claim")
-    )
-    if not active_claim or not result_claim:
-        LOG.info("Withheld short action at %.3f s: missing action or result wording", local[active][0])
-        return None
-    phrase = text(language, "vlm.phase_narration", active=active_claim, result=result_claim)
-    if (len(phrase) > (24 if language == "zh" else 80) or asserts_cut(phrase)
-            or any(check(phrase) for check, _ in SUPPORT_EVIDENCE)):
-        LOG.info("Withheld short action at %.3f s: wording exceeded its length or evidence scope", local[active][0])
-        return None
-    review_prompt = load_prompt(language, "vlm_action_phase_verify")
-    verified = []
-    checks = [(active, active_claim), (after, result_claim)]
-    if direct_contact:
-        contact_claims = {index: text(language, f"vlm.phase_{contacts[index]}", moving_part=relation["moving_part"],
-                                      reference_part=relation["reference_part"]) for index in (before, active, after)}
-        checks.insert(0, (before, contact_claims[before]))
-    for index, claim in checks:
-        timestamp, image = local[index]
-        request = [{"type": "image_url", "image_url": {"url": image}}]
-        instruction = review_prompt.format(target=target, claim=claim, observed=evidence[index],
-                                           moving_part=relation["moving_part"], reference_part=relation["reference_part"])
-        if direct_contact and index != before:
-            instruction += text(language, "vlm.phase_required_contact", observation=contact_claims[index])
-        phase = "initial" if index == before else "active" if index == active else "result"
-        review = _review_images(client, request, instruction, _PHASE_REVIEW_SCHEMA, max_tokens=160,
-                                review_stage=f"Action phase {phase} witness")
-        reason = _evidence_text(review.get("evidence"))
-        if review.get("supported") is not True or not reason:
-            LOG.info("Withheld short action at %.3f s: %s witness at %.3f s did not verify the claim",
-                     local[active][0], phase, timestamp)
-            return None
-        verified.append(reason)
     identity = _same_subject_evidence(client, [image for _, image in witnesses], target, language,
                                       review_stage="Action phase identity review")
     if not identity:
         LOG.info("Withheld short action at %.3f s: identity review did not confirm continuity", local[active][0])
         return None
-    return phrase, witnesses, (verified[0] if direct_contact else evidence[before], verified[-2], verified[-1]), identity
+    LOG.info("Confirmed visual action phase at %.3f, %.3f and %.3f s via %s",
+             local[before][0], local[active][0], local[after][0], "contact" if direct_contact else "state")
+    return _ConfirmedVisualPhase(
+        witnesses=witnesses,
+        observations=(evidence[before], evidence[active], evidence[after]),
+        identity=identity,
+        relation=relation,
+        direct_contact=direct_contact,
+        contacts=(contacts[before], contacts[active], contacts[after]) if direct_contact else None,
+    )
+
+
+def _draft_action_phase_wording(
+    client: OllamaClient, visual: _ConfirmedVisualPhase, target: str, language: str,
+) -> tuple[str, tuple[str, str, str]] | None:
+    """Draft and independently verify concise narration wording for an already confirmed visual event."""
+    witnesses = visual.witnesses
+    observations = visual.observations
+    relation = visual.relation
+    base_prompt = load_prompt(language, "vlm_action_phase_claim").format(target=target)
+    if visual.direct_contact:
+        base_prompt += text(language, "vlm.phase_contact_witnesses", before=observations[0],
+                            active=observations[1], after=observations[2])
+    review_prompt = load_prompt(language, "vlm_action_phase_verify")
+    contact_claims: dict[int, str] = {}
+    if visual.direct_contact and visual.contacts is not None:
+        contact_claims = {
+            index: text(language, f"vlm.phase_{visual.contacts[index]}", moving_part=relation["moving_part"],
+                        reference_part=relation["reference_part"])
+            for index in (0, 1, 2)
+        }
+    rejection_reason: str | None = None
+    for attempt in range(2):
+        prompt = base_prompt
+        stage_name = "Action phase wording"
+        if attempt > 0 and rejection_reason is not None:
+            prompt += text(
+                language, "vlm.phase_wording_retry",
+                reason=rejection_reason,
+                moving_part=relation["moving_part"],
+                reference_part=relation["reference_part"],
+                before=observations[0], active=observations[1], after=observations[2],
+            )
+            stage_name = "Action phase wording retry"
+        description = _review_images(client, _numbered_views(witnesses), prompt, _PHASE_CLAIM_SCHEMA, max_tokens=100,
+                                     review_stage=stage_name)
+        active_claim, result_claim = (
+            _evidence_text(description.get(key)).rstrip(" .!?\u3002\uff01\uff1f")
+            for key in ("active_claim", "result_claim")
+        )
+        if not active_claim or not result_claim:
+            rejection_reason = "missing action or result wording"
+            LOG.info("Withheld short action wording at %.3f s: %s", witnesses[1][0], rejection_reason)
+            continue
+        phrase = text(language, "vlm.phase_narration", active=active_claim, result=result_claim)
+        if (len(phrase) > (24 if language == "zh" else 80) or asserts_cut(phrase)
+                or any(check(phrase) for check, _ in SUPPORT_EVIDENCE)):
+            rejection_reason = "wording exceeded its length or evidence scope"
+            LOG.info("Withheld short action wording at %.3f s: %s", witnesses[1][0], rejection_reason)
+            continue
+        verified = []
+        checks = [(1, active_claim), (2, result_claim)]
+        if visual.direct_contact and contact_claims:
+            checks.insert(0, (0, contact_claims[0]))
+        failed_reason: str | None = None
+        for index, claim in checks:
+            timestamp, image = witnesses[index]
+            request = [{"type": "image_url", "image_url": {"url": image}}]
+            instruction = review_prompt.format(target=target, claim=claim, observed=observations[index],
+                                               moving_part=relation["moving_part"],
+                                               reference_part=relation["reference_part"])
+            if visual.direct_contact and index != 0:
+                instruction += text(language, "vlm.phase_required_contact", observation=contact_claims[index])
+            phase = "initial" if index == 0 else "active" if index == 1 else "result"
+            review = _review_images(client, request, instruction, _PHASE_REVIEW_SCHEMA, max_tokens=160,
+                                    review_stage=f"Action phase {phase} witness")
+            reason = _evidence_text(review.get("evidence"))
+            if review.get("supported") is not True or not reason:
+                failed_reason = f"{phase} witness at {timestamp:.3f} s did not verify the claim"
+                LOG.info("Withheld short action wording at %.3f s: %s", witnesses[1][0], failed_reason)
+                break
+            verified.append(reason)
+        if failed_reason is None:
+            return phrase, (verified[0] if visual.direct_contact else observations[0], verified[-2], verified[-1])
+        rejection_reason = failed_reason
+    return None
+
+
+def _confirm_action_phases(
+    client: OllamaClient, row: dict[str, Any], samples: list[tuple[float, str]], target: str, language: str,
+    *, occupied: tuple[tuple[float, float], ...] = (),
+) -> tuple[str, list[tuple[float, str]], tuple[str, str, str], str] | None:
+    visual = _confirm_visual_action_phase(client, row, samples, target, language, occupied=occupied)
+    if visual is None:
+        return None
+    wording = _draft_action_phase_wording(client, visual, target, language)
+    if wording is None:
+        return "", visual.witnesses, visual.observations, visual.identity
+    phrase, verified = wording
+    return phrase, visual.witnesses, verified, visual.identity
 
 
 def _recover_action_phases(
@@ -2614,10 +2685,11 @@ def _iter_actor_phase_reviews(
                and left["time"] in anchored and right["time"] in anchored
                and .6 <= right["time"] - left["time"] <= 4
                and any(event["start"] <= left["time"] < right["time"] <= event["end"] for event in switches)]
-    if windows:
-        LOG.info("Reviewing short action phases in scene %d for participant %s", scene.id, actor["id"])
-    actions: list[TimedAction] = []
     target = visibility["target"]
+    if windows:
+        LOG.info("Reviewing short action phases in scene %d for participant %s (%s): %d window(s)",
+                 scene.id, actor["id"], target, len(windows[:2]))
+    actions: list[TimedAction] = []
     for left, right in windows[:2]:
         start, stop = left["time"], right["time"]
         if not any(low <= start < stop < high for low, high in scene.shot_spans):
@@ -2637,6 +2709,9 @@ def _iter_actor_phase_reviews(
         samples = [(time, image) for time, image in
                    _action_samples(scene, requests, sample_frames, [], crop_frame, focus, context_padding=None)
                    if start <= time <= stop]
+        if samples:
+            LOG.info("Sampled %d action phase frames in [%.3f, %.3f] s for participant %s",
+                     len(samples), samples[0][0], samples[-1][0], actor["id"])
         context_end = stop
         for following in (entry for entry in track if entry["time"] > stop):
             if following["state"] != "visible" or not any(
@@ -2668,15 +2743,22 @@ def _iter_actor_phase_reviews(
                     continue
                 phrase, witnesses, observations, identity = confirmed
                 before, active, after = (sample[0] for sample in witnesses)
+                relation = {field: _evidence_text(row.get(field)) for field in _ACTION_RELATION_FIELDS}
+                phase_evidence: ActionPhaseEvidence = {
+                    "before": before, "active": active, "after": after,
+                    "context_end": min(context_end, after + 3),
+                    "observations": observations, "identity": identity,
+                    "wording_status": "verified" if phrase else "withheld",
+                }
+                if all(relation.values()):
+                    phase_evidence["relation"] = relation
                 action: TimedAction = {
                     **gap, "text": phrase, "start": active, "end": after,
-                    "phase_evidence": {"before": before, "active": active, "after": after,
-                                       "context_end": min(context_end, after + 3),
-                                       "observations": observations, "identity": identity},
+                    "phase_evidence": phase_evidence,
                 }
                 actions.append(action)
-                LOG.info("Confirmed short action in scene %d for participant %s at %.3f, %.3f and %.3f s",
-                         scene.id, actor["id"], before, active, after)
+                LOG.info("Confirmed short action in scene %d for participant %s at %.3f, %.3f and %.3f s (wording=%s)",
+                         scene.id, actor["id"], before, active, after, phase_evidence["wording_status"])
                 yield action
 
 
@@ -3354,7 +3436,8 @@ def analyze_scene(
     merged.update(
         details=list(details), subjects=list(dict.fromkeys(subject for _, result in successful
                                                            for subject in result.get("subjects", []))),
-        actions=[action["text"] for action in timed_actions if not {"visibility_gap", "cut_review"} & action.keys()],
+        actions=[action["text"] for action in timed_actions
+                 if action.get("text") and not {"visibility_gap", "cut_review"} & action.keys()],
         timed_actions=timed_actions, shot_visibility=shot_visibility,
         frame_facts=[fact for _, row in successful for fact in row.get("frame_facts", [])],
         entities=[entity for _, row in results for entity in row.get("entities", [])],
@@ -3658,7 +3741,8 @@ def _analyze_shot(
         "summary": "" if needs_frame_evidence(summary) else summary,
         "place": "" if asserts_cut(place) or needs_frame_evidence(place) else place,
         "subjects": [value for value in subjects if not needs_frame_evidence(value)],
-        "actions": [action["text"] for action in timed_actions if not {"visibility_gap", "cut_review"} & action.keys()
+        "actions": [action["text"] for action in timed_actions
+                    if action.get("text") and not {"visibility_gap", "cut_review"} & action.keys()
                     and (not asserts_supported_release(action["text"]) or action.get("supported_release_evidence"))],
         "timed_actions": timed_actions,
         "frame_facts": [fact for fact in frame_facts if not subject_claim_conflicts(fact["text"], visibility)],

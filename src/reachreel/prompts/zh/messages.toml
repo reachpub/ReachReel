@@ -6,6 +6,7 @@ phase_contact_witnesses = "\n仅使用三张图中直接看到的物理关系。
 phase_touching = "{moving_part}直接接触{reference_part}。"
 phase_separated = "{moving_part}和{reference_part}之间有清楚可见的空隙。"
 phase_required_contact = "\n只有以下关系也清楚可见时，才能返回 supported true：{observation}\n"
+phase_wording_retry = "\n上一版措辞未通过核查（{reason}）。请用简短主语重写，两项合计不超过12个字，只描述「{moving_part}」与「{reference_part}」直接可见的变化：图1：{before}；图2：{active}；图3：{after}。\n"
 confirmed_cut = "刀刃切入手扶的食材。"
 cut_motion_review = "复核刀刃附近的运动。是否接触手扶食材仍待确认。"
 confirmed_motion = "{target}相对附近背景发生位移。"
