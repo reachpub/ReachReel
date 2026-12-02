@@ -126,9 +126,19 @@ The installed command is `reachreel`.
 
 - `README.md` is English; `README.zh-CN.md` is Simplified Chinese. Keep the command examples identical in both.
 - Every document under `docs/` has a Chinese version in `docs/zh-CN/` and an English version in `docs/en/`. A change to one language must update the other in the same change.
-- `docs/README.md` is the only bilingual navigation page.
+- `docs/README.md` is the only bilingual navigation page (and `docs/GLOSSARY.md` is the single bilingual glossary).
 - Every translated document starts with a language banner that links to the real counterpart.
-- Never translate command names, option names, paths, or default values.
+- Never translate command names, option names, paths, config keys, or default values.
+- **Naming**: use English `UPPER_SNAKE_CASE.md` under `docs/{en,zh-CN}/`, named by stable domain/capability or reader role (for example `USER_GUIDE.md`, `MEDIA_CATALOG_AND_SELECTION.md`). Do not put dates, version numbers, or temporary labels (`PLAN`, `DRAFT`, `NEW`, `V2`) in document filenames.
+- **Content ownership (single source of truth)**:
+  - User docs (`USER_GUIDE.md`, `CONFIGURATION.md`, `BGM.md`): shipped user-facing behavior, flags, config keys, and troubleshooting only. Do not put unimplemented design proposals here.
+  - Core engineering doc (`DEVELOPMENT.md`): repo-wide architecture, cross-cutting CLI/runtime conventions (output directories, interactive confirmation, global flags, caching, testing, extension points), and core data formats. Global rules affecting multiple commands belong here, not inside a feature design doc.
+  - Subsystem / feature design docs (`VIDEO_ANALYSIS_AND_CUTTING.md`, `MEDIA_CATALOG_AND_SELECTION.md`, `DESKTOP_ARCHITECTURE.md`, `LOCALIZATION.md`, `LANGUAGES.md`): scoped to one subsystem or major capability; link to `DEVELOPMENT.md` or `CONFIGURATION.md` for global rules instead of redefining them.
+  - Roadmap (`ROADMAP.md`): current status, priorities, milestones, and links to design docs, not full technical specifications.
+- **Structure and sprawl control**:
+  - Extend an existing owning doc first. Create a new `docs/{en,zh-CN}/<TOPIC>.md` only for an independent subsystem or major capability with its own architecture and data model, and register it in `docs/README.md` (and new terms in `docs/GLOSSARY.md`) in the same change.
+  - Every document starts with: language banner -> `# Title` -> one-paragraph scope summary + `Related docs` links.
+  - Subsystem design docs follow a consistent section order where applicable: positioning & boundaries (including non-goals) -> architecture & core flow -> data model & invariants -> CLI/API contracts -> module placement -> phased rollout & verification.
 - Update `CHANGELOG.md` and `CHANGELOG.zh-CN.md` for behavior changes and breaking changes.
 
 ## Testing and verification

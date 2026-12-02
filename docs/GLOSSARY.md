@@ -36,6 +36,13 @@
 | stage command | 阶段命令 | `reachreel script/tts/...` |
 | local-only / fully local | 全本地 | 卖点用语，不要译「本地化」 |
 | out of the box | 开箱可用 | — |
+| media catalog | 素材索引 | `catalog.json`；与 i18n 语言包（`locales/*.toml`）区分 |
+| triage | 初筛 | 对大量原始素材按技术和语义漏斗筛选 |
+| duplicate group | 重复镜头组 | 同场景连拍聚合组，用于组内择优 |
+| selection | 选片结果 | `selections/*.json`；按主题或条件筛出的候选集 |
+| user curation | 人工标注 | `user_curation`；人工星标、改标题与备注，不被重扫覆盖 |
+| review page | 审片页 | `review.html`；本地离线可视化浏览页 |
+| Live Photo companion | 实况伴生视频 | 手机照片配对生成的 1–3 秒短视频 |
 
 ## 2. 模型与内容
 

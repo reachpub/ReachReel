@@ -554,6 +554,50 @@ Stage entry points exposed by `Pipeline`:
 
 Thresholds are centralized in `QAThresholds` and populated from the `qa_*` fields in `settings_snapshot` or the `[qa]` table; `qa.json` records the thresholds used for the run. Results are written to `qa.json`; in `strict` mode warnings also return non-zero.
 
+### 5.12 CLI output directories and interaction
+
+All directory-creating CLI entry commands (`run`, `analyze`, and upcoming `scan`) share one output-directory, confirmation, and verbosity contract. Commands that operate on an existing directory (`script`, `tts`, `subtitle`, `mix`, `render`, `qa`, `resume`, `package`, `export`, `pick`) already receive an explicit target path and do not prompt.
+
+#### Output directory layout and precedence
+
+When ReachReel is installed on `PATH`, generated outputs stay grouped under `<CWD>/output/` by default (`work_root = "output"` in `core/config.py`) so the user's current folder stays uncluttered and cleanup / `.gitignore` rules remain trivial:
+
+```text
+<CWD>/output/
+├── catalogs/
+│   └── <source_name>/                 # media catalog (reachreel scan)
+├── <video_stem>_<YYYYMMDD_HHMMSS>/    # single-video workdir (reachreel analyze / run)
+└── ...
+```
+
+Resolution precedence (highest priority first):
+
+1. **Explicit CLI destination** (mutually exclusive):
+   - `--out <dir>`: **exact** destination directory (consistent across `scan`, `analyze`, `run`, `export`, `licenses`, and `voices`) -> execute immediately, no confirmation prompt.
+   - `--work-root <dir>`: **parent** workspace root under which ReachReel creates the default subdirectory (`catalogs/<source_name>/` or `<video_stem>_<YYYYMMDD_HHMMSS>/`), matching `config.toml`'s `work_root` and `reachreel serve --work-root` -> execute immediately, no confirmation prompt.
+2. **Explicit `work_root` in `config.toml`** (distinguished from the built-in code default) -> execute immediately, no confirmation prompt.
+3. **Zero-config fallback (`<CWD>/output/...`)**:
+   - **Interactive terminal (`sys.stdin.isatty()` and not `--json`)**: print the read-only source path (plus discovery summary where applicable) and the resolved absolute output path, then prompt `[Y/n]` (skipped with `-y` / `--yes`).
+   - **Output-inside-source guard**: if the resolved output path is inside or equal to the source directory (for example running inside the footage directory), print an explicit warning that original media will not be modified, switch the prompt default to conservative `[y/N]`, and exclude the output directory from recursive input scanning.
+   - **Unwritable destination guard**: if the resolved parent directory is not writable (for example `/` or a read-only mount), fail fast and suggest passing `--out <writable_dir>` or `--work-root <writable_dir>`.
+   - **Non-interactive environment (scripts, CI, agents, pipes, or `--json`)**: never block waiting on `stdin`; proceed with the resolved default path and emit the exact output path in logs or JSON output.
+4. **Desktop / local service (`reachreel serve`)**: no CWD assumption; use `platformdirs` application data directories or UI-selected directories as defined in [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md).
+
+#### Flag semantics
+
+Keep confirmation, logging verbosity, and machine output strictly orthogonal (do not add redundant aliases such as `--silence`):
+
+| Flag | Scope | Responsibility |
+|---|---|---|
+| `--out <dir>` | Entry and export commands | Exact output path (file or directory) |
+| `--work-root <dir>` | Directory-creating entry commands and `serve` | Parent root overriding `work_root` for auto-named subdirectories |
+| `-y`, `--yes` | Directory-creating entry commands and destructive maintenance (`cache clean`) | Skip interactive `Y/n` confirmation prompts |
+| `-q`, `--quiet` | Global (symmetric with `--verbose`) | Suppress routine progress logs; keep errors and final output path; **never** implicitly answers `Y/n` |
+| `--verbose` | Global | Detailed debug logging |
+| `--json` | Machine contract commands | Structured JSON on stdout; suppresses human prose logs and never blocks on `Y/n` |
+
+*(Note: unifying `run`/`analyze` from legacy `--workdir` + root-scoped `--out` to `--out` = exact directory + `--work-root` = parent root, together with `-y/--yes`, `-q/--quiet`, and interactive `Y/n` confirmation, lands as Phase A with explicit migration notes in `CHANGELOG.md`, `USER_GUIDE.md`, and `CONFIGURATION.md`; see [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md).)*
+
 ---
 
 ## 6. Caching and resume
@@ -625,7 +669,7 @@ The VLM stage refreshes scene detection and frames when its prerequisites change
 
 ### 7.5 Add a CLI subcommand
 
-Add a subparser in `cli.build_parser`, and call one of `Pipeline`'s stages in a `main` branch. Existing:
+Add a subparser in `cli.build_parser`, and call one of `Pipeline`'s stages (or a dedicated pipeline class) in a `main` branch. Any new command that creates a new output directory must reuse the shared output resolution, `Y/n` confirmation, and `-y`/`-q`/`--json` convention in §5.12. Existing:
 
 - `reachreel script <workdir>`: rewrite the script only;
 - `reachreel tts <workdir>`: redo the voiceover + timeline only;

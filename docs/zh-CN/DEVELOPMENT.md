@@ -554,6 +554,50 @@ factor = clamp(factor, 1.0, max_speedup)
 
 阈值集中在 `QAThresholds`，由 `settings_snapshot` 的 `qa_*` 字段或 `[qa]` 表填充；`qa.json` 记录本次阈值。结果写入 `qa.json`，`strict` 模式下警告也会返回非 0。
 
+### 5.12 CLI 输出目录与交互约定
+
+所有新建工作目录的 CLI 入口命令（`run`、`analyze` 以及规划中的 `scan`）共享同一套输出目录解析、交互确认与日志静默契约。对已有目录进行操作的命令（`script`、`tts`、`subtitle`、`mix`、`render`、`qa`、`resume`、`package`、`export`、`pick`）均已显式接收目标目录，不再重复确认。
+
+#### 输出目录布局与解析优先级
+
+当 `reachreel` 安装到系统 `PATH` 后，未指定目标路径时统一收口在当前工作目录下的 `<CWD>/output/`（沿用 `core/config.py` 默认 `work_root = "output"`），避免把用户当前目录弄散，同时便于统一清理和 `.gitignore`：
+
+```text
+<CWD>/output/
+├── catalogs/
+│   └── <source_name>/                 # 素材索引目录（reachreel scan）
+├── <video_stem>_<YYYYMMDD_HHMMSS>/    # 单视频工作目录（reachreel analyze / run）
+└── ...
+```
+
+解析优先级（从高到低）：
+
+1. **CLI 显式指定目标**（互斥）：
+   - `--out <dir>`：**精确**输出目录（与 `scan`、`analyze`、`run`、`export`、`licenses`、`voices` 全局语义统一）→ 视为明确授权，**直接执行，不弹确认**。
+   - `--work-root <dir>`：**父级**工作根目录，由 ReachReel 在其下自动创建默认子目录（`catalogs/<source_name>/` 或 `<video_stem>_<YYYYMMDD_HHMMSS>/`），与 `config.toml` 的 `work_root` 及 `reachreel serve --work-root` 一致 → **直接执行，不弹确认**。
+2. **`config.toml` 中用户显式配置了 `work_root`**（与代码内置默认值区分）→ **直接执行，不弹确认**。
+3. **两者均未指定（零配置直接调用 CLI）** → 默认解析到 `<CWD>/output/...`：
+   - **交互终端（`sys.stdin.isatty()` 且未传 `--json`）**：打印只读源路径（适用时附带扫描计数摘要）与解析后的目标完整绝对路径，弹出 `[Y/n]` 确认（传 `-y` / `--yes` 可跳过）。
+   - **输出位于源目录内的安全提醒**：如果解析后的输出路径落入源素材目录内部或与之重合（例如直接在素材目录内执行命令），明确警告将在源目录内新建子目录且不改动原片，确认默认值改为保守的 `[y/N]`，并自动将该输出目录排除出递归扫描。
+   - **目标目录不可写检查**：如果解析出的父目录无写入权限（例如 `/` 或只读挂载卷），提前快速失败并提示传 `--out <可写目录>` 或 `--work-root <可写目录>`。
+   - **非交互环境（脚本、CI、Agent、管道或 `--json`）**：绝不阻塞等待 `stdin`；直接按解析出的默认路径执行，并在日志或 JSON 返回中明示实际写入路径。
+4. **桌面端 / 本地服务（`reachreel serve`）**：无 CWD 假设，沿用 [桌面版与多前端架构](DESKTOP_ARCHITECTURE.md) 定义的 `platformdirs` 应用数据目录或界面选定目录。
+
+#### 选项职责划分
+
+保持「输出路径」「跳过确认」「精简日志」「机器输出」四者正交，不新增 `--silence` 等近义冗余选项：
+
+| 选项 | 适用范围 | 职责 |
+|---|---|---|
+| `--out <dir>` | 入口命令与导出命令 | 精确输出路径（文件或目录） |
+| `--work-root <dir>` | 新建目录类入口命令与 `serve` | 覆盖 `work_root` 的父级根目录，用于自动命名子目录 |
+| `-y`, `--yes` | 新建目录类入口命令与破坏性维护命令（`cache clean`） | 跳过 `Y/n` 交互确认 |
+| `-q`, `--quiet` | 全局（与 `--verbose` 对称） | 精简常规进度日志，仅保留错误与最终输出路径；**绝不**隐式跳过 `Y/n` 确认 |
+| `--verbose` | 全局 | 输出详细调试日志 |
+| `--json` | 契约输出命令 | 向 stdout 输出结构化 JSON；自动抑制人类可读过程日志且非交互不阻塞 |
+
+*（注：将 `run`/`analyze` 从旧的 `--workdir` + 父目录语义 `--out` 统一收敛为 `--out` 精确目录 + `--work-root` 父根目录，并补齐 `-y/--yes`、`-q/--quiet` 与交互式 `Y/n` 确认，作为阶段 A 落地，并在 `CHANGELOG.zh-CN.md`、`USER_GUIDE.md`、`CONFIGURATION.md` 中同步提供迁移说明；见 [素材整理与挑片](MEDIA_CATALOG_AND_SELECTION.md)。）*
+
 ---
 
 ## 6. 缓存与恢复
@@ -625,7 +669,7 @@ VLM 阶段在前置条件变化后重新检测镜头并抽帧。直接运行后�
 
 ### 7.5 加 CLI 子命令
 
-在 `cli.build_parser` 加 subparser，在 `main` 分支调用 `Pipeline` 的某个阶段。已有：
+在 `cli.build_parser` 加 subparser，在 `main` 分支调用 `Pipeline` 的某个阶段（或独立流水线类）。任何新建输出目录的新命令必须复用 §5.12 的共享输出目录解析、`Y/n` 确认与 `-y`/`-q`/`--json` 约定。已有：
 
 - `reachreel script <workdir>`：只重写文案；
 - `reachreel tts <workdir>`：只重配音 + 时间轴；

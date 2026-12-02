@@ -252,8 +252,11 @@ The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md
 - Done. Export a cover from kept source footage with `reachreel package`.
 - multi-platform master presets (Douyin/Xiaohongshu/Bilibili/YouTube).
 
-### P1-7 Batch and project management
+### P1-7 Batch, media catalog, and project management
 
+See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the three-tier triage funnel (`scan` / `pick`) and `catalog.json` schema, and [Development §5.12](DEVELOPMENT.md) for the shared CLI output-directory confirmation convention.
+
+- `reachreel scan <dir>` and `reachreel pick <catalog_dir>` (fast Tier 0 technical screening, duplicate grouping, Tier 1 semantic indexing, theme selection, and NLE/production handoff);
 - `reachreel batch ./videos/`;
 - watch folders and process new footage automatically;
 - project file (`project.json`) storing footage, script, style, BGM;

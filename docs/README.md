@@ -28,6 +28,7 @@ Language policy / 语言策略: **all documentation is bilingual.**
 |---|---|---|
 | Development / 开发文档 | [zh-CN/DEVELOPMENT.md](zh-CN/DEVELOPMENT.md) | [en/DEVELOPMENT.md](en/DEVELOPMENT.md) |
 | Video analysis and cutting / 视频分析与裁剪 | [zh-CN/VIDEO_ANALYSIS_AND_CUTTING.md](zh-CN/VIDEO_ANALYSIS_AND_CUTTING.md) | [en/VIDEO_ANALYSIS_AND_CUTTING.md](en/VIDEO_ANALYSIS_AND_CUTTING.md) |
+| Media catalog and selection / 素材整理与挑片 | [zh-CN/MEDIA_CATALOG_AND_SELECTION.md](zh-CN/MEDIA_CATALOG_AND_SELECTION.md) | [en/MEDIA_CATALOG_AND_SELECTION.md](en/MEDIA_CATALOG_AND_SELECTION.md) |
 | Desktop and multi-frontend architecture / 桌面版与多前端架构 | [zh-CN/DESKTOP_ARCHITECTURE.md](zh-CN/DESKTOP_ARCHITECTURE.md) | [en/DESKTOP_ARCHITECTURE.md](en/DESKTOP_ARCHITECTURE.md) |
 | Localization / 多语言与本地化 | [zh-CN/LOCALIZATION.md](zh-CN/LOCALIZATION.md) | [en/LOCALIZATION.md](en/LOCALIZATION.md) |
 | Language and voice specification / 语言与音色规范 | [zh-CN/LANGUAGES.md](zh-CN/LANGUAGES.md) | [en/LANGUAGES.md](en/LANGUAGES.md) |
@@ -43,8 +44,9 @@ Language policy / 语言策略: **all documentation is bilingual.**
 2. **One language per file.** Do not interleave Chinese and English paragraphs. Only this index page is bilingual.
 3. **Do not translate commands.** Keep command names, option names, paths, config keys, defaults, and code identifiers unchanged.
 4. **Banners must resolve.** Every document starts with a language banner that links to the real counterpart; do not add dead links.
-5. **Register first.** Add a new document to this index before writing it.
-6. **Glossary first.** Use [GLOSSARY.md](GLOSSARY.md) for terminology and add new terms there before using them.
+5. **Naming and scope.** Use English `UPPER_SNAKE_CASE.md` names without dates or temporary words (`PLAN`, `DRAFT`, `NEW`, `V2`). Put repo-wide/cross-command engineering conventions in `DEVELOPMENT.md`, shipped user usage in `USER_GUIDE.md`/`CONFIGURATION.md`, status/priorities in `ROADMAP.md`, and keep subsystem docs focused on a single capability (link to global rules instead of repeating them).
+6. **Register first.** Add a new document to this index before writing it.
+7. **Glossary first.** Use [GLOSSARY.md](GLOSSARY.md) for terminology and add new terms there before using them.
 
 Language banner format / 语言切换行格式:
 
@@ -70,6 +72,7 @@ docs/
     BGM.md
     DEVELOPMENT.md
     VIDEO_ANALYSIS_AND_CUTTING.md
+    MEDIA_CATALOG_AND_SELECTION.md
     DESKTOP_ARCHITECTURE.md
     LOCALIZATION.md
     ROADMAP.md
@@ -79,6 +82,7 @@ docs/
     BGM.md
     DEVELOPMENT.md
     VIDEO_ANALYSIS_AND_CUTTING.md
+    MEDIA_CATALOG_AND_SELECTION.md
     DESKTOP_ARCHITECTURE.md
     LOCALIZATION.md
     ROADMAP.md

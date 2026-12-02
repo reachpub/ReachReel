@@ -252,8 +252,11 @@ Windows/桌面端待做：
 - 已完成。使用 `reachreel package` 从保留的原片画面导出封面。
 - 多平台母版预设（抖音/小红书/B站/YouTube）。
 
-### P1-7 批量与项目管理
+### P1-7 批量、素材整理与项目管理
 
+三级漏斗素材初筛与挑片（`scan` / `pick`）与 `catalog.json` 数据模型见 [素材整理与挑片](MEDIA_CATALOG_AND_SELECTION.md)，全局 CLI 输出目录与交互确认约定见 [开发文档 §5.12](DEVELOPMENT.md)。
+
+- `reachreel scan <dir>` 与 `reachreel pick <catalog_dir>`（Tier 0 极速体检、重复镜头分组、Tier 1 轻量语义索引、主题挑片与剪辑/成片交接）；
 - `reachreel batch ./videos/`；
 - 监听文件夹，自动处理新素材；
 - 项目文件（`project.json`）保存素材、文案、样式、BGM；
