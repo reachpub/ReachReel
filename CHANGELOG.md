@@ -4,11 +4,13 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 ### Added
 
-- Pick clips offline using theme, quality, and repeated-take filters. Save reusable selections and relink selected originals for copying, symlinking, or location-free editor bundles.
-- Scan mixed footage directories into a reusable technical and semantic catalog with an offline thumbnail review page, repeated-take rankings, and preserved user curation.
-- Add interactive output directory confirmation to `run` and `analyze`, with `-y/--yes` to proceed and global `-q/--quiet` to suppress routine progress.
+- Use `reachreel pick` to filter an offline catalog by theme, quality, and repeated takes, with optional local reranking. Save named selections and relink selected originals for copying, symlinking, or MP4 and MOV editing bundles with location metadata removed.
+- Use `reachreel scan` to index mixed media directories. Run technical checks without a vision model or add a local semantic skim. Reuse cached results, compare repeated takes in the offline thumbnail gallery, and keep manual curation on rescans.
+- Share interactive output directory confirmation across `run`, `analyze`, and `scan`. Use `-y/--yes` to skip confirmation and global `-q/--quiet` to suppress routine progress.
 - Export a saved workpiece comparison with its original baseline from an adjacent analysis window and require a verified material identity link when scoring it.
 - Retry a failed workpiece registration with one fixed-interval sample sequence inside the same shot.
 - Mark the workpiece comparison area during witness selection and review an alternate when the first view is obstructed.
