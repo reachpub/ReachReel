@@ -18,7 +18,7 @@ from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json
 from reachreel.pipeline.orchestrator import MANIFEST_SCHEMA_VERSION, Pipeline
 from reachreel.server import create_server
-from reachreel.server.runner import expand_stage_dependencies
+from reachreel.server.runner import _QueuedRun, expand_stage_dependencies
 
 
 def _write_wav(path: Path, seconds: float = 0.4, rate: int = 48000) -> None:
@@ -378,14 +378,17 @@ class StudioServerTest(unittest.TestCase):
         self.assertTrue(imp_res["dry_run"])
         self.assertEqual(imp_res["affected_stages"], ["render", "qa"])
 
+    def test_runner_uses_exact_output_option_for_analysis(self) -> None:
+        item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
+        args = self.state.runner._build_stage_command(item, "vlm")
+        self.assertEqual(args[-2:], ["--out", str(self.workdir)])
+
     def test_runner_cancel_queued_job_does_not_deadlock(self) -> None:
         # Hold the worker by pre-marking a queued job canceled before it runs.
         runner = self.state.runner
         with runner._lock:
             runner._canceled_jobs.add("canceled_job")
             runner._pending_ids.append("canceled_job")
-        from reachreel.server.runner import _QueuedRun
-
         runner._queue.put(_QueuedRun(job_id="canceled_job", workdir=self.workdir, stages=["qa"]))
         # Worker must process the canceled item and remain responsive without deadlocking.
         import time

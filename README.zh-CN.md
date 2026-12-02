@@ -141,8 +141,8 @@ reachreel qa output/<视频名>_<时间戳>
 reachreel licenses output/<视频名>_<时间戳>
 
 # 先看计划，再只重跑 VLM + 文案
-reachreel run video.mp4 --workdir output/<视频名>_<时间戳> --only vlm,script --dry-run
-reachreel run video.mp4 --workdir output/<视频名>_<时间戳> --only vlm,script
+reachreel run video.mp4 --out output/<video-name>_<timestamp> --only vlm,script --dry-run
+reachreel run video.mp4 --out output/<video-name>_<timestamp> --only vlm,script
 ```
 
 一键导出剪辑素材包，包含干净画面的 H.264 MP4 或 ProRes 422 MOV、独立 WAV 和 SRT，以及供 Premiere Pro、DaVinci Resolve 和 Final Cut Pro 导入的时间线 XML。剪映和 CapCut 可分别导入素材。详见[使用手册](docs/zh-CN/USER_GUIDE.md)。
@@ -196,10 +196,33 @@ ln -s "$(pwd)/skills/reachreel" ~/.claude/skills/reachreel
 
 ## 面向开发者
 
-使用 uv 安装项目和开发工具：
+在仓库根目录安装项目和开发工具。用 `uv run` 在项目虚拟环境中执行 CLI。
 
 ```bash
 uv sync --python 3.12 --extra dev
+uv run reachreel --help
+uv run reachreel doctor
+```
+
+安装 FFmpeg 后，把 `./footage` 换成本机的视频素材目录，即可试跑整理和挑片流程，无需加载模型。
+
+```bash
+uv run reachreel scan ./footage --out ./output/demo-catalog --tier0-only
+uv run reachreel pick ./output/demo-catalog --preset all --top 5
+```
+
+先查看共享缓存占用，再预览清理范围。确认后用 `uv run reachreel cache clean --yes` 清除缓存。
+
+```bash
+uv run reachreel cache info
+uv run reachreel cache clean --dry-run
+```
+
+提交改动前运行代码检查和测试。
+
+```bash
+uv run ruff check src/reachreel tests scripts
+uv run python -m unittest discover -s tests -v
 ```
 
 打包和发布版本的步骤见[发布指南](docs/zh-CN/DEVELOPMENT.md#发布)。

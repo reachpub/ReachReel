@@ -556,7 +556,7 @@ Thresholds are centralized in `QAThresholds` and populated from the `qa_*` field
 
 ### 5.12 CLI output directories and interaction
 
-All directory-creating CLI entry commands (`run`, `analyze`, and upcoming `scan`) share one output-directory, confirmation, and verbosity contract. Commands that operate on an existing directory (`script`, `tts`, `subtitle`, `mix`, `render`, `qa`, `resume`, `package`, `export`, `pick`) already receive an explicit target path and do not prompt.
+All directory-creating CLI entry commands (`run`, `analyze`, and `scan`) share one output-directory, confirmation, and verbosity contract. Commands that operate on an existing directory (`script`, `tts`, `subtitle`, `mix`, `render`, `qa`, `resume`, `package`, `export`, `pick`) already receive an explicit target path and do not prompt.
 
 #### Output directory layout and precedence
 
@@ -596,7 +596,7 @@ Keep confirmation, logging verbosity, and machine output strictly orthogonal (do
 | `--verbose` | Global | Detailed debug logging |
 | `--json` | Machine contract commands | Structured JSON on stdout; suppresses human prose logs and never blocks on `Y/n` |
 
-*(Note: unifying `run`/`analyze` from legacy `--workdir` + root-scoped `--out` to `--out` = exact directory + `--work-root` = parent root, together with `-y/--yes`, `-q/--quiet`, and interactive `Y/n` confirmation, lands as Phase A with explicit migration notes in `CHANGELOG.md`, `USER_GUIDE.md`, and `CONFIGURATION.md`; see [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md).)*
+See the [migration guidance](USER_GUIDE.md#71-reachreel-run) for legacy `--workdir` and root-scoped `--out`.
 
 ---
 
@@ -877,7 +877,7 @@ Quick run-through (no Kokoro/Whisper download; uses `say` + the TTS timeline):
 
 ```bash
 reachreel run /tmp/vf_test.mp4 \
-  --workdir /tmp/vf_work \
+  --out /tmp/vf_work \
   --tts say --asr none --no-bgm --no-burn
 ```
 
@@ -885,7 +885,7 @@ Full run-through (requires models):
 
 ```bash
 reachreel run /tmp/vf_test.mp4 \
-  --workdir /tmp/vf_work_full \
+  --out /tmp/vf_work_full \
   --bgm inputs/bgm/niagara-ambient.mp3 \
   --height 720 --fps 30
 ```

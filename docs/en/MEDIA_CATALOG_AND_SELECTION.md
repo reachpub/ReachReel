@@ -178,7 +178,7 @@ Every catalog file is written atomically via `core.util.atomic_write_json` and c
   },
   "tier1_semantic": {
     "vlm_model": "qwen3-vl:8b-instruct",
-    "prompt_version": "catalog_skim_v1",
+    "prompt_version": "catalog_skim_v2",
     "content_language": "en",
     "title": "Sunset wooden boardwalk slow push",
     "description": "Warm golden-hour slow push-in along a seaside wooden boardwalk with calm water on the right and no pedestrians.",
@@ -201,6 +201,8 @@ Every catalog file is written atomically via `core.util.atomic_write_json` and c
   }
 }
 ```
+
+Technical ratios summarize bounded sample windows recorded in `sample_windows`. `black_intervals` and `static_intervals` use source seconds. Thumbnail samples include the window start and exclude its end. `speech_present` is a speech-activity estimate and can be null when the samples are unavailable. Split entries share the source fingerprint and carry `source.start_sec` and `source.end_sec`.
 
 ### 6.2 Persistence and cache invariants
 
@@ -270,13 +272,15 @@ reachreel pick <catalog_dir> \
 Behavior:
 - Reads `catalog.json` only (seconds; no video decoding).
 - Applies deterministic structured filters (`--preset`, `--quality`, `--exclude-flags`, `--best-per-group`, `--orientation`, `--no-people`, `--has-speech/--no-speech`).
-- Matches `--theme` against `title`, `description`, `tags`, and `user_curation`; when `--rerank` is enabled (or when theme semantics need finer disambiguation), runs a single LLM/VLM ranking pass over shortlisted metadata/thumbnails and records a per-clip `selection_reason`.
+- Matches `--theme` against the saved text and paths. With `--rerank`, the LLM receives the same catalog fields and records a per-clip `selection_reason`. When combined with `--best-per-group`, the shortlist includes one eligible take per duplicate group.
 - Persists `selections/<name>.json` and updates a filtered view in `review.html`.
 - Supports four handoff targets:
   1. **Offline visual review**: inspect `review.html` in any browser.
   2. **Folder handoff**: `--symlink-to <dir>` (zero extra disk space on local volumes) or `--copy-to <dir>` (copies only selected winners off an external SD card/SSD; supports `--source-root <dir>` relink when drive paths change).
   3. **NLE handoff**: `--export-edit <dir>` reuses `media/edit_export.py` to export a unified editing bundle (Premiere Pro / DaVinci Resolve XML, FCPXML, and Jianying/CapCut assets, with optional `--format mp4|mov`).
   4. **ReachReel production handoff**: feed selected clips directly into `reachreel analyze` or `reachreel run` (Tier 2).
+
+Named selections store item identities, source bounds, filters, and reasons under `selections/`. A catalog writer holds an advisory lock during updates. Scan also checks that the catalog JSON was not edited during analysis before replacing it.
 
 ---
 

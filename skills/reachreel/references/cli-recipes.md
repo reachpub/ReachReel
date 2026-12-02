@@ -20,7 +20,7 @@ reachreel voices --json
 
 ```bash
 reachreel run video.mp4 \
-  --workdir output/clip_zh \
+  --out output/clip_zh \
   --content-language zh \
   --style-preset oral \
   --brief "Weekend indoor ski session in Shanghai" \
@@ -32,7 +32,7 @@ reachreel run video.mp4 \
 
 ```bash
 reachreel run video.mp4 \
-  --workdir output/clip_en \
+  --out output/clip_en \
   --content-language en \
   --tts kokoro \
   --voice af_heart \
@@ -44,7 +44,7 @@ reachreel run video.mp4 \
 
 ```bash
 reachreel run video.mp4 \
-  --workdir output/clip_qwen3 \
+  --out output/clip_qwen3 \
   --tts qwen3 \
   --voice Serena \
   --tts-instruct "Warm, natural, relaxed storytelling tone" \
@@ -55,7 +55,7 @@ reachreel run video.mp4 \
 
 ```bash
 reachreel run video.mp4 \
-  --workdir output/clip_clone \
+  --out output/clip_clone \
   --tts qwen3 \
   --tts-ref-audio /path/to/ref_5s.wav \
   --tts-ref-text "Exact transcript of the reference audio clip." \
@@ -67,7 +67,7 @@ reachreel run video.mp4 \
 ```bash
 # Step 1: Stop after script generation (writes scenes.json, script.json, script.md)
 reachreel run video.mp4 \
-  --workdir output/clip_edit \
+  --out output/clip_edit \
   --brief "Context about the location and people" \
   --review-script \
   --json

@@ -210,7 +210,7 @@ reachreel run /path/to/video.mp4 \
 This example shows a barista's attention to detail through how he adjusts an espresso shot. `--review-script` stops after writing the script so you can check `output/barista/script.md` before voiceover.
 
 ```bash
-reachreel run video.mp4 --workdir output/barista --content-language en --review-script \
+reachreel run video.mp4 --out output/barista --content-language en --review-script \
   --brief 'The subject is Ajie, a barista. The first shot ran faster than expected. He checked the timer, set the grinder one step finer, and pulled another shot with the same amount of coffee.' \
   --style 'Use a conversational third-person voice. Show how methodically Ajie works by describing the change he makes to the grind and what he keeps the same.'
 ```
@@ -256,8 +256,9 @@ reachreel run VIDEO [options]
 | Option | Default | Description |
 |---|---|---|
 | `VIDEO` | Required | Input video path |
-| `--workdir DIR` | Auto | Work directory; defaults to `output/<video-name>_<timestamp>` |
-| `--out DIR` | `output` | Work directory root; only takes effect when `--workdir` is not specified |
+| `--out DIR` | Auto | Use this exact work directory |
+| `--work-root DIR` | Configured root or `output` | Create a named job directory under this root |
+| `-y`, `--yes` | Off | Skip confirmation for the default output directory |
 | `--config FILE` | None | TOML configuration file |
 | `--bgm FILE` | Random | Specific BGM file |
 | `--bgm-dir DIR` | `inputs/bgm` | BGM directory |
@@ -300,23 +301,28 @@ reachreel run VIDEO [options]
 | `--force` | Off | Regenerate the selected stages and bypass work directory and shared cache reads |
 | `--no-resume` | Off | Do not reuse scenes/script, but keep the VLM/TTS cache |
 | `--verbose` | Off | Debug logging |
+| `-q`, `--quiet` | Off | Hide routine progress logs and keep warnings, errors, and results |
 
 > Global options: `--lang en|zh-CN` switches the CLI language; `--content-language zh|en` switches narration/subtitle language. They are independent. `--cache-dir DIR` and `--no-cache` control the shared cache.
+
+`run` and `analyze` accept either `--out DIR` or `--work-root DIR`. When neither flag nor an explicit `work_root` is set, the CLI uses `<CWD>/output/<video_stem>_<YYYYMMDD_HHMMSS>`. In a terminal it shows both paths and asks for confirmation. The default answer is no when the output is inside the input video's directory. `--yes` skips the prompt. Pipes, CI, `--json`, and `run --dry-run` proceed without a prompt. `--quiet` and `--verbose` are mutually exclusive.
+
+For scripts written before this change, replace root-scoped `--out DIR` with `--work-root DIR`. Replace `--workdir DIR` with `--out DIR` to keep using the same exact directory. `--workdir` remains a deprecated alias.
 
 Common patterns:
 
 ```bash
 # First confirm which stages would run
-reachreel run video.mp4 --workdir output/xxx --only vlm,script --dry-run
+reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
 
 # Redo VLM + script only, without re-voicing
-reachreel run video.mp4 --workdir output/xxx --only vlm,script
+reachreel run video.mp4 --out output/xxx --only vlm,script
 
 # Redo subtitles and the final render only
-reachreel run video.mp4 --workdir output/xxx --only subtitles,mix,render
+reachreel run video.mp4 --out output/xxx --only subtitles,mix,render
 
 # Generate the script, review script.md, then continue in one command
-reachreel run video.mp4 --workdir output/xxx --review-script
+reachreel run video.mp4 --out output/xxx --review-script
 # edit output/xxx/script.json, then:
 reachreel resume output/xxx
 
@@ -341,7 +347,7 @@ When a window contains an abrupt edit or a dissolve, `analyze` checks the source
 `visibility.camera_only_motion`, when present, gives a measured source interval where the tracked subject's screen displacement follows the camera. The analysis and narration use that check when reviewing untimed movement claims about the tracked subject.
 
 ```bash
-reachreel analyze video.mp4 --workdir output/analysis
+reachreel analyze video.mp4 --out output/analysis
 ```
 
 `scenes.json` records decoded source timestamps in `frame_times`, in the same order as `frames` after deduplication. `timed_actions` lists candidate changes reported by the model. Each item contains `text`, source seconds `start` and `end`, and 1-based evidence frame numbers `from_frame` and `to_frame`. Check both frames or play the interval to confirm the action. Run `analyze` again to add this evidence to an older job.
@@ -542,7 +548,7 @@ reachreel cache clean --yes
 Disable the shared cache for one run with the global flag before the subcommand:
 
 ```bash
-reachreel --no-cache run video.mp4 --workdir output/xxx
+reachreel --no-cache run video.mp4 --out output/xxx
 reachreel --cache-dir /tmp/rr-cache run video.mp4
 ```
 
@@ -560,6 +566,58 @@ reachreel status output/xxx --json
 `--json` emits a machine-readable report containing `complete`, `video`, `settings`, `script_edited`, `stages`, `artifacts`, `quality_flags`, `qa`, `next_stage`, and `next_command`. This is useful for scripting and AI coding agents resuming or troubleshooting an existing job.
 
 ---
+
+### 7.10 `reachreel scan`
+
+Use `scan` to review a directory of original footage before choosing clips for editing.
+
+```bash
+reachreel scan ~/Footage/Trip --tier0-only
+reachreel scan ~/Footage/Trip --work-root ~/Editing --content-language en
+```
+
+Open `review.html` in the catalog directory to compare timed thumbnails, defect flags, repeated takes, and semantic summaries. The page works offline. ReachReel reads the original media without modifying it, skips photos, and marks short videos paired with a same-stem photo as Live Photo companions.
+
+| Option | Behavior |
+|---|---|
+| `--out DIR` | Use this exact catalog directory |
+| `--work-root DIR` | Store the catalog in `DIR/catalogs/<source_name>/`. The built-in root is `<CWD>/output` |
+| `--in-place` | Store the catalog in `<source_dir>/.reachreel/`. This is an explicit write to the source volume |
+| `--tier0-only` | Measure picture quality and sample audio activity without consulting Ollama |
+| `--include-live-photos` | Include Live Photo companions in the semantic pass when they meet its minimum picture requirements |
+| `--long-clip-split-seconds N` | Optionally index scenes inside clips longer than `N` seconds. The default is one entry per video |
+| `--content-language zh\|en`, `--vlm-model MODEL` | Choose the semantic description language and Ollama model |
+| `--force` | Refresh cached analysis while preserving `user_curation` in `catalog.json` |
+| `-y`, `-q`, `--json` | Skip confirmation, hide routine logs, or return paths and scan counts as JSON, respectively |
+
+Without `--tier0-only`, ReachReel asks the local vision model once for each uncached eligible clip or scene. A request timeout or temporary server error leaves that clip's technical results available and scanning continues with later clips. `catalog.json` stores sampled black and stationary intervals on the source clock. The speech indicator estimates speech-like activity in sampled audio. Reuse the same catalog directory to retain cached results after a filename change.
+
+### 7.11 `reachreel pick`
+
+Query a saved catalog even after disconnecting the source drive. Open `review.html` to see each saved selection and the reasons beside its thumbnails. The default result is `selections/selection.json`. Use `--name` to keep multiple selections.
+
+```bash
+reachreel pick ~/Editing/catalogs/Trip --theme "sunset seaside" --best-per-group --top 12 --name sunset
+reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-root /Volumes/TravelSSD/Trip \
+  --copy-to ~/Editing/shortlist --export-edit ~/Editing/bundle --format mov
+```
+
+| Option | Behavior |
+|---|---|
+| `--theme TEXT` | Match catalog text and paths. English terms match whole words, and Chinese queries can omit spaces |
+| `--preset broll\|vlog\|all` | Apply stricter technical screening for B-roll by default, tolerate more handheld or static shots for vlogs, or skip the preset thresholds with `all` |
+| `--quality pick\|keep\|all` | Restrict to an exact recommendation tier or keep all tiers, including unclassified items |
+| `--exclude-flags FLAGS` | Exclude specified flags such as `blurry,severe_shake,too_short` |
+| `--best-per-group`, `--top N` | Choose the highest-ranked eligible take per repeated-take group and cap the final count |
+| `--orientation vertical\|horizontal`, `--no-people` | Match display orientation or require a saved summary that found no people |
+| `--has-speech`, `--no-speech` | Filter by the saved speech estimate. Unknown values match neither flag |
+| `--rerank` | Rank up to 24 candidates using saved metadata. With `--best-per-group`, shortlist one take per group before ranking. If the model is unavailable, use the regular filters |
+
+Human `user_curation` takes priority over the model recommendation, and a human rejection excludes the item. Live Photo companions stay out unless the catalog was scanned with `--include-live-photos`.
+
+`--symlink-to DIR` links originals. `--copy-to DIR` copies them. Both preserve relative paths and hand off each original once when multiple segments are selected. Pass `--source-root DIR` after remounting the footage. ReachReel checks the content fingerprint, including when it needs to locate a renamed file under that root.
+
+`--export-edit DIR` encodes each selected clip or segment, preserves source sound when present, and strips location metadata. Its `timeline.xml` is for Premiere Pro and DaVinci Resolve, and `timeline.fcpxml` is for Final Cut Pro. You can import the individual files under `clips/` into Jianying or CapCut. The default format is MP4 (H.264/AAC). MOV uses ProRes 422 and PCM. Each handoff destination must be a new or empty directory outside the source tree. Use a plain `pick` to browse without opening or decoding any source video.
 
 ## 8. Output directory
 
@@ -669,7 +727,7 @@ The work directory remembers this choice for `resume` and `tune --apply`. Run `r
 There is currently no dedicated "subtitles only" command. You can:
 
 ```bash
-reachreel analyze video.mp4 --workdir output/analysis
+reachreel analyze video.mp4 --out output/analysis
 ```
 
 and then write an SRT yourself based on `scenes.json`, or run a pass with `subtitle_text="asr"`. A `--subtitle-only` option will be added later.
@@ -694,10 +752,10 @@ Use `--review-script` to get a `script.md` preview. The start and end columns es
 output/xxx/script.json
 ```
 
-Save your `text` changes, then rerun the same command with the same `--workdir`.
+Save your `text` changes, then rerun the same command with the same `--out`.
 
 ```bash
-reachreel run video.mp4 --workdir output/xxx
+reachreel run video.mp4 --out output/xxx
 ```
 
 The program will:
@@ -742,7 +800,7 @@ reachreel render output/xxx
 ### 10.3 Redo everything
 
 ```bash
-reachreel run video.mp4 --workdir output/xxx --force
+reachreel run video.mp4 --out output/xxx --force
 ```
 
 This re-extracts frames, re-runs VLM, rewrites the script, re-voices, and re-renders. VLM and TTS bypass cache reads in both the work directory and the shared cache.
@@ -750,7 +808,7 @@ This re-extracts frames, re-runs VLM, rewrites the script, re-voices, and re-ren
 ### 10.4 Redo scenes/script only, keep VLM
 
 ```bash
-reachreel run video.mp4 --workdir output/xxx --no-resume
+reachreel run video.mp4 --out output/xxx --no-resume
 ```
 
 This re-detects scenes and rewrites the script, but the VLM cache and TTS cache can still hit.
@@ -839,7 +897,7 @@ A tail suggestion after a confirmed placement or release can include `evidence.c
 Check `quality_flags` in `analyze --json` or `status --json` when automating the workflow. `vlm.review_incomplete` means a visual review for the reported scene exhausted its retries. You can inspect its confirmed evidence or use it in narration. Cut suggestions skip that scene until a new analysis completes the review.
 
 ```bash
-reachreel analyze input.mp4 --workdir output/my-job --suggest-cuts --json
+reachreel analyze input.mp4 --out output/my-job --suggest-cuts --json
 reachreel tune output/my-job --suggest-cuts --json > cut-preview.json
 reachreel evidence output/my-job --cut-preview cut-preview.json --cut-id head --json
 reachreel tune output/my-job --cut-preview cut-preview.json --accept-cut head --dry-run --json
@@ -912,7 +970,7 @@ To draft publishing assets for an existing analyzed job or as part of a new run,
 ```bash
 reachreel package output/my-job
 reachreel package output/my-job --content-language en --json
-reachreel run video.mp4 --workdir output/my-job --package
+reachreel run video.mp4 --out output/my-job --package
 ```
 
 The package lives under `publish/<draft-id>/` inside the work directory. `cover.jpg` is a still sampled from the source ranges kept by the saved cuts, or from the full source if there are no cuts. ReachReel ranks sample frames for sharpness and exposure, then uses saved scene evidence to pick one that represents the subject of the draft. `metadata.json` records the cover's source timestamp and scene ID when available. It also includes two or three title options and an editable description drafted from the saved scene evidence and `--brief` using the configured Ollama text model. Review the copy and cover before publishing.
@@ -1040,7 +1098,7 @@ It still runs; the program skips ambient audio and mixes only narration + BGM. `
 
 Confirm that:
 
-- you used the same `--workdir`;
+- you used the same `--out`;
 - you did not add `--force`;
 - the script/models/voice did not change (a change triggers a new TTS or VLM run).
 

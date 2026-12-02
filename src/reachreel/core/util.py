@@ -30,17 +30,17 @@ _NOISY_LOGGERS = (
 )
 
 
-def setup_logging(verbose: bool = False) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
+def setup_logging(verbose: bool = False, *, quiet: bool = False) -> None:
+    level = logging.WARNING if quiet else logging.DEBUG if verbose else logging.INFO
     logging.basicConfig(
         level=level,
         format="%(asctime)s  %(levelname)-5s  %(message)s",
         datefmt="%H:%M:%S",
         stream=sys.stderr,
     )
-    if not verbose:
-        for name in _NOISY_LOGGERS:
-            logging.getLogger(name).setLevel(logging.WARNING)
+    logging.getLogger().setLevel(level)
+    for name in _NOISY_LOGGERS:
+        logging.getLogger(name).setLevel(logging.NOTSET if verbose else logging.WARNING)
 
 
 def display_width(text: str) -> int:

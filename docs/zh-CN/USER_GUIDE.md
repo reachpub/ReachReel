@@ -212,7 +212,7 @@ reachreel run /path/to/video.mp4 \
 下面的例子通过咖啡师调整萃取的过程，体现他做事细致。加上 `--review-script`，生成脚本后会暂停，可以先在 `output/barista/script.md` 里看旁白，再配音。
 
 ```bash
-reachreel run video.mp4 --workdir output/barista --content-language zh --review-script \
+reachreel run video.mp4 --out output/barista --content-language zh --review-script \
   --brief '主角是咖啡师阿杰。第一杯萃取得比预期快。他看了眼计时器，把研磨调细一格，用同样的粉量再试一杯。' \
   --style '用自然口语做第三人称解说。讲清阿杰怎么调整研磨、哪些条件保持原样，通过这些细节体现他做事细致。'
 ```
@@ -258,8 +258,9 @@ reachreel run VIDEO [options]
 | 参数 | 默认 | 说明 |
 |---|---|---|
 | `VIDEO` | 必填 | 输入视频路径 |
-| `--workdir DIR` | 自动 | 指定工作目录；默认 `output/<视频名>_<时间戳>` |
-| `--out DIR` | `output` | 工作目录根；仅在未指定 `--workdir` 时生效 |
+| `--out DIR` | 自动 | 使用此精确工作目录 |
+| `--work-root DIR` | 配置值或 `output` | 在此父目录下创建自动命名的工作目录 |
+| `-y`、`--yes` | 关 | 跳过默认输出目录的确认 |
 | `--config FILE` | 无 | TOML 配置文件 |
 | `--bgm FILE` | 随机 | 指定 BGM 文件 |
 | `--bgm-dir DIR` | `inputs/bgm` | BGM 目录 |
@@ -302,23 +303,28 @@ reachreel run VIDEO [options]
 | `--force` | 关 | 重新生成选中的阶段，跳过工作目录缓存和共享缓存的读取 |
 | `--no-resume` | 关 | 不复用场景/解说，但保留 VLM/TTS 缓存 |
 | `--verbose` | 关 | 调试日志 |
+| `-q`、`--quiet` | 关 | 隐藏常规进度日志，保留警告、错误和结果 |
 
 > 全局选项：`--lang en|zh-CN` 切换 CLI 语言；`--content-language zh|en` 切换旁白/字幕语言。两者互相独立。`--cache-dir DIR` 与 `--no-cache` 控制共享缓存。
+
+`run` 和 `analyze` 的 `--out DIR` 与 `--work-root DIR` 互斥。两者均未传入且配置未显式设置 `work_root` 时，CLI 使用 `<CWD>/output/<video_stem>_<YYYYMMDD_HHMMSS>`。在终端中会显示源路径和目标路径并请求确认。如果输出位于原视频所在的目录内，默认拒绝。`--yes` 可跳过确认。管道、CI、`--json` 和 `run --dry-run` 均直接执行。`--quiet` 和 `--verbose` 互斥。
+
+迁移旧脚本时，用 `--work-root DIR` 替换原先指向父目录的 `--out DIR`，用 `--out DIR` 替换指向精确目录的 `--workdir DIR`。`--workdir` 仍可作为弃用别名。
 
 常用：
 
 ```bash
 # 先确认会跑哪些阶段
-reachreel run video.mp4 --workdir output/xxx --only vlm,script --dry-run
+reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
 
 # 只重做 VLM + 文案，不重新配音
-reachreel run video.mp4 --workdir output/xxx --only vlm,script
+reachreel run video.mp4 --out output/xxx --only vlm,script
 
 # 只重做字幕和成片
-reachreel run video.mp4 --workdir output/xxx --only subtitles,mix,render
+reachreel run video.mp4 --out output/xxx --only subtitles,mix,render
 
 # 先出脚本，人工确认 script.md 后一键续跑
-reachreel run video.mp4 --workdir output/xxx --review-script
+reachreel run video.mp4 --out output/xxx --review-script
 # 编辑 output/xxx/script.json 后：
 reachreel resume output/xxx
 
@@ -343,7 +349,7 @@ reachreel run video.mp4 --content-language en --tts-language en-GB --voice bf_em
 若有 `visibility.camera_only_motion`，其中会列出与镜头移动一致的主体画面位移及实测原片区间。分析和旁白用这项测量复核缺少时间证据的主体移动表述。
 
 ```bash
-reachreel analyze video.mp4 --workdir output/analysis
+reachreel analyze video.mp4 --out output/analysis
 ```
 
 `scenes.json` 的 `frame_times` 记录解码后实际对应的原片时间，顺序与去重后的 `frames` 一致。`timed_actions` 列出模型报告的候选变化，每项含 `text`、原片秒数 `start` 和 `end`，以及从 1 起算的证据帧编号 `from_frame` 和 `to_frame`。可打开两帧或播放这段原片确认动作。旧任务重新运行 `analyze` 即可补充这类证据。
@@ -544,7 +550,7 @@ reachreel cache clean --yes
 单次运行关闭共享缓存（全局参数放在子命令前面）：
 
 ```bash
-reachreel --no-cache run video.mp4 --workdir output/xxx
+reachreel --no-cache run video.mp4 --out output/xxx
 reachreel --cache-dir /tmp/rr-cache run video.mp4
 ```
 
@@ -562,6 +568,58 @@ reachreel status output/xxx --json
 加 `--json` 会输出机器可读的结构化报告（包含 `complete`、`video`、`settings`、`script_edited`、`stages`、`artifacts`、`quality_flags`、`qa`、`next_stage` 与 `next_command`），适合脚本集成或让 Codex 等 AI Agent 接续与排查已有任务。
 
 ---
+
+### 7.10 `reachreel scan`
+
+剪辑前用 `scan` 为原始素材目录建索引。
+
+```bash
+reachreel scan ~/Footage/Trip --tier0-only
+reachreel scan ~/Footage/Trip --work-root ~/Editing --content-language en
+```
+
+打开索引目录中的 `review.html`，即可按时间核对缩略图、画质标记、重复镜头和语义速览。审片页支持离线打开。ReachReel 只读原片，自动跳过照片，并把与照片同名的短视频标为实况伴生视频。
+
+| 参数 | 行为 |
+|---|---|
+| `--out DIR` | 使用此精确索引目录 |
+| `--work-root DIR` | 将索引写入 `DIR/catalogs/<source_name>/`。内置父目录为 `<CWD>/output` |
+| `--in-place` | 将索引写入 `<source_dir>/.reachreel/`，显式写入源盘 |
+| `--tier0-only` | 只做画质体检和音频活动取样，无需 Ollama |
+| `--include-live-photos` | 将满足基础画面要求的实况伴生视频纳入语义速览 |
+| `--long-clip-split-seconds N` | 对超过 `N` 秒的视频按场景建索引。默认每个视频对应一条记录 |
+| `--content-language zh\|en`、`--vlm-model MODEL` | 设置语义描述语言和 Ollama 模型 |
+| `--force` | 刷新分析缓存，保留 `catalog.json` 中的 `user_curation` |
+| `-y`、`-q`、`--json` | 分别跳过确认、隐藏常规日志和以 JSON 返回路径和扫描计数 |
+
+未指定 `--tier0-only` 时，ReachReel 对每条符合条件且未命中缓存的视频或场景调用一次本地视觉模型。单条速览请求超时或服务暂时出错时，该条的技术体检结果仍然可用，扫描会继续处理后续素材。`catalog.json` 按原片时间记录抽样发现的黑场和静止区间。语音指标估算采样音频中是否存在类似语音的活动。素材改名后，使用同一索引目录即可复用结果。
+
+### 7.11 `reachreel pick`
+
+断开素材盘后也可查询已保存的索引。打开 `review.html`，可按选片结果查看入选缩略图和理由。默认结果路径为 `selections/selection.json`，用 `--name` 保存多组选片。
+
+```bash
+reachreel pick ~/Editing/catalogs/Trip --theme "sunset seaside" --best-per-group --top 12 --name sunset
+reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-root /Volumes/TravelSSD/Trip \
+  --copy-to ~/Editing/shortlist --export-edit ~/Editing/bundle --format mov
+```
+
+| 参数 | 行为 |
+|---|---|
+| `--theme TEXT` | 匹配索引文本与素材路径。英文按完整单词匹配，中文查询可省略空格 |
+| `--preset broll\|vlog\|all` | 默认 `broll` 对空镜的画质要求更严，`vlog` 容许更多手持和静止镜头，`all` 跳过预设阈值 |
+| `--quality pick\|keep\|all` | 精确匹配推荐档位，或保留所有档位和未分档素材 |
+| `--exclude-flags FLAGS` | 排除指定画质标记，如 `blurry,severe_shake,too_short` |
+| `--best-per-group`、`--top N` | 每组保留符合条件的最佳镜头，并限制最终选片数量 |
+| `--orientation vertical\|horizontal`、`--no-people` | 按显示方向筛选，或仅保留语义速览确认无人的素材 |
+| `--has-speech`、`--no-speech` | 按索引中的语音活动估计筛选。未知值不会入选这两类 |
+| `--rerank` | 用本地语言模型精排最多 24 条候选。与 `--best-per-group` 同用时，先按组各取一个镜头。模型不可用时继续使用常规筛选 |
+
+人工 `user_curation` 优先于模型推荐。人工标记为排除的片段不会入选。扫描时传入 `--include-live-photos` 后，实况伴生视频才会进入默认候选。
+
+`--symlink-to DIR` 为原片创建软链接，`--copy-to DIR` 复制原片。两种方式均保留相对路径，同一原片有多段入选时也只交接一次。素材盘重新挂载后，传入 `--source-root DIR` 重连。ReachReel 会核对内容指纹，也可在该目录下定位已改名的原片。
+
+`--export-edit DIR` 将入选视频或分段编码为统一规格，有原声时保留，并清除位置元数据。`timeline.xml` 可用于 Premiere Pro 和 DaVinci Resolve，`timeline.fcpxml` 可用于 Final Cut Pro；剪映或 CapCut 可直接导入 `clips/` 下的素材文件。默认 MP4 使用 H.264/AAC，MOV 使用 ProRes 422 和 PCM。交接目录须为源素材树之外的新目录或空目录。只运行挑片时，全程无需打开或解码原片。
 
 ## 8. 输出目录
 
@@ -671,7 +729,7 @@ reachreel run video.mp4 --no-bgm
 目前没有单独的“只出字幕”命令；可以：
 
 ```bash
-reachreel analyze video.mp4 --workdir output/analysis
+reachreel analyze video.mp4 --out output/analysis
 ```
 
 然后基于 `scenes.json` 自己写 SRT，或用 `subtitle_text="asr"` 跑一遍。后续会加 `--subtitle-only`。
@@ -696,10 +754,10 @@ CRF 越大文件越小、画质越低。默认 18，建议 20–23。
 output/xxx/script.json
 ```
 
-修改 `text` 并保存，再指定同一个 `--workdir` 运行。
+修改 `text` 并保存，再指定同一个 `--out` 运行。
 
 ```bash
-reachreel run video.mp4 --workdir output/xxx
+reachreel run video.mp4 --out output/xxx
 ```
 
 程序会：
@@ -744,7 +802,7 @@ reachreel render output/xxx
 ### 10.3 全部重做
 
 ```bash
-reachreel run video.mp4 --workdir output/xxx --force
+reachreel run video.mp4 --out output/xxx --force
 ```
 
 会重新抽帧、分析画面、写稿、配音和渲染。VLM 和 TTS 会跳过工作目录及共享缓存的读取。
@@ -752,7 +810,7 @@ reachreel run video.mp4 --workdir output/xxx --force
 ### 10.4 只重做场景/文案，保留 VLM
 
 ```bash
-reachreel run video.mp4 --workdir output/xxx --no-resume
+reachreel run video.mp4 --out output/xxx --no-resume
 ```
 
 会重新检测镜头、重新写稿，但 VLM 缓存和 TTS 缓存仍可命中。
@@ -841,7 +899,7 @@ reachreel tune output/my-job --undo --apply
 自动化调用时可检查 `analyze --json` 或 `status --json` 的 `quality_flags`。`vlm.review_incomplete` 表示该场景的画面复核已耗尽重试。已有的确认依据仍可回查或用于旁白。裁剪建议会跳过该场景，直到重新分析完成复核。
 
 ```bash
-reachreel analyze input.mp4 --workdir output/my-job --suggest-cuts --json
+reachreel analyze input.mp4 --out output/my-job --suggest-cuts --json
 reachreel tune output/my-job --suggest-cuts --json > cut-preview.json
 reachreel evidence output/my-job --cut-preview cut-preview.json --cut-id head --json
 reachreel tune output/my-job --cut-preview cut-preview.json --accept-cut head --dry-run --json
@@ -914,7 +972,7 @@ reachreel serve output/my-job --port 8760 --open
 ```bash
 reachreel package output/my-job
 reachreel package output/my-job --content-language en --json
-reachreel run video.mp4 --workdir output/my-job --package
+reachreel run video.mp4 --out output/my-job --package
 ```
 
 素材包保存在工作目录下的 `publish/<draft-id>/`。有裁剪清单时，`cover.jpg` 从保留的原片区间抽取，否则从整段原片抽取。ReachReel 按清晰度和曝光对候选帧排序，再根据保存的镜头证据选择体现文案主体的封面。`metadata.json` 记录所选封面帧的原片时间和可用的镜头 ID。该文件还包括两个或三个备选标题和一段可编辑的简介，由配置的 Ollama 文本模型根据保存的镜头证据和 `--brief` 撰写。发布前请检查封面和文案。
@@ -1042,7 +1100,7 @@ ffprobe -v error -select_streams v:0 -show_entries stream=width,height:stream_si
 
 确认：
 
-- 用了同一个 `--workdir`；
+- 用了同一个 `--out`；
 - 没有加 `--force`；
 - 文案/模型/音色没变（变了会重新 TTS 或 VLM）。
 

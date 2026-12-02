@@ -4,18 +4,20 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 from .. import __version__
 from ..core.config import CUT_COMPLETIONS, STYLE_PRESETS, Settings
-from ..core.util import read_json, setup_logging
+from ..core.util import LOG, read_json, setup_logging
+from ..domain.catalog import DEFECT_FLAGS, PRESETS, PickOptions
 from ..domain.cuts import parse_ranges, parse_timestamp
 from ..i18n import current_language, negotiate_language, set_language, supported_languages, t
 from ..pipeline.orchestrator import (
@@ -67,6 +69,7 @@ def _print_cut_suggestions(result: dict[str, Any]) -> None:
 
 
 def _overrides(args: argparse.Namespace) -> dict:
+    work_root = getattr(args, "work_root", None)
     return {
         "content_language": getattr(args, "content_language", None),
         "ollama_url": getattr(args, "ollama_url", None),
@@ -120,7 +123,7 @@ def _overrides(args: argparse.Namespace) -> dict:
         "ambient_volume": getattr(args, "ambient_volume", None),
         "ambient_duck_db": getattr(args, "ambient_duck_db", None),
         "target_lufs": getattr(args, "target_lufs", None),
-        "work_root": getattr(args, "out", None),
+        "work_root": str(work_root) if work_root is not None else None,
         "burn_subtitles": False if getattr(args, "no_burn", False) else None,
         "cache_dir": getattr(args, "cache_dir", None),
         "cache_enabled": False if getattr(args, "no_cache", None) else None,
@@ -128,7 +131,7 @@ def _overrides(args: argparse.Namespace) -> dict:
 
 
 def _settings(args: argparse.Namespace) -> Settings:
-    config = Path(args.config) if getattr(args, "config", None) else None
+    config = Path(args.config).expanduser() if getattr(args, "config", None) else None
     return Settings.load(config, _overrides(args))
 
 
@@ -150,7 +153,7 @@ def _workdir_context(
     if not video_raw or (require_source and not video.is_file()):
         parser.error(t("error.workdir_no_video", workdir=workdir))
 
-    config = Path(args.config) if getattr(args, "config", None) else None
+    config = Path(args.config).expanduser() if getattr(args, "config", None) else None
     old_settings = manifest.get("settings") or {}
     snapshot = manifest.get("settings_snapshot") or {}
     render_settings = manifest.get("render_settings") or {}
@@ -171,22 +174,105 @@ def _workdir_context(
     return video, settings, manifest
 
 
-def _source_context(args: argparse.Namespace, parser: argparse.ArgumentParser) -> tuple[Settings, dict]:
+def _resolve_output_dir(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    settings: Settings,
+    source: Path,
+    default_subdir: Path,
+    *,
+    preview: Callable[[Path], str] | None = None,
+) -> Path:
+    """Resolve and authorize an entry command destination without creating it."""
+    explicit = args.out or getattr(args, "legacy_workdir", None)
+    if getattr(args, "legacy_workdir", None) and not args.json:
+        print(t("output.legacy_workdir"), file=sys.stderr)
+    if getattr(args, "in_place", False):
+        explicit = source / ".reachreel"
+        if explicit.is_symlink():
+            parser.error(t("output.escape", path=explicit.resolve(), root=source))
+    fallback = explicit is None and args.work_root is None and not settings.work_root_configured
+    if explicit is not None:
+        output = explicit.expanduser().resolve()
+    else:
+        root = Path(settings.work_root).expanduser().resolve()
+        output = (root / default_subdir).resolve()
+        if not output.is_relative_to(root):
+            parser.error(t("output.escape", path=output, root=root))
+    if getattr(args, "dry_run", False):
+        return output
+
+    parent = output.parent
+    while not parent.exists():
+        parent = parent.parent
+    if (not parent.is_dir() or not os.access(parent, os.W_OK | os.X_OK)
+            or (output.exists() and (
+                not output.is_dir() or not os.access(output, os.W_OK | os.X_OK)
+            ))):
+        parser.error(t("output.unwritable", path=output))
+    if fallback:
+        source_dir = source if source.is_dir() else source.parent
+        inside_source = output.is_relative_to(source_dir)
+        if inside_source and not args.json:
+            print(t("output.inside_source"), file=sys.stderr)
+        automated = os.environ.get("CI", "").lower() not in {"", "0", "false"} or bool(
+            os.environ.get("CODEX_SANDBOX")
+        )
+        if not (automated or args.json or args.yes) and sys.stdin.isatty():
+            print(t("output.source", source=source), file=sys.stderr)
+            if preview is not None:
+                print(preview(output), file=sys.stderr)
+            print(t("output.destination", path=output), file=sys.stderr)
+            print(t("output.confirm", choices="[y/N]" if inside_source else "[Y/n]"),
+                  file=sys.stderr, end=" ", flush=True)
+            try:
+                answer = input().strip().lower()
+            except EOFError:
+                answer = "no"
+            if answer not in {"y", "yes"} and (answer or inside_source):
+                parser.exit(1, t("output.cancelled") + "\n")
+        elif not args.json:
+            LOG.info(t("output.destination", path=output))
+    return output
+
+
+def _source_context(
+    args: argparse.Namespace, parser: argparse.ArgumentParser
+) -> tuple[Path, Settings, dict]:
+    args.video = args.video.expanduser().resolve()
     if not args.video.is_file():
         parser.error(t("error.video_not_found", video=args.video))
-    if args.workdir and any(
-        (args.workdir / name).is_file() for name in ("manifest.json", "scenes.json")
-    ):
-        video, settings, manifest = _workdir_context(args.workdir, args, parser)
-        if video.resolve() != args.video.resolve():
+    settings = _settings(args)
+    workdir = _resolve_output_dir(
+        args, parser, settings, args.video, Path(Pipeline.default_workdir_name(args.video))
+    )
+    inputs = [workdir / name for name in ("manifest.json", "scenes.json")]
+    if any(not path.resolve().is_relative_to(workdir) for path in inputs):
+        parser.error(t("output.escape", path=workdir, root=workdir))
+    if any(path.is_file() for path in inputs):
+        video, settings, manifest = _workdir_context(workdir, args, parser)
+        if video.resolve() != args.video:
             parser.error(t("error.workdir_other_video", video=video, current=args.video))
-        return settings, manifest
-    return _settings(args), {}
+        return workdir, settings, manifest
+    return workdir, settings, {}
+
+
+def _add_output_flags(
+    p: argparse.ArgumentParser, *, legacy: bool = False, in_place: bool = False,
+) -> None:
+    targets = p.add_mutually_exclusive_group()
+    targets.add_argument("--out", type=Path, help=t("cli.output_dir"))
+    targets.add_argument("--work-root", type=Path, help=t("cli.output_work_root"))
+    if legacy:
+        targets.add_argument("--workdir", dest="legacy_workdir", type=Path, help=t("cli.workdir"))
+    if in_place:
+        targets.add_argument("--in-place", action="store_true", help=t("catalog.in_place"))
+    p.add_argument("-y", "--yes", action="store_true", help=t("cli.yes"))
 
 
 def _add_global_flags(p: argparse.ArgumentParser) -> None:
     """Allow global flags after subcommands without overriding pre-subcommand values."""
-    p.add_argument("--verbose", action="store_true", default=argparse.SUPPRESS, help=t("cli.verbose"))
+    _add_logging_flags(p, default=argparse.SUPPRESS)
     p.add_argument(
         "--lang",
         choices=list(supported_languages()),
@@ -202,6 +288,12 @@ def _add_global_flags(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_logging_flags(p: argparse.ArgumentParser, *, default: bool | str) -> None:
+    verbosity = p.add_mutually_exclusive_group()
+    verbosity.add_argument("--verbose", action="store_true", default=default, help=t("cli.verbose"))
+    verbosity.add_argument("-q", "--quiet", action="store_true", default=default, help=t("cli.quiet"))
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="reachreel",
@@ -210,7 +302,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"reachreel {__version__}")
-    parser.add_argument("--verbose", action="store_true", help=t("cli.verbose"))
+    _add_logging_flags(parser, default=False)
     parser.add_argument(
         "--lang",
         choices=list(supported_languages()),
@@ -347,8 +439,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     run_general = run.add_argument_group(t("cli.group_general"))
     run_general.add_argument("--config", help=t("cli.config"))
-    run_general.add_argument("--workdir", type=Path, default=None, help=t("cli.workdir"))
-    run_general.add_argument("--out", default=None, help=t("cli.out"))
+    _add_output_flags(run_general, legacy=True)
     run_general.add_argument(
         "--content-language",
         choices=["zh", "en"],
@@ -419,13 +510,51 @@ def build_parser() -> argparse.ArgumentParser:
     analyze = sub.add_parser("analyze", help=t("cli.analyze"))
     add_common_models(analyze)
     analyze.add_argument("video", type=Path, help=t("cli.video"))
-    analyze.add_argument("--workdir", type=Path, default=None, help=t("cli.workdir"))
-    analyze.add_argument("--out", default=None, help=t("cli.out"))
+    _add_output_flags(analyze, legacy=True)
     analyze.add_argument("--force", action="store_true", help=t("cli.force"))
     analyze.add_argument("--cut-completion", choices=CUT_COMPLETIONS, help=t("cli.cut_completion"))
     analyze.add_argument("--suggest-cuts", action="store_true", help=t("cli.suggest_cuts"))
     analyze.add_argument("--json", action="store_true", help=t("cli.json"))
     _add_global_flags(analyze)
+
+    scan = sub.add_parser("scan", help=t("catalog.scan"))
+    scan.add_argument("source_dir", type=Path, help=t("catalog.source_dir"))
+    scan.add_argument("--config", help=t("cli.config"))
+    _add_output_flags(scan, in_place=True)
+    scan.add_argument("--tier0-only", action="store_true", help=t("catalog.tier0_only"))
+    scan.add_argument("--include-live-photos", action="store_true", help=t("catalog.include_live_photos"))
+    scan.add_argument("--long-clip-split-seconds", type=float, help=t("catalog.split_seconds"))
+    scan.add_argument("--content-language", choices=["zh", "en"], default=argparse.SUPPRESS,
+                      help=t("cli.content_language"))
+    scan.add_argument("--vlm-model", help=t("cli.vlm_model"))
+    scan.add_argument("--force", action="store_true", help=t("catalog.force"))
+    scan.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(scan)
+
+    pick = sub.add_parser("pick", help=t("catalog.pick"))
+    pick.add_argument("catalog_dir", type=Path, help=t("catalog.catalog_dir"))
+    pick.add_argument("--config", help=t("cli.config"))
+    pick.add_argument("--theme", default="", help=t("catalog.theme"))
+    pick.add_argument("--preset", choices=PRESETS, default="broll", help=t("catalog.preset"))
+    pick.add_argument("--quality", choices=("pick", "keep", "all"), default="all", help=t("catalog.quality"))
+    pick.add_argument("--exclude-flags", default="", help=t("catalog.exclude_flags"))
+    pick.add_argument("--best-per-group", action="store_true", help=t("catalog.best_per_group"))
+    pick.add_argument("--orientation", choices=("vertical", "horizontal"), help=t("catalog.orientation"))
+    pick.add_argument("--no-people", action="store_true", help=t("catalog.no_people"))
+    speech = pick.add_mutually_exclusive_group()
+    speech.add_argument("--has-speech", dest="speech", action="store_true", default=None, help=t("catalog.has_speech"))
+    speech.add_argument("--no-speech", dest="speech", action="store_false", help=t("catalog.no_speech"))
+    pick.add_argument("--top", type=int, help=t("catalog.top"))
+    pick.add_argument("--rerank", action="store_true", help=t("catalog.rerank"))
+    pick.add_argument("--name", default="selection", help=t("catalog.selection_name"))
+    pick.add_argument("--source-root", type=Path, help=t("catalog.source_root"))
+    handoff = pick.add_mutually_exclusive_group()
+    handoff.add_argument("--symlink-to", type=Path, help=t("catalog.symlink_to"))
+    handoff.add_argument("--copy-to", type=Path, help=t("catalog.copy_to"))
+    pick.add_argument("--export-edit", type=Path, help=t("catalog.export_edit"))
+    pick.add_argument("--format", choices=EDIT_FORMATS, help=t("catalog.export_format"))
+    pick.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(pick)
 
     package = sub.add_parser("package", help=t("cli.package"))
     package.add_argument("workdir", type=Path, help=t("cli.workdir_pos"))
@@ -672,7 +801,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_global_flags(cache_info)
     cache_clean = cache_sub.add_parser("clean", help=t("cli.cache_clean"))
     cache_clean.add_argument("--config", default=None, help=t("cli.config"))
-    cache_clean.add_argument("--yes", action="store_true", help=t("cli.cache_clean_yes"))
+    cache_clean.add_argument("-y", "--yes", action="store_true", help=t("cli.cache_clean_yes"))
     cache_clean.add_argument("--dry-run", action="store_true", help=t("cli.cache_clean_dry"))
     cache_clean.add_argument("--json", action="store_true", help=t("cli.json"))
     _add_global_flags(cache_clean)
@@ -746,7 +875,7 @@ def main(argv: list[str] | None = None) -> int:
     config_language = None
     if config_path:
         try:
-            config_language = Settings.load(Path(config_path)).ui_language
+            config_language = Settings.load(Path(config_path).expanduser()).ui_language
         except Exception:  # noqa: BLE001 - config errors are reported later
             config_language = None
     set_language(
@@ -760,6 +889,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     args = parser.parse_args(argv)
+    if args.verbose and args.quiet:
+        parser.error(t("error.verbosity_conflict"))
     if getattr(args, "lang", None):
         set_language(args.lang)
     if args.command == "contract":
@@ -773,7 +904,7 @@ def main(argv: list[str] | None = None) -> int:
             print(t("cli.contract_json_hint"))
             print("\n".join(report["commands"]))
         return 0
-    setup_logging(bool(getattr(args, "verbose", False)))
+    setup_logging(args.verbose, quiet=args.quiet or getattr(args, "json", False))
 
     if args.command == "doctor":
         settings = _settings(args)
@@ -988,7 +1119,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "run":
-        settings, manifest = _source_context(args, parser)
         from ..pipeline.orchestrator import parse_only
 
         try:
@@ -997,10 +1127,11 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         if args.review_script and only is not None and "script" not in only:
             parser.error(t("error.review_script_needs_script"))
+        workdir, settings, manifest = _source_context(args, parser)
         pipeline = Pipeline(
             args.video,
             settings,
-            workdir=args.workdir,
+            workdir=workdir,
             resume=not args.no_resume,
             force=args.force,
             create_dir=not args.dry_run,
@@ -1088,8 +1219,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "analyze":
-        settings, _ = _source_context(args, parser)
-        pipeline = Pipeline(args.video, settings, workdir=args.workdir, force=args.force)
+        workdir, settings, _ = _source_context(args, parser)
+        pipeline = Pipeline(args.video, settings, workdir=workdir, force=args.force)
         suggestions = {}
         try:
             with _guard_json_stdout(args.json):
@@ -1116,6 +1247,85 @@ def main(argv: list[str] | None = None) -> int:
             print(pipeline.scenes_path)
             if suggestions:
                 _print_cut_suggestions(suggestions)
+        return 0
+
+    if args.command == "scan":
+        from math import isfinite
+
+        source = args.source_dir.expanduser().resolve()
+        if not source.is_dir():
+            parser.error(t("catalog.source_missing", path=source))
+        split_seconds = args.long_clip_split_seconds
+        if split_seconds is not None and (not isfinite(split_seconds) or split_seconds <= 0):
+            parser.error(t("catalog.invalid_split"))
+        inventory = None
+
+        def preview(destination: Path) -> str:
+            nonlocal inventory
+            inventory = CatalogPipeline.discover(source, destination)
+            return inventory.summary()
+
+        try:
+            with _guard_json_stdout(args.json):
+                from ..pipeline.catalog import CatalogPipeline
+
+                settings = _settings(args)
+                output = _resolve_output_dir(
+                    args, parser, settings, source, Path("catalogs") / (source.name or "root"),
+                    preview=preview,
+                )
+                catalog = CatalogPipeline(output, settings).scan(
+                    source, tier0_only=args.tier0_only, include_live_photos=args.include_live_photos,
+                    split_seconds=split_seconds, force=args.force, inventory=inventory,
+                )
+        except (OSError, RuntimeError, ValueError) as exc:
+            if args.json:
+                _emit_json({"ok": False, "error": str(exc)})
+                return 1
+            parser.exit(1, f"{parser.prog}: {exc}\n")
+        review = output / "review.html"
+        if args.json:
+            _emit_json({"ok": True, "catalog_dir": str(output), "catalog": str(output / "catalog.json"),
+                        "output": str(review), "summary": catalog.summary})
+        else:
+            print(t("catalog.discovery", videos=catalog.summary["videos"], images=catalog.summary["images_skipped"]),
+                  file=sys.stderr)
+            print(review)
+        return 0
+
+    if args.command == "pick":
+        flags = tuple(flag.strip() for flag in args.exclude_flags.split(",") if flag.strip())
+        unknown = set(flags) - set(DEFECT_FLAGS)
+        if unknown:
+            parser.error(t("catalog.unknown_flags", flags=", ".join(sorted(unknown))))
+        if args.top is not None and args.top < 1:
+            parser.error(t("catalog.invalid_top"))
+        if args.format is not None and args.export_edit is None:
+            parser.error(t("catalog.format_requires_export"))
+        options = PickOptions(
+            theme=args.theme.strip(), preset=args.preset, quality=args.quality, exclude_flags=flags,
+            best_per_group=args.best_per_group, orientation=args.orientation, no_people=args.no_people,
+            has_speech=args.speech, top=args.top, rerank=args.rerank,
+        )
+        try:
+            with _guard_json_stdout(args.json):
+                from ..pipeline.catalog import CatalogPipeline
+
+                result = CatalogPipeline(args.catalog_dir, _settings(args)).pick(
+                    options, name=args.name, source_root=args.source_root, symlink_to=args.symlink_to,
+                    copy_to=args.copy_to, export_edit=args.export_edit, video_format=args.format or "mp4",
+                )
+        except (OSError, RuntimeError, ValueError) as exc:
+            if args.json:
+                _emit_json({"ok": False, "error": str(exc)})
+                return 1
+            parser.exit(1, f"{parser.prog}: {exc}\n")
+        if args.json:
+            _emit_json(result)
+        else:
+            print(result["output"])
+            for path in result["handoff"].values():
+                print(path)
         return 0
 
     if args.command == "package":

@@ -75,8 +75,8 @@ reachreel mix      output/xxx
 reachreel render   output/xxx
 reachreel qa       output/xxx
 
-reachreel run video.mp4 --workdir output/xxx --only vlm,script
-reachreel run video.mp4 --workdir output/xxx --only vlm,script --dry-run
+reachreel run video.mp4 --out output/xxx --only vlm,script
+reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
 ```
 
 `--only` supports `probe` / `vlm` (`analyze`) / `script` / `tts` / `subtitles` (`subtitle`) / `mix` / `render` / `qa`, executed in pipeline order; when a dependency is missing, it gives the next command. `--dry-run` only reads `ffprobe` and the existing cache state; it does not call models or write files.

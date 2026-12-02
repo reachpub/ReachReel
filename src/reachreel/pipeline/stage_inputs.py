@@ -155,7 +155,7 @@ class StageInputs:
 
     def stale_message(self, stage: str) -> str:
         if stage == "vlm" and self.source is not None:
-            args = ("analyze", str(self.source), "--workdir", str(self.workdir))
+            args = ("analyze", str(self.source), "--out", str(self.workdir))
         else:
             command = "subtitle" if stage == "subtitles" else stage
             args = (command, str(self.workdir))

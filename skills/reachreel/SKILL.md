@@ -33,7 +33,7 @@ Before running any heavy stage (VLM, TTS, Whisper, or FFmpeg render):
 
 3. **Dry-run before executing** (especially on new videos or option changes):
    ```bash
-   reachreel run <video> --workdir <dir> --dry-run --json
+   reachreel run <video> --out <dir> --dry-run --json
    ```
    Verify detected resolution/orientation, chosen models/voice, stage plan, and cache reuse.
 
@@ -41,11 +41,11 @@ Before running any heavy stage (VLM, TTS, Whisper, or FFmpeg render):
 
 ### Workflow A: Full end-to-end narration
 
-Always pass an explicit `--workdir` so the job path is predictable and resumable:
+Always pass an explicit `--out` so the job path is predictable and resumable:
 
 ```bash
 reachreel run <video> \
-  --workdir <dir> \
+  --out <dir> \
   --content-language zh \
   --subtitle-preset douyin \
   --json
@@ -63,7 +63,7 @@ Inspect the returned JSON:
 
 1. Generate scenes and initial script:
    ```bash
-   reachreel run <video> --workdir <dir> --review-script --json
+   reachreel run <video> --out <dir> --review-script --json
    ```
 2. Read `<dir>/script.md` (human-readable preview with scene evidence and estimated timings) and `<dir>/scenes.json` (per-scene timestamps, visual summaries, and extracted keyframe paths).
 3. Edit `<dir>/script.json` directly (e.g., refine `segments[].text`, adjust `tts_speed`, or set per-segment `voice` / `instruct` for Qwen3). See [references/artifacts-and-schemas.md](references/artifacts-and-schemas.md) for the exact editable schema.
@@ -71,7 +71,7 @@ Inspect the returned JSON:
    ```bash
    reachreel resume <dir> --json
    ```
-   - Equivalent to `reachreel run <video> --workdir <dir> --only tts,subtitles,mix,render,qa --json`, without re-specifying `<video>`.
+   - Equivalent to `reachreel run <video> --out <dir> --only tts,subtitles,mix,render,qa --json`, without re-specifying `<video>`.
    - ReachReel detects manual edits via `generation.segments_key` and preserves them on resume.
    - Avoid `--force` or `reachreel script <dir>` unless you intentionally want the LLM to overwrite `script.json`.
 
@@ -117,7 +117,7 @@ When `run --json` or `reachreel qa <workdir> --json` reports `warn` or `fail`, f
 ## 4. Operational Guardrails
 
 - **Separate UI and content languages**: `--lang` (`en` / `zh-CN`) controls CLI text only; `--content-language` (`zh` / `en`) controls narration and subtitles; `--tts-language` (`zh-CN` / `en-US` / `en-GB`) overrides voiceover pronunciation.
-- **Respect runtime**: VLM, TTS, Whisper, and FFmpeg render are compute-heavy and can take several minutes on longer videos. Prefer `--dry-run --json` first, reuse `--workdir` and caches, and split into `--review-script` + downstream stages when helpful.
+- **Respect runtime**: VLM, TTS, Whisper, and FFmpeg render are compute-heavy and can take several minutes on longer videos. Prefer `--dry-run --json` first, reuse the same `--out` directory and caches, and split into `--review-script` + downstream stages when helpful.
 - **Avoid destructive defaults**: Never pass `--force` unless rebuilding stale/bad caches intentionally; use `reachreel cache info` before `reachreel cache clean --dry-run` / `--yes`.
 - **Platform requirement**: Local MLX TTS/ASR requires macOS on Apple Silicon; confirm via `reachreel doctor --json`.
 

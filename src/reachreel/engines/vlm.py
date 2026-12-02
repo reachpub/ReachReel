@@ -16,6 +16,7 @@ from functools import partial
 from http.client import HTTPException
 from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
+from socket import gaierror
 from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import urlsplit
@@ -24,6 +25,7 @@ import cv2
 import numpy as np
 
 from ..core.util import atomic_write_json, read_json, sha1_file, sha1_text
+from ..domain.catalog import QUALITY_TIERS, CatalogItem, SemanticSummary
 from ..domain.models import (
     ActionBoundary,
     ActionPhaseEvidence,
@@ -101,6 +103,7 @@ from .workpiece import (
 LOG = logging.getLogger("reachreel.engines.vlm")
 
 PROMPT_VERSION = "vf-vlm-136"
+CATALOG_SKIM_VERSION = "catalog_skim_v2"
 FrameSampler = Callable[[Scene, list[float]], list[tuple[float, bytes]]]
 Box = tuple[int, int, int, int]
 PlacementAnchors = tuple[tuple[float, Box], tuple[float, Box]]
@@ -237,6 +240,10 @@ class OllamaError(RuntimeError):
     pass
 
 
+class OllamaEndpointError(OllamaError):
+    """The configured Ollama endpoint or model cannot be reached or used."""
+
+
 class OllamaClient:
     def __init__(self, base_url: str, model: str, timeout: float = 300.0) -> None:
         self.base_url = base_url.rstrip("/")
@@ -288,16 +295,21 @@ class OllamaClient:
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:500]
                 last_error = OllamaError(f"HTTP {exc.code}: {detail}")
-                # Retrying an invalid request or unavailable model repeats the same error.
-                if exc.code in {400, 401, 403, 404, 422}:
+                if exc.code in {401, 403, 404}:
+                    raise OllamaEndpointError(f"Ollama call failed: {last_error}") from exc
+                # Retrying an invalid request repeats the same error.
+                if exc.code in {400, 422}:
                     break
-            except (urllib.error.URLError, HTTPException, ConnectionError, TimeoutError, KeyError, ValueError) as exc:
+            except (urllib.error.URLError, HTTPException, ConnectionError, TimeoutError,
+                    gaierror, KeyError, ValueError) as exc:
                 last_error = exc
             if attempt < retries:
                 wait = min(2 ** attempt, 15)
                 LOG.warning("VLM call failed (attempt %d); retrying in %ss: %s", attempt, wait, last_error)
                 time.sleep(wait)
-        raise OllamaError(f"Ollama call failed: {last_error}") from last_error
+        reason = last_error.reason if isinstance(last_error, urllib.error.URLError) else last_error
+        error_type = OllamaEndpointError if isinstance(reason, (ConnectionRefusedError, gaierror)) else OllamaError
+        raise error_type(f"Ollama call failed: {last_error}") from last_error
 
 
 def _json_from_text(text: str, *, array_field: str = "") -> dict[str, Any]:
@@ -335,6 +347,94 @@ def _image_data_uri(path: Path) -> str:
 
 def _jpeg_data_uri(data: bytes) -> str:
     return "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
+
+
+def skim_clip(client: OllamaClient, thumbnails: list[Path], *, language: str) -> SemanticSummary:
+    """Use one structured request to index cached pictures for catalog browsing."""
+    if not 1 <= len(thumbnails) <= 3:
+        raise ValueError("A catalog skim requires one to three thumbnails.")
+    schema = {
+        "type": "object",
+        "properties": {
+            **{key: {"type": "string"} for key in
+               ("title", "description", "shot_type", "mood", "aesthetic_note")},
+            "tags": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+            "has_people": {"type": ["boolean", "null"]},
+            "quality_tier": {"enum": list(QUALITY_TIERS)},
+        },
+    }
+    schema.update(required=list(schema["properties"]), additionalProperties=False)
+    images = []
+    for path in thumbnails:
+        picture = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+        if picture is None:
+            raise ValueError("Could not read a catalog thumbnail.")
+        height, width = picture.shape[:2]
+        scale = min(1.0, 320 / max(height, width))
+        if scale < 1:
+            picture = cv2.resize(picture, (max(1, round(width * scale)), max(1, round(height * scale))),
+                                 interpolation=cv2.INTER_AREA)
+        ok, jpeg = cv2.imencode(".jpg", picture)
+        if not ok:
+            raise ValueError("Could not prepare a catalog thumbnail for the model.")
+        images.append(_jpeg_data_uri(jpeg.tobytes()))
+    content = [{"type": "image_url", "image_url": {"url": url}} for url in images]
+    content.append({"type": "text", "text": load_prompt(language, "catalog_skim")})
+    result = _json_from_text(client.chat(
+        [{"role": "user", "content": content}], temperature=0, max_tokens=240,
+        retries=1, response_schema=schema,
+    ))
+    title = _evidence_text(result.get("title"))
+    description = _evidence_text(result.get("description"))
+    quality = result.get("quality_tier")
+    if not title or not description or quality not in QUALITY_TIERS:
+        raise ValueError("The model returned an incomplete catalog skim.")
+    return SemanticSummary(
+        vlm_model=client.model, prompt_version=CATALOG_SKIM_VERSION, content_language=language,
+        title=title, description=description, tags=_as_list(result.get("tags"))[:8],
+        shot_type=_evidence_text(result.get("shot_type")), mood=_evidence_text(result.get("mood")),
+        has_people=result["has_people"] if isinstance(result.get("has_people"), bool) else None,
+        aesthetic_note=_evidence_text(result.get("aesthetic_note")), quality_tier=quality,
+    )
+
+
+def rerank_catalog(
+    client: OllamaClient, items: list[CatalogItem], *, theme: str, language: str,
+) -> dict[int, tuple[int, str]]:
+    """Score a bounded shortlist in one request using saved metadata."""
+    properties = {
+        "id": {"type": "integer"}, "relevance": {"type": "integer", "minimum": 0, "maximum": 5},
+        "reason": {"type": "string"},
+    }
+    schema = {
+        "type": "object",
+        "properties": {"matches": {"type": "array", "items": {
+            "type": "object", "properties": properties, "required": list(properties),
+            "additionalProperties": False,
+        }}},
+        "required": ["matches"], "additionalProperties": False,
+    }
+    records = [{
+        "id": index,
+        **{key: value[:280] if isinstance(value, str) else [tag[:80] for tag in value[:8]]
+           for key, value in item.search_fields().items()},
+    } for index, item in enumerate(items, 1)]
+    result = _json_from_text(client.chat(
+        [{"role": "system", "content": load_prompt(language, "catalog_rerank")},
+         {"role": "user", "content": json.dumps({"theme": theme[:400], "items": records}, ensure_ascii=False)}],
+        temperature=0, max_tokens=1800, retries=1, response_schema=schema,
+    ))
+    ranks = {}
+    for row in result.get("matches") or []:
+        if not isinstance(row, dict):
+            continue
+        index, score = row.get("id"), row.get("relevance")
+        reason = _evidence_text(row.get("reason"))
+        if type(index) is int and type(score) is int and 1 <= index <= len(items) and 0 <= score <= 5 and reason:
+            ranks.setdefault(index, (score, reason[:300]))
+    if len(ranks) != len(items):
+        raise ValueError("The model returned an incomplete catalog ranking.")
+    return ranks
 
 
 def _scene_frames(scene: Scene) -> list[tuple[int, Path, float | None]]:

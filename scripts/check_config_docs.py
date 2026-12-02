@@ -24,7 +24,7 @@ import tomllib
 from pathlib import Path
 
 # Computed at load time, never written by users.
-DERIVED_FIELDS = {"bgm_root_resolved"}
+DERIVED_FIELDS = {"bgm_root_resolved", "work_root_configured"}
 QA_PREFIX = "qa_"
 QA_TABLE = "qa"
 

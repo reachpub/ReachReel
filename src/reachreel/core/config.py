@@ -160,6 +160,7 @@ class Settings:
 
     # Paths
     work_root: str = "output"
+    work_root_configured: bool = field(default=False, init=False, repr=False)
     bgm_root_resolved: Path | None = field(default=None, repr=False)
 
     @classmethod
@@ -184,7 +185,7 @@ class Settings:
                         value = base / value
                     data[key] = str(value)
         settings = cls()
-        valid = {f.name for f in fields(cls)}
+        valid = {f.name for f in fields(cls) if f.name != "work_root_configured"}
         configured: dict[str, Any] = {}
         tts_aliases = {
             "engine": "tts_engine",
@@ -227,6 +228,7 @@ class Settings:
                         configured[attr] = sub_value
             elif key in valid and value is not None:
                 configured[key] = value
+        settings.work_root_configured = "work_root" in configured
         for key, value in (inherited or {}).items():
             if key == "ollama_url":
                 value = public_ollama_url(value)
@@ -434,6 +436,7 @@ def settings_to_dict(settings: Settings) -> dict[str, Any]:
     """JSON-serializable snapshot used by manifest.json and stage commands."""
     data = asdict(settings)
     data.pop("bgm_root_resolved", None)
+    data.pop("work_root_configured", None)
     endpoint = public_ollama_url(settings.ollama_url)
     if endpoint is None:
         data.pop("ollama_url")

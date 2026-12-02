@@ -33,6 +33,8 @@ The work directory snapshot saves the Ollama host, port, and proxy path. URL use
 - Paths passed on the command line resolve relative to the **current working directory**.
 - `~` expands to your home directory.
 
+For `run`, `analyze`, and `scan`, an explicit `work_root` such as `work_root = "output"` selects the parent and skips the default output confirmation. Use `--work-root DIR` to override that parent or `--out DIR` for an exact destination. Migrate legacy root-scoped `--out DIR` to `--work-root DIR`. The deprecated `--workdir DIR` still aliases the new `--out DIR`.
+
 ---
 
 ## 2. Minimal configuration example
@@ -84,7 +86,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --workdir output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --out output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 Verify the effective context and model memory with `ollama ps` during analysis. Compare labeled occurrences, subject attribution, unsupported claims, and cuts against a separate work directory using the base model. Omit the model override on the next job to use the configured model again. [Ollama Modelfile reference](https://docs.ollama.com/modelfile)

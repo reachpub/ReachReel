@@ -75,8 +75,8 @@ reachreel mix      output/xxx
 reachreel render   output/xxx
 reachreel qa       output/xxx
 
-reachreel run video.mp4 --workdir output/xxx --only vlm,script
-reachreel run video.mp4 --workdir output/xxx --only vlm,script --dry-run
+reachreel run video.mp4 --out output/xxx --only vlm,script
+reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
 ```
 
 `--only` 支持 `probe` / `vlm`（`analyze`）/ `script` / `tts` / `subtitles`（`subtitle`）/ `mix` / `render` / `qa`，按流水线顺序执行；依赖缺失时会给出下一步命令。`--dry-run` 只读取 `ffprobe` 和现有缓存状态，不调用模型、不写文件。

@@ -284,7 +284,7 @@ def setup_logging(verbose: bool = False, sink: Callable[[dict], None] | None = N
 | GET | `/api/jobs/{id}` | — | 详情：manifest 摘要 + 阶段状态 + QA |
 | GET | `/api/jobs/{id}/events` | `run --emit-events` | SSE，支持 `?since=` |
 | POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` 子进程树 |
-| POST | `/api/jobs/{id}/retry` | `run --workdir` | 从缓存继续，保留已知阶段 |
+| POST | `/api/jobs/{id}/retry` | `run --out` | 从缓存继续，保留已知阶段 |
 | POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`，**局部重跑的唯一入口** |
 | GET/PUT | `/api/jobs/{id}/script` | 手改 `script.json` | 审校页读写；PUT 后建议自动触发 `tts→…→qa` |
 | GET | `/api/jobs/{id}/preview/{name}` | — | 白名单文件回放：`final.mp4`、`narration.wav`、`tts/seg_007.wav` |

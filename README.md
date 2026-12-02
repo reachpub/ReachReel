@@ -141,8 +141,8 @@ reachreel qa output/<video-name>_<timestamp>
 reachreel licenses output/<video-name>_<timestamp>
 
 # Inspect the plan, then rerun VLM + script only
-reachreel run video.mp4 --workdir output/<video-name>_<timestamp> --only vlm,script --dry-run
-reachreel run video.mp4 --workdir output/<video-name>_<timestamp> --only vlm,script
+reachreel run video.mp4 --out output/<video-name>_<timestamp> --only vlm,script --dry-run
+reachreel run video.mp4 --out output/<video-name>_<timestamp> --only vlm,script
 ```
 
 Export an editing bundle with clean H.264 MP4 or ProRes 422 MOV, independent WAV and SRT files, and timeline XML for Premiere Pro, DaVinci Resolve, and Final Cut Pro. CapCut can import the individual assets. See the [user guide](docs/en/USER_GUIDE.md).
@@ -196,10 +196,33 @@ Once enabled, the agent can run pre-flight checks, inspect existing work directo
 
 ## For developers
 
-Install the project and its developer tools with uv:
+From the repository root, install the project and developer tools. Use `uv run` to run the CLI in the project's virtual environment.
 
 ```bash
 uv sync --python 3.12 --extra dev
+uv run reachreel --help
+uv run reachreel doctor
+```
+
+With FFmpeg installed, replace `./footage` with a local directory of videos to try the catalog workflow without loading any models.
+
+```bash
+uv run reachreel scan ./footage --out ./output/demo-catalog --tier0-only
+uv run reachreel pick ./output/demo-catalog --preset all --top 5
+```
+
+Check shared cache usage and preview what a cleanup would remove. Use `uv run reachreel cache clean --yes` when you are ready to clear it.
+
+```bash
+uv run reachreel cache info
+uv run reachreel cache clean --dry-run
+```
+
+Run lint and tests before submitting changes.
+
+```bash
+uv run ruff check src/reachreel tests scripts
+uv run python -m unittest discover -s tests -v
 ```
 
 Follow the [release instructions](docs/en/DEVELOPMENT.md#releases) to build and publish a version.

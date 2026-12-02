@@ -284,7 +284,7 @@ All endpoints require `X-ReachReel-Token` (see §10). By default it listens only
 | GET | `/api/jobs/{id}` | — | Details: manifest summary + stage status + QA |
 | GET | `/api/jobs/{id}/events` | `run --emit-events` | SSE, supports `?since=` |
 | POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` the subprocess tree |
-| POST | `/api/jobs/{id}/retry` | `run --workdir` | Continue from cache, keeping known stages |
+| POST | `/api/jobs/{id}/retry` | `run --out` | Continue from cache, keeping known stages |
 | POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`, **the only entry point for local reruns** |
 | GET/PUT | `/api/jobs/{id}/script` | Edit `script.json` by hand | Review page read/write; after PUT it is recommended to automatically trigger `tts→…→qa` |
 | GET | `/api/jobs/{id}/preview/{name}` | — | Allowlisted file playback: `final.mp4`, `narration.wav`, `tts/seg_007.wav` |

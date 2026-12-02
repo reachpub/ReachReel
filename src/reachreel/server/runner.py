@@ -259,7 +259,7 @@ class JobRunner:
         if stage == "vlm":
             report = workdir_status(item.workdir)
             video_path = report["video"].get("path") or ""
-            return [*cmd, "analyze", str(video_path), "--workdir", str(item.workdir), *cfg]
+            return [*cmd, "analyze", str(video_path), "--out", str(item.workdir), *cfg]
         if stage == "script":
             return [*cmd, "script", str(item.workdir), *cfg]
         if stage == "tts":

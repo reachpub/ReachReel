@@ -16,6 +16,7 @@ from ..core.util import atomic_write_json, ffmpeg_bin, ffprobe_json, run
 from ..domain.cuts import CutList
 from ..domain.models import NarrationSegment, VideoInfo
 from ..i18n import t
+from .scenes import probe_video
 
 NARRATION_MODES = ("track", "segments")
 
@@ -49,11 +50,18 @@ class _SegmentClip:
 
 
 @dataclass(frozen=True)
+class _VideoAsset:
+    path: Path
+    frames: int
+
+
+@dataclass(frozen=True)
 class _VideoClip:
     timeline_start: int
     timeline_end: int
     source_in: int
     source_out: int
+    asset: _VideoAsset | None = None
 
     @property
     def frames(self) -> int:
@@ -63,7 +71,7 @@ class _VideoClip:
 @dataclass(frozen=True)
 class _Timeline:
     video: Path
-    narration: Path
+    narration: Path | None
     width: int
     height: int
     fps: Fraction
@@ -105,28 +113,32 @@ def _encode_video(
     out_height = str(height + height % 2) if height > 0 else "ceil(ih/2)*2"
     out_width = f"max(2,round(dar*({out_height})/2)*2)"
     video_filter = f"scale='{out_width}':{out_height}:flags=lanczos,setsar=1,fps={fps}"
-    if out.suffix == ".mov":
-        codec = [
-            "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
-            "-c:a", "pcm_s16le",
-        ]
-    else:
-        codec = [
-            "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.crf),
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", settings.audio_bitrate,
-            "-movflags", "+faststart",
-        ]
     length_args = ["-t", f"{source.duration:.3f}"] if full_source_length else ["-shortest"]
     run(
         [
             ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error", "-i", source.path,
-            "-i", audio, "-map", "0:V:0", "-map", "1:a:0", "-map_metadata", "-1",
-            "-map_metadata:s", "-1",
-            "-map_chapters", "-1", "-vf", video_filter,
-            "-fps_mode", "passthrough", "-af", "apad", *length_args, *codec, out,
+            "-i", audio, "-map", "0:V:0", "-map", "1:a:0", *_metadata_options(), "-vf", video_filter,
+            "-fps_mode", "passthrough", "-af", "apad", *length_args, *_edit_codec(out, settings), out,
         ],
         timeout=3600,
     )
+
+
+def _metadata_options() -> list[str]:
+    return ["-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1"]
+
+
+def _edit_codec(out: Path, settings: Settings) -> list[str]:
+    if out.suffix == ".mov":
+        return [
+            "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
+            "-c:a", "pcm_s16le",
+        ]
+    return [
+        "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.crf),
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", settings.audio_bitrate,
+        "-movflags", "+faststart",
+    ]
 
 
 def _extract_ambient(source: VideoInfo, out_wav: Path, duration: float) -> bool:
@@ -344,33 +356,46 @@ def _write_xmeml(path: Path, edit: _Timeline) -> None:
     video_track = ET.SubElement(video_group, "track")
     vclips = edit.video_clips or (_VideoClip(0, edit.video_frames, 0, edit.video_frames),)
     for idx, vclip in enumerate(vclips):
+        asset = vclip.asset or _VideoAsset(edit.video, edit.video_frames)
+        file_id = f"video-file-{idx + 1}" if vclip.asset else "video-file"
         clip_id = "video-clip" if len(vclips) == 1 else f"video-clip-{idx + 1}"
         clip = ET.SubElement(video_track, "clipitem", id=clip_id)
         fields(
             clip,
-            name=edit.video.name,
-            duration=edit.video_frames,
+            name=asset.path.name,
+            duration=asset.frames,
             start=vclip.timeline_start,
             end=vclip.timeline_end,
             **{"in": vclip.source_in, "out": vclip.source_out},
         )
         rate(clip)
-        if idx == 0:
-            file = ET.SubElement(clip, "file", id="video-file")
-            fields(file, name=edit.video.name, pathurl=edit.video.as_uri(), duration=edit.video_frames)
+        if idx == 0 or vclip.asset is not None:
+            file = ET.SubElement(clip, "file", id=file_id)
+            fields(file, name=asset.path.name, pathurl=asset.path.as_uri(), duration=asset.frames)
             rate(file)
             file_media = ET.SubElement(file, "media")
             video_format(ET.SubElement(file_media, "video"))
             audio_file(file_media, edit.embedded_audio)
         else:
-            ET.SubElement(clip, "file", id="video-file")
+            ET.SubElement(clip, "file", id=file_id)
     fields(video_track, enabled="TRUE", locked="FALSE")
 
     # Audio tracks
     audio_group = ET.SubElement(media, "audio")
     audio_format(ET.SubElement(audio_group, "format"), edit.narration_audio)
     narration_track = ET.SubElement(audio_group, "track")
-    if edit.segment_clips:
+    if edit.narration is None:
+        for index, vclip in enumerate(vclips, 1):
+            asset = vclip.asset
+            if asset is None:
+                raise ValueError("Catalog timeline clip is missing its media asset.")
+            clip = ET.SubElement(narration_track, "clipitem", id=f"source-audio-{index}")
+            fields(clip, name=asset.path.name, duration=asset.frames, start=vclip.timeline_start,
+                   end=vclip.timeline_end, **{"in": vclip.source_in, "out": vclip.source_out})
+            rate(clip)
+            ET.SubElement(clip, "file", id=f"video-file-{index}")
+            fields(ET.SubElement(clip, "sourcetrack"), mediatype="audio", trackindex=1)
+    elif edit.segment_clips:
         for seg in edit.segment_clips:
             seg_end = min(seg.start_frame + seg.frames, edit.sequence_frames)
             seg_out = max(1, seg_end - seg.start_frame)
@@ -429,27 +454,34 @@ def _write_xmeml(path: Path, edit: _Timeline) -> None:
 
 def _write_fcpxml(path: Path, edit: _Timeline) -> None:
     frame = 1 / edit.fps
-    video_duration = f"{edit.video_frames * frame}s"
     seq_duration = f"{edit.sequence_frames * frame}s"
     root = ET.Element("fcpxml", version="1.9")
     resources = ET.SubElement(root, "resources")
     ET.SubElement(resources, "format", id="r1", frameDuration=f"{frame}s",
                   width=str(edit.width), height=str(edit.height))
-    video = ET.SubElement(
-        resources, "asset", id="r2", name=edit.video.name, start="0s", duration=video_duration,
-        hasVideo="1", format="r1", hasAudio="1", audioSources="1",
-        audioChannels=str(edit.embedded_audio.channels), audioRate=str(edit.embedded_audio.rate),
-    )
-    ET.SubElement(video, "media-rep", kind="original-media", src=edit.video.as_uri())
-    next_ref = 3
-    narration_ref = f"r{next_ref}"
-    next_ref += 1
-    audio = ET.SubElement(
-        resources, "asset", id=narration_ref, name=edit.narration.name, start="0s",
-        duration=f"{edit.audio_duration}s", hasAudio="1", audioSources="1",
-        audioChannels=str(edit.narration_audio.channels), audioRate=str(edit.narration_audio.rate),
-    )
-    ET.SubElement(audio, "media-rep", kind="original-media", src=edit.narration.as_uri())
+    vclips = edit.video_clips or (_VideoClip(0, edit.video_frames, 0, edit.video_frames),)
+    assets = list(dict.fromkeys(vclip.asset or _VideoAsset(edit.video, edit.video_frames) for vclip in vclips))
+    video_refs = {}
+    for index, asset in enumerate(assets, 2):
+        ref = f"r{index}"
+        video_refs[asset] = ref
+        video = ET.SubElement(
+            resources, "asset", id=ref, name=asset.path.name, start="0s", duration=f"{asset.frames * frame}s",
+            hasVideo="1", format="r1", hasAudio="1", audioSources="1",
+            audioChannels=str(edit.embedded_audio.channels), audioRate=str(edit.embedded_audio.rate),
+        )
+        ET.SubElement(video, "media-rep", kind="original-media", src=asset.path.as_uri())
+    next_ref = 2 + len(assets)
+    narration_ref = ""
+    if edit.narration is not None:
+        narration_ref = f"r{next_ref}"
+        next_ref += 1
+        audio = ET.SubElement(
+            resources, "asset", id=narration_ref, name=edit.narration.name, start="0s",
+            duration=f"{edit.audio_duration}s", hasAudio="1", audioSources="1",
+            audioChannels=str(edit.narration_audio.channels), audioRate=str(edit.narration_audio.rate),
+        )
+        ET.SubElement(audio, "media-rep", kind="original-media", src=edit.narration.as_uri())
 
     segment_refs: list[tuple[str, _SegmentClip]] = []
     for seg in edit.segment_clips:
@@ -480,18 +512,19 @@ def _write_fcpxml(path: Path, edit: _Timeline) -> None:
     sequence = ET.SubElement(project, "sequence", format="r1", duration=seq_duration,
                              tcStart="0s", tcFormat="NDF")
     spine = ET.SubElement(sequence, "spine")
-    vclips = edit.video_clips or (_VideoClip(0, edit.video_frames, 0, edit.video_frames),)
     spine_nodes: list[tuple[_VideoClip, ET.Element]] = []
     for vclip in vclips:
+        asset = vclip.asset or _VideoAsset(edit.video, edit.video_frames)
+        video_only = {"srcEnable": "video"} if edit.narration is not None else {}
         node = ET.SubElement(
             spine,
             "asset-clip",
-            ref="r2",
-            name=edit.video.name,
+            ref=video_refs[asset],
+            name=asset.path.name,
             offset=f"{vclip.timeline_start * frame}s",
             start=f"{vclip.source_in * frame}s",
             duration=f"{vclip.frames * frame}s",
-            srcEnable="video",
+            **video_only,
         )
         spine_nodes.append((vclip, node))
 
@@ -517,7 +550,7 @@ def _write_fcpxml(path: Path, edit: _Timeline) -> None:
                 duration=f"{dur_frames * frame}s",
                 audioRole="dialogue",
             )
-    else:
+    elif edit.narration is not None:
         first_clip, first_node = spine_nodes[0]
         audio_duration = min(edit.audio_frames, edit.sequence_frames) * frame
         ET.SubElement(
@@ -659,3 +692,79 @@ def write_edit_bundle(
                 if destination.exists() or destination.is_symlink():
                     raise FileExistsError(f"Export directory already exists: {destination}") from exc
                 raise
+
+
+@dataclass(frozen=True)
+class CatalogEditClip:
+    path: Path
+    start: float | None = None
+    end: float | None = None
+
+
+def _encode_catalog_asset(
+    clip: CatalogEditClip, source: VideoInfo, out: Path, settings: Settings,
+    width: int, height: int, fps: Fraction,
+) -> None:
+    start = clip.start if clip.start is not None else 0.0
+    end = clip.end if clip.end is not None else source.duration
+    if not isfinite(start) or not isfinite(end) or not 0 <= start < end <= source.duration + 0.002:
+        raise ValueError(f"Invalid source interval for {clip.path.name}: {start}–{end}.")
+    end = min(end, source.duration)
+    audio = [] if source.has_audio else ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+    # Fit the source display aspect ratio into the project canvas (including non-square pixels).
+    scale = (f"scale='max(2,if(gt(dar,{width}/{height}),{width},trunc({height}*dar/2)*2))':"
+             f"'max(2,if(gt(dar,{width}/{height}),trunc({width}/dar/2)*2,{height}))':flags=lanczos")
+    filters = f"{scale},setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps={fps}"
+    run([
+        ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error",
+        "-ss", f"{start:.6f}", "-i", clip.path, *audio,
+        "-map", "0:V:0", "-map", "0:a:0" if source.has_audio else "1:a:0",
+        *_metadata_options(), "-vf", filters, "-t", f"{end - start:.6f}",
+        "-af", "apad", "-ac", "2", "-ar", "48000",
+        *_edit_codec(out, settings), out,
+    ], timeout=3600)
+
+
+def write_catalog_edit_bundle(
+    staging: Path, *, destination: Path, clips: list[CatalogEditClip],
+    settings: Settings, video_format: str,
+) -> None:
+    """Write normalized media and one ordered timeline into a private staging directory."""
+    if not clips or video_format not in {"mp4", "mov"}:
+        raise ValueError("An editing bundle requires selected clips and format mp4 or mov.")
+    metadata = {path: probe_video(path) for path in dict.fromkeys(clip.path for clip in clips)}
+    reference = metadata[clips[0].path]
+    height = settings.output_height or reference.height
+    height = max(2, round(height / 2) * 2)
+    width = max(2, round(height * reference.aspect / 2) * 2)
+    fps = _edit_rate(settings.output_fps or 30.0)
+    (staging / "clips").mkdir()
+    sequence = []
+    entries = []
+    cursor = 0
+    for index, clip in enumerate(clips, 1):
+        name = f"clips/{index:04d}.{video_format}"
+        asset_path = staging / name
+        _encode_catalog_asset(clip, metadata[clip.path], asset_path, settings, width, height, fps)
+        picture = next(stream for stream in ffprobe_json(asset_path)["streams"] if stream["codec_type"] == "video")
+        frames = int(picture.get("nb_frames") or 0)
+        if frames < 1:
+            raise ValueError(f"No complete frames for the selected clip {index}.")
+        asset = _VideoAsset(destination / name, frames)
+        sequence.append(_VideoClip(cursor, cursor + frames, 0, frames, asset))
+        entries.append({"file": name, "frames": frames, "name": clip.path.name,
+                        "source_start_sec": clip.start, "source_end_sec": clip.end})
+        cursor += frames
+    audio = _AudioFormat(48000, 2, 16)
+    edit = _Timeline(
+        video=sequence[0].asset.path, narration=None, width=width, height=height, fps=fps,
+        video_frames=sequence[0].frames, sequence_frames=cursor, audio_frames=0,
+        audio_duration=Fraction(0), narration_audio=audio, embedded_audio=audio,
+        video_clips=tuple(sequence),
+    )
+    _write_xmeml(staging / "timeline.xml", edit)
+    _write_fcpxml(staging / "timeline.fcpxml", edit)
+    atomic_write_json(staging / "manifest.json", {
+        "schema_version": 1, "format": video_format, "fps": str(fps), "width": width, "height": height,
+        "clips": entries, "timelines": {"premiere_resolve": "timeline.xml", "final_cut": "timeline.fcpxml"},
+    })

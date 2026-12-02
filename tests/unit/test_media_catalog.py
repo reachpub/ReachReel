@@ -1,0 +1,368 @@
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import shutil
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from copy import deepcopy
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.error import HTTPError, URLError
+
+import numpy as np
+
+from reachreel.cli.main import main
+from reachreel.core.util import ffmpeg_bin, run
+from reachreel.domain.models import VideoInfo
+from reachreel.media.inspect import inspect_clip
+
+
+@unittest.skipUnless(shutil.which(ffmpeg_bin()) and shutil.which("ffprobe"), "FFmpeg is required")
+class CatalogScanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.source = root / "footage"
+        self.source.mkdir()
+        self.catalog = root / "catalog"
+
+    def clip(self, name: str, picture: str, duration: float = 3) -> Path:
+        path = self.source / name
+        run([
+            ffmpeg_bin(), "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-f", "lavfi", "-i", picture, "-t", str(duration), "-pix_fmt", "yuv420p", path,
+        ], timeout=15)
+        return path
+
+    def scan(self, *options: str, tier0_only: bool = True) -> dict:
+        with redirect_stdout(io.StringIO()) as stdout:
+            rc = main(["--lang", "en", "scan", str(self.source), "--out", str(self.catalog),
+                       *(["--tier0-only"] if tier0_only else []), "--json", *options])
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(stdout.getvalue())["ok"])
+        return json.loads((self.catalog / "catalog.json").read_text(encoding="utf-8"))
+
+    def test_mixed_footage_measures_defects_and_creates_local_gallery(self) -> None:
+        pattern = "testsrc2=size=320x240:rate=24"
+        source = self.clip("clean.mp4", pattern)
+        original = hashlib.sha256(source.read_bytes()).digest()
+        self.clip("soft.mp4", f"{pattern},gblur=sigma=8")
+        self.clip("covered.mp4", "color=c=black:s=320x240:r=24")
+        self.clip("tap.mp4", pattern, 0.35)
+        self.clip("live.MOV", pattern, 1.8)
+        (self.source / "live.HEIC").touch()
+        (self.source / "still.jpg").touch()
+        data = self.scan()
+        self.assertEqual(data["summary"]["images_skipped"], 2)
+        by_name = {item["source"]["filename"]: item for item in data["items"]}
+        metrics = {name: item["tier0_technical"] for name, item in by_name.items()}
+        self.assertGreater(metrics["clean.mp4"]["sharpness"], metrics["soft.mp4"]["sharpness"])
+        self.assertIn("blurry", metrics["soft.mp4"]["flags"])
+        self.assertIn("black_or_covered", metrics["covered.mp4"]["flags"])
+        self.assertIn("static_only", metrics["covered.mp4"]["flags"])
+        self.assertIn("too_short", metrics["tap.mp4"]["flags"])
+        self.assertIn("live_photo_companion", metrics["live.MOV"]["flags"])
+        self.assertTrue((self.catalog / "review.html").is_file())
+        for item in by_name.values():
+            self.assertLessEqual(len(item["keyframes"]), 3)
+            self.assertTrue(item["keyframes"])
+            for frame in item["keyframes"]:
+                self.assertTrue((self.catalog / frame["path"]).is_file())
+        self.assertEqual(hashlib.sha256(source.read_bytes()).digest(), original)
+
+    def test_rename_hits_cache_and_force_preserves_curation(self) -> None:
+        source = self.clip("before.mp4", "testsrc2=size=160x120:rate=24")
+        data = self.scan()
+        curation = {"title": "Edited by user", "tags": ["custom"], "note": "Keep this", "decision": "pick"}
+        data["items"][0]["user_curation"] = curation
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        source.rename(self.source / "after.mp4")
+        with patch("reachreel.pipeline.catalog.inspect_clip",
+                   side_effect=AssertionError("Unexpected decode")) as inspect:
+            refreshed = self.scan()
+        inspect.assert_not_called()
+        self.assertEqual(refreshed["items"][0]["source"]["filename"], "after.mp4")
+        self.assertEqual(refreshed["items"][0]["user_curation"], curation)
+        forced = self.scan("--force")
+        self.assertEqual(forced["items"][0]["user_curation"], curation)
+
+    def test_groups_identical_takes_and_skips_escaping_symlink_and_own_output(self) -> None:
+        source = self.clip("take1.mp4", "testsrc2=size=160x120:rate=24")
+        shutil.copy2(source, self.source / "take2.mp4")
+        external = self.source.parent / "external.mp4"
+        shutil.copy2(source, external)
+        (self.source / "escape.mp4").symlink_to(external)
+        self.catalog = self.source / "workspace"
+        self.catalog.mkdir()
+        shutil.copy2(source, self.catalog / "self.mp4")
+        data = self.scan()
+        first, second = data["items"]
+        self.assertEqual(first["tier0_technical"]["duplicate_group"], second["tier0_technical"]["duplicate_group"])
+        self.assertIsNotNone(first["tier0_technical"]["duplicate_group"])
+        self.assertEqual({item["tier0_technical"]["group_rank"] for item in (first, second)}, {1, 2})
+        self.assertEqual({item["source"]["filename"] for item in (first, second)}, {"take1.mp4", "take2.mp4"})
+
+    def test_skim_makes_one_request_and_invalidates_without_another_decode(self) -> None:
+        self.clip("clip.mp4", "testsrc2=size=160x120:rate=24")
+        reply = {"title": "<sunset>", "description": "A view of a beach", "tags": ["beach"],
+                 "shot_type": "wide", "mood": "calm", "aesthetic_note": "Clean framing",
+                 "has_people": False, "quality_tier": "pick"}
+        with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=json.dumps(reply)) as chat:
+            first = self.scan("--content-language", "en", tier0_only=False)
+            self.assertEqual(chat.call_count, 1)
+            self.assertEqual(chat.call_args.kwargs["retries"], 1)
+            self.assertIn("response_schema", chat.call_args.kwargs)
+            self.assertEqual(first["items"][0]["tier1_semantic"]["title"], "<sunset>")
+            self.assertIn("&lt;sunset&gt;", (self.catalog / "review.html").read_text(encoding="utf-8"))
+            with patch("reachreel.pipeline.catalog.inspect_clip", side_effect=AssertionError("Unexpected decode")):
+                self.assertEqual(self.scan("--content-language", "en", tier0_only=False)["summary"]["tier1_cache_hits"], 1)
+                self.assertEqual(chat.call_count, 1)
+                self.scan("--content-language", "zh", "--vlm-model", "new", tier0_only=False)
+                self.assertEqual(chat.call_count, 2)
+
+    def test_transient_skim_failure_keeps_scanning(self) -> None:
+        self.clip("a.mp4", "testsrc2=size=160x120:rate=24")
+        self.clip("b.mp4", "testsrc2=size=160x120:rate=30")
+        reply = {"title": "Shore", "description": "Beach", "quality_tier": "pick"}
+        body = json.dumps({"choices": [{"message": {"content": json.dumps(reply)}}]}).encode()
+        for failure in (
+            TimeoutError("Model loading timed out"),
+            HTTPError("http://localhost", 503, "Unavailable", {}, io.BytesIO()),
+        ):
+            with self.subTest(failure=failure), patch(
+                "reachreel.engines.vlm.urllib.request.urlopen", side_effect=[failure, io.BytesIO(body)]
+            ) as request:
+                result = self.scan("--force", tier0_only=False)["summary"]
+                self.assertEqual(request.call_count, 2)
+                self.assertEqual(result["tier1_indexed"], 1)
+                self.assertEqual(result["tier1_failures"], 1)
+
+    def test_unreachable_endpoint_skips_further_skim_calls(self) -> None:
+        self.clip("a.mp4", "testsrc2=size=160x120:rate=24")
+        self.clip("b.mp4", "testsrc2=size=160x120:rate=30")
+        with patch("reachreel.engines.vlm.urllib.request.urlopen",
+                   side_effect=URLError(ConnectionRefusedError())) as request:
+            result = self.scan(tier0_only=False)["summary"]
+        self.assertEqual(request.call_count, 1)
+        self.assertEqual(result["tier1_failures"], 2)
+
+    def test_json_keeps_pipeline_diagnostics_off_stdout(self) -> None:
+        def noisy(*args, **kwargs):
+            print("Library diagnostic")
+            return SimpleNamespace(summary={})
+
+        with (redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr,
+              patch("reachreel.pipeline.catalog.CatalogPipeline.scan", side_effect=noisy)):
+            self.assertEqual(main(["scan", str(self.source), "--out", str(self.catalog), "--json"]), 0)
+        self.assertTrue(json.loads(stdout.getvalue())["ok"])
+        self.assertIn("Library diagnostic", stderr.getvalue())
+
+        def broken(*args, **kwargs):
+            print("Export diagnostic")
+            raise RuntimeError("Export failed")
+
+        with (redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr,
+              patch("reachreel.pipeline.catalog.CatalogPipeline.pick", side_effect=broken)):
+            self.assertEqual(main(["pick", str(self.catalog), "--export-edit", "example", "--json"]), 1)
+        self.assertEqual(json.loads(stdout.getvalue()), {"ok": False, "error": "Export failed"})
+        self.assertIn("Export diagnostic", stderr.getvalue())
+
+    def test_catalog_rejects_thumbnail_traversal(self) -> None:
+        self.clip("clip.mp4", "testsrc2=size=160x120:rate=24")
+        data = self.scan()
+        data["items"][0]["keyframes"][0]["path"] = "thumbs/../../outside.jpg"
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as stdout:
+            rc = main(["scan", str(self.source), "--out", str(self.catalog), "--tier0-only", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Unsafe relative path", json.loads(stdout.getvalue())["error"])
+
+    def test_force_refuses_to_replace_curation_edited_during_the_scan(self) -> None:
+        self.clip("clip.mp4", "testsrc2=size=160x120:rate=24")
+        original = self.scan()
+        original["items"][0]["user_curation"]["note"] = "Keep concurrent edit"
+        catalog_file = self.catalog / "catalog.json"
+
+        def edit_during_inspection(*args):
+            catalog_file.write_text(json.dumps(original), encoding="utf-8")
+            return inspect_clip(*args)
+
+        with (
+            patch("reachreel.pipeline.catalog.inspect_clip", side_effect=edit_during_inspection),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            rc = main(["scan", str(self.source), "--out", str(self.catalog), "--tier0-only", "--force", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertIn("changed during the scan", json.loads(stdout.getvalue())["error"])
+        self.assertEqual(json.loads(catalog_file.read_text(encoding="utf-8")), original)
+
+    def test_opt_in_splits_long_clips_on_the_source_clock(self) -> None:
+        self.clip("clip.mp4", "testsrc2=size=160x120:rate=24", 4)
+        items = self.scan("--long-clip-split-seconds", "2")["items"]
+        self.assertGreaterEqual(len(items), 2)
+        self.assertEqual(items[0]["source"]["start_sec"], 0)
+        self.assertEqual(items[-1]["source"]["end_sec"], 4)
+        for item in items:
+            self.assertTrue(all(item["source"]["start_sec"] <= frame["time_sec"] < item["source"]["end_sec"]
+                                for frame in item["keyframes"]))
+
+    def test_submillisecond_bounds_exclude_early_frame_and_preserve_near_end_timestamp(self) -> None:
+        times = [0.100, 0.1004, 1.9998, 2.000]
+        pictures = np.stack([np.full((16, 16, 3), level, dtype=np.uint8) for level in (0, 80, 180, 255)])
+        source = self.source / "clip.mp4"
+        with patch("reachreel.media.inspect.sample_picture_window", return_value=(times, pictures)):
+            result = inspect_clip(source, VideoInfo(str(source), 2, 16, 16, 24.0, False), 0.1003, 1.9999)
+        self.assertEqual(result.technical.black_ratio, 0)
+        self.assertEqual([time for time, _ in result.thumbnails], [0.1004, 1.9998])
+
+    def pick(self, *options: str) -> dict:
+        with redirect_stdout(io.StringIO()) as stdout:
+            rc = main(["--lang", "en", "pick", str(self.catalog), "--preset", "all", "--json", *options])
+        self.assertEqual(rc, 0, stdout.getvalue())
+        result = json.loads(stdout.getvalue())
+        selection = json.loads(Path(result["output"]).read_text(encoding="utf-8"))
+        return {**result, "selection": selection}
+
+    def test_pick_filters_group_members_without_calling_media_tools(self) -> None:
+        original = self.clip("shore_a.mp4", "testsrc2=size=160x120:rate=24")
+        shutil.copy2(original, self.source / "shore_b.mp4")
+        self.clip("portrait.mp4", "testsrc2=size=120x160:rate=24")
+        self.clip("live.mp4", "testsrc2=size=160x120:rate=24", 1)
+        (self.source / "live.jpg").touch()
+        data = self.scan()
+        row = next(item for item in data["items"] if item["source"]["filename"] == "shore_b.mp4")
+        row["user_curation"] = {"title": "Sunset Cove", "decision": "pick"}
+        row["tier1_semantic"] = {
+            "vlm_model": "test", "prompt_version": "test", "content_language": "en",
+            "title": "Waves", "description": "Sea cliffs at dusk", "tags": ["cove"],
+            "shot_type": "wide", "mood": "quiet", "has_people": False, "aesthetic_note": "",
+            "quality_tier": "keep",
+        }
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        self.source.rename(self.source.parent / "offline")
+        with (patch("reachreel.pipeline.catalog.run", side_effect=AssertionError("Unexpected subprocess")),
+              patch("reachreel.pipeline.catalog.video_key", side_effect=AssertionError("Unexpected source read"))):
+            first = self.pick("--theme", "shore", "--best-per-group", "--orientation", "horizontal", "--no-speech")
+            self.assertEqual([item["relative_path"] for item in first["selection"]["items"]], ["shore_a.mp4"])
+            second = self.pick("--theme", "sunset", "--quality", "pick", "--no-people", "--top", "1", "--name", "night")
+            self.assertEqual([item["title"] for item in second["selection"]["items"]], ["Sunset Cove"])
+            self.assertEqual(self.pick("--orientation", "vertical")["count"], 1)
+            self.assertEqual(self.pick("--has-speech")["count"], 0)
+            self.assertEqual(self.pick("--theme", "live")["count"], 0)
+        html = (self.catalog / "review.html").read_text(encoding="utf-8")
+        self.assertIn("night", html)
+        self.assertIn("Catalog fields match: sunset", html)
+
+    def test_rerank_uses_one_metadata_request_and_rejects_unmatched_clips(self) -> None:
+        self.clip("beach.mp4", "testsrc2=size=160x120:rate=24")
+        self.clip("dunes.mp4", "color=c=blue:s=160x120:r=24")
+        self.scan()
+        reply = {"matches": [
+            {"id": 1, "relevance": 0, "reason": "Wrong location"},
+            {"id": 2, "relevance": 5, "reason": "Good color palette"},
+        ]}
+        with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=json.dumps(reply)) as chat:
+            selected = self.pick("--theme", "opening", "--rerank")
+        self.assertTrue(selected["reranked"])
+        self.assertEqual(chat.call_count, 1)
+        self.assertEqual(selected["count"], 1)
+        self.assertEqual(selected["selection"]["items"][0]["selection_reason"], "Good color palette")
+
+    def test_rerank_shortlists_distinct_groups_and_sends_matching_fields(self) -> None:
+        self.clip("a.mp4", "testsrc2=size=160x120:rate=24")
+        data = self.scan()
+        template = data["items"][0]
+        template["tier1_semantic"] = {
+            "vlm_model": "test", "prompt_version": "test", "content_language": "en",
+            "title": "Scene", "description": "Light", "tags": [], "shot_type": "wide",
+            "mood": "calm", "has_people": False, "aesthetic_note": "", "quality_tier": "keep",
+        }
+        data["items"] = []
+        for index in range(26):
+            row = deepcopy(template)
+            path = f"location/{index:02}.mp4"
+            row["source"]["relative_path"] = path
+            row["tier0_technical"].update(
+                duplicate_group="repeat" if index < 25 else None, group_rank=index + 1 if index < 25 else None
+            )
+            data["items"].append(row)
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        reply = {"matches": [{"id": i, "relevance": 5, "reason": "Location matches"} for i in (1, 2)]}
+        with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=json.dumps(reply)) as chat:
+            selected = self.pick("--theme", "location", "--best-per-group", "--rerank")
+        records = json.loads(chat.call_args.args[0][1]["content"])["items"]
+        self.assertEqual([row.get("relative_path") for row in records], ["location/00.mp4", "location/25.mp4"])
+        self.assertTrue(all(row.get("mood") == "calm" and row.get("shot_type") == "wide" for row in records))
+        self.assertTrue(selected["reranked"])
+
+    def test_theme_matches_unspaced_han_words_and_whole_latin_words(self) -> None:
+        self.clip("location.mp4", "testsrc2=size=160x120:rate=24")
+        data = self.scan()
+        data["items"][0]["user_curation"]["title"] = "\u843d\u65e5\u6d77\u8fb9\u6728\u6808\u9053"
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.pick("--theme", "\u6d77\u8fb9\u843d\u65e5")["count"], 1)
+        self.assertEqual(self.pick("--theme", "cat")["count"], 0)
+        self.assertEqual(self.pick("--theme", "LOCATION")["count"], 1)
+
+    def test_review_accepts_null_curation_fields_and_localizes_manual_badge(self) -> None:
+        self.clip("a.mp4", "testsrc2=size=160x120:rate=24")
+        data = self.scan()
+        data["items"][0]["user_curation"] = {"decision": "pick", "tags": None, "note": None}
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(main(["--lang", "zh-CN", "pick", str(self.catalog), "--preset", "all", "--json"]), 0)
+        self.assertEqual(json.loads(stdout.getvalue())["count"], 1)
+        html = (self.catalog / "review.html").read_text(encoding="utf-8")
+        self.assertIn("\u4eba\u5de5\u6807\u6ce8 \u00b7 \u63a8\u8350", html)
+
+    def test_handoff_refuses_output_inside_source_before_creating_it(self) -> None:
+        self.clip("a.mp4", "testsrc2=size=160x120:rate=24")
+        self.scan()
+        outside_alias = self.source.parent / "alias"
+        outside_alias.symlink_to(self.source, target_is_directory=True)
+        for flag in ("--copy-to", "--symlink-to", "--export-edit"):
+            with self.subTest(flag=flag), redirect_stdout(io.StringIO()) as stdout:
+                rc = main(["pick", str(self.catalog), "--preset", "all", flag, str(outside_alias / "new"), "--json"])
+                self.assertEqual(rc, 1)
+                self.assertIn("overlaps the source", json.loads(stdout.getvalue())["error"])
+            self.assertFalse((self.source / "new").exists())
+
+    def test_explicit_defect_filter_also_respects_saved_flags(self) -> None:
+        self.clip("soft.mp4", "testsrc2=size=160x120:rate=24")
+        data = self.scan()
+        metrics = data["items"][0]["tier0_technical"]
+        metrics["sharpness"] = 20
+        metrics["flags"] = ["blurry"]
+        (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.pick("--preset", "vlog")["count"], 1)
+        self.assertEqual(self.pick("--preset", "vlog", "--exclude-flags", "blurry")["count"], 0)
+
+    def test_export_failure_leaves_both_handoff_destinations_unpublished(self) -> None:
+        self.clip("test.mp4", "testsrc2=size=160x120:rate=24")
+        self.scan()
+        copies, bundle = (self.catalog.parent / name for name in ("copies", "bundle"))
+        with (
+            patch("reachreel.pipeline.catalog.write_catalog_edit_bundle", side_effect=RuntimeError("encode failure")),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            rc = main(["pick", str(self.catalog), "--copy-to", str(copies), "--export-edit", str(bundle),
+                       "--name", "failed", "--preset", "all", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertIn("encode failure", json.loads(stdout.getvalue())["error"])
+        self.assertFalse(copies.exists())
+        self.assertFalse(bundle.exists())
+        self.assertFalse((self.catalog / "selections/failed.json").exists())
+
+    def test_selection_name_cannot_escape_catalog(self) -> None:
+        with redirect_stdout(io.StringIO()) as stdout:
+            rc = main(["pick", str(self.catalog), "--name", "../outside", "--json"])
+        self.assertEqual(rc, 1)
+        self.assertIn("Selection names", json.loads(stdout.getvalue())["error"])
+        self.assertFalse((self.catalog.parent / "outside.json").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

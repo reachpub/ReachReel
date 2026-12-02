@@ -198,6 +198,11 @@ def parse_only(value: str | list[str] | tuple[str, ...] | None) -> list[str] | N
 
 
 class Pipeline:
+    @staticmethod
+    def default_workdir_name(video: Path) -> str:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        return f"{video.stem}_{stamp}"
+
     def __init__(
         self,
         video: Path,
@@ -213,8 +218,7 @@ class Pipeline:
         self.force = force
         self.resume = resume
         if workdir is None:
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-            workdir = Path(settings.work_root) / f"{self.video.stem}_{stamp}"
+            workdir = Path(settings.work_root) / self.default_workdir_name(self.video)
         self.workdir = workdir.resolve()
         if create_dir:
             self.workdir.mkdir(parents=True, exist_ok=True)
@@ -1211,11 +1215,11 @@ class Pipeline:
     def _cut_preview_inputs(self) -> _CutPreviewInputs:
         source_revision = self.stage_inputs.source_key()
         if not source_revision or not self.scenes_path.is_file():
-            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir))
+            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir))
         self._require_current(("vlm",))
         info, scenes = load_scenes(self.scenes_path)
         if Path(info.path).resolve() != self.video:
-            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir))
+            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir))
         duration = round(info.duration, 3)
         saved_cuts = self.load_cuts()
         cuts = saved_cuts or build_keep_cuts([(0.0, duration)], duration)
@@ -1715,7 +1719,7 @@ class Pipeline:
                 raise ValueError("Scene analysis does not match the current video")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise self._missing_input(
-                self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir)
+                self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir)
             ) from exc
         self._info = info
         self._scenes = scenes
@@ -1762,7 +1766,7 @@ class Pipeline:
     def export_evidence(self, scene_id: int) -> dict[str, Any]:
         source_revision = self.stage_inputs.source_key()
         if source_revision is None or not self.scenes_path.is_file():
-            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir))
+            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir))
         self._require_current(("vlm",))
         analysis_revision = sha1_text(self.scenes_path.read_text(encoding="utf-8"))
         info, scenes = load_scenes(self.scenes_path)
@@ -1914,7 +1918,7 @@ class Pipeline:
                 raise ValueError("Scene analysis does not match the source")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise self._missing_input(
-                self.scenes_path, "analyze", str(self.video), "--workdir", str(self.workdir)
+                self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir)
             ) from exc
         try:
             cuts = self.load_cuts()
@@ -2067,7 +2071,7 @@ class Pipeline:
                 self.load_scenes_data()
                 if self._analysis_settings_changed():
                     raise RuntimeError(t("error.analysis_options_changed", command=shlex.join((
-                        "reachreel", "run", str(self.video), "--workdir", str(self.workdir),
+                        "reachreel", "run", str(self.video), "--out", str(self.workdir),
                         "--only", "vlm,script",
                     ))))
                 self.write_script(reuse=not force_stage)
@@ -3135,7 +3139,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             elif stage == "vlm":
                 if source_exists and video_path is not None:
                     next_command = shlex.join(
-                        ("reachreel", "analyze", str(video_path), "--workdir", str(workdir))
+                        ("reachreel", "analyze", str(video_path), "--out", str(workdir))
                     )
             else:
                 command = "subtitle" if stage == "subtitles" else stage

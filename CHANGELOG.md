@@ -6,6 +6,9 @@
 
 ### Added
 
+- Pick clips offline using theme, quality, and repeated-take filters. Save reusable selections and relink selected originals for copying, symlinking, or location-free editor bundles.
+- Scan mixed footage directories into a reusable technical and semantic catalog with an offline thumbnail review page, repeated-take rankings, and preserved user curation.
+- Add interactive output directory confirmation to `run` and `analyze`, with `-y/--yes` to proceed and global `-q/--quiet` to suppress routine progress.
 - Export a saved workpiece comparison with its original baseline from an adjacent analysis window and require a verified material identity link when scoring it.
 - Retry a failed workpiece registration with one fixed-interval sample sequence inside the same shot.
 - Mark the workpiece comparison area during witness selection and review an alternate when the first view is obstructed.
@@ -91,8 +94,13 @@
 - Check the onset of a knife pass against measured local blade and workpiece geometry before using the visual review.
 - Refine blade-contact onset separately from first-piece separation using a luminance-based workpiece outline. Select the endpoint check with `--cut-completion`.
 
+### Changed
+
+- **Breaking** for `run` and `analyze`. Use `--work-root DIR` where `--out DIR` previously supplied a parent. `--out DIR` now selects an exact directory and `--workdir DIR` remains a deprecated alias.
+
 ### Fixed
 
+- Continue catalog scanning after transient VLM failures, keep catalog JSON output parseable, and preserve precise thumbnail timestamps and optional curation fields. Share theme fields with reranking, use one take per duplicate group before reranking when requested, and keep handoff outputs outside the source tree.
 - Complete a partially narrated short action with its verified result when the default draft has room for both phases.
 - Link posture review to a unique person box on the same source frame when the tracking and participant descriptions differ.
 - Review apparent tool contact around the intersection of the named participant boxes. Keep the result unresolved when the local view leaves depth ambiguous.

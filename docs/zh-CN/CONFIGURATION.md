@@ -35,6 +35,8 @@ reachreel run video.mp4 --config config.toml
 - 命令行传入的路径相对于 **当前工作目录**。
 - `~` 会展开为用户目录。
 
+对于 `run`、`analyze` 和 `scan`，显式设置 `work_root`（包括 `work_root = "output"`）会指定父目录并跳过默认路径确认。用 `--work-root DIR` 覆盖父目录，用 `--out DIR` 指定精确目录。迁移时用 `--work-root DIR` 替换旧版指向父目录的 `--out DIR`。`--workdir DIR` 仍是新版 `--out DIR` 的弃用别名。
+
 ---
 
 ## 2. 最小配置示例
@@ -86,7 +88,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --workdir output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --out output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 分析期间通过 `ollama ps` 核对实际上下文和模型内存。在独立工作目录用原模型做对照，比较人工标注的动作、主体归属、无依据的断言和裁剪结果。下一次运行省略模型覆盖参数，就会恢复使用配置中的模型。 [Ollama Modelfile 参考](https://docs.ollama.com/modelfile)

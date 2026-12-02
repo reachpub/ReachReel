@@ -76,7 +76,7 @@ def _analysis_workflow() -> dict[str, Any]:
         ],
         "steps": {
             "analyze": {
-                "argv": ["analyze", "<video>", "--workdir", "<workdir>", "--json"],
+                "argv": ["analyze", "<video>", "--out", "<workdir>", "--json"],
                 "writes_workdir": True,
                 "json_fields": ["workdir", "output", "quality_flags"],
             },

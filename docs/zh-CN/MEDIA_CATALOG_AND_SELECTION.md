@@ -178,7 +178,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
   },
   "tier1_semantic": {
     "vlm_model": "qwen3-vl:8b-instruct",
-    "prompt_version": "catalog_skim_v1",
+    "prompt_version": "catalog_skim_v2",
     "content_language": "zh",
     "title": "落日海边木栈道缓推",
     "description": "黄昏暖光下镜头沿海岸木栈道缓慢前推，右侧为平静海面与晚霞，画面稳定无路人。",
@@ -201,6 +201,8 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
   }
 }
 ```
+
+技术指标来自有限的抽样窗口，窗口记录在 `sample_windows` 中。`black_intervals` 和 `static_intervals` 使用原片秒数。缩略图采样包含窗口起点，排除终点。`speech_present` 是语音活动估计，采样不可用时可为 null。分段条目共享原片指纹，并记录 `source.start_sec` 和 `source.end_sec`。
 
 ### 6.2 持久化与缓存不变量
 
@@ -270,13 +272,15 @@ reachreel pick <catalog_dir> \
 行为说明：
 - 仅读取 `catalog.json`（秒级完成，不重新解码原片）。
 - 执行确定性的结构化筛选（`--preset`、`--quality`、`--exclude-flags`、`--best-per-group`、`--orientation`、`--no-people`、`--has-speech/--no-speech`）。
-- 将 `--theme` 与 `title`、`description`、`tags` 及 `user_curation` 匹配；启用 `--rerank` 时对初筛候选的文本/缩略图做一次 LLM/VLM 精排，并记录每条的 `selection_reason`。
+- `--theme` 匹配索引文本与素材路径。启用 `--rerank` 时，模型使用相同的索引字段，并记录每条的 `selection_reason`。若同时启用 `--best-per-group`，每个重复组只送一个符合条件的镜头参与精排。
 - 落盘 `selections/<name>.json` 并更新 `review.html` 的筛选视图。
 - 支持四种下游交接：
   1. **离线审片**：浏览器直接打开 `review.html` 核对结果。
   2. **目录交接**：`--symlink-to <dir>`（本机零额外占空间）或 `--copy-to <dir>`（只把挑中的正片从外置盘拷回本机；支持外置盘重新挂载后通过 `--source-root <dir>` 自动重连）。
   3. **剪辑软件交接**：`--export-edit <dir>` 复用 `media/edit_export.py` 导出统一剪辑素材包（同时包含 Premiere Pro / DaVinci Resolve XML、FCPXML 以及剪映/CapCut 素材，可选 `--format mp4|mov`）。
   4. **成片制作交接**：直接将入选素材送入 `reachreel analyze` 或 `reachreel run`（Tier 2）。
+
+具名选片在 `selections/` 下记录素材身份、原片区间、筛选条件和理由。更新索引时使用建议锁，扫描覆盖 JSON 前也会检查分析过程中是否有人编辑了索引。
 
 ---
 

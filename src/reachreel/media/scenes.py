@@ -40,12 +40,12 @@ def display_dimensions(
     return coded_width, coded_height
 
 
-def probe_video(path: Path) -> VideoInfo:
+def probe_video(path: Path, *, metadata: dict | None = None) -> VideoInfo:
     from ..core.util import ffprobe_json
 
-    data = ffprobe_json(path)
+    data = ffprobe_json(path) if metadata is None else metadata
     streams = data.get("streams", [])
-    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video = next((s for s in streams if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if not video:
         raise RuntimeError(f"No video stream in file: {path}")
@@ -66,9 +66,9 @@ def probe_video(path: Path) -> VideoInfo:
             except (TypeError, ValueError):
                 rotation = 0.0
             break
-    coded_width = int(video.get("width") or 0)
-    coded_height = int(video.get("height") or 0)
-    width, height = display_dimensions(coded_width, coded_height, rotation)
+    visible_width = int(video.get("width") or 0)
+    visible_height = int(video.get("height") or 0)
+    width, height = display_dimensions(visible_width, visible_height, rotation)
     return VideoInfo(
         path=str(path),
         duration=duration,
@@ -79,8 +79,8 @@ def probe_video(path: Path) -> VideoInfo:
         audio_channels=int(audio.get("channels") or 0) if audio else 0,
         audio_sample_rate=int(audio.get("sample_rate") or 0) if audio else 0,
         rotation=rotation,
-        coded_width=coded_width,
-        coded_height=coded_height,
+        coded_width=int(video.get("coded_width") or visible_width),
+        coded_height=int(video.get("coded_height") or visible_height),
     )
 
 

@@ -1000,6 +1000,6 @@ REACHREEL_INTEGRATION=1 .venv/bin/python -m unittest tests.integration.test_scen
 处理真实素材时，先运行分析，再预览首尾黑场裁剪。
 
 ```bash
-.venv/bin/reachreel analyze video.mp4 --workdir output/analysis --json
+.venv/bin/reachreel analyze video.mp4 --out output/analysis --json
 .venv/bin/reachreel tune output/analysis --trim-black --dry-run --json
 ```

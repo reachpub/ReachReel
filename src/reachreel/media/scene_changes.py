@@ -34,14 +34,24 @@ def _read_rgb_frames(raw: Path, log: str) -> tuple[list[float], np.ndarray] | No
     return times, np.memmap(raw, dtype=np.uint8, mode="r", shape=(len(rows), height, width, 3))
 
 
-def _rgb_frames(path: Path, start: float, end: float, *, width: int) -> tuple[list[float], np.ndarray] | None:
+def _rgb_frames(
+    path: Path, start: float, end: float, *, width: int, sample_rate: float | None = None,
+) -> tuple[list[float], np.ndarray] | None:
+    if sample_rate is None:
+        filters = f"scale='min({width},iw)':-2:flags=area"
+    else:
+        filters = (
+            f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{1 / sample_rate:.6f})',"
+            f"scale='min({width},iw)':'min({width},ih)':"
+            "force_original_aspect_ratio=decrease:flags=area"
+        )
     with TemporaryDirectory(prefix="reachreel-scene-change-") as directory:
+        precision = 6 if sample_rate is not None else 3
         raw = Path(directory) / "rgb.raw"
         proc = run([
             ffmpeg_bin(), "-hide_banner", "-nostats", "-nostdin", "-copyts", "-start_at_zero",
-            "-ss", f"{start:.3f}", "-t", f"{end - start:.3f}", "-i", str(path),
-            "-map", "0:v:0", "-an", "-vf",
-            f"scale='min({width},iw)':-2:flags=area,format=rgb24,showinfo=checksum=0",
+            "-ss", f"{start:.{precision}f}", "-t", f"{end - start:.{precision}f}", "-i", str(path),
+            "-map", "0:V:0", "-an", "-vf", f"{filters},format=rgb24,showinfo=checksum=0",
             "-fps_mode", "passthrough", "-f", "rawvideo", str(raw),
         ], check=False, timeout=30)
         return _read_rgb_frames(raw, proc.stderr) if proc.returncode == 0 else None
@@ -66,6 +76,22 @@ def stationary_runs(
     times, frames = sample
     if len(times) < 2 or times[0] > start + tolerance or times[-1] < end - tolerance:
         return []
+    return stationary_spans(times, frames, start, end, max_gap=max(.125, 2 * tolerance), edge=edge)
+
+
+def sample_picture_window(
+    path: Path, start: float, end: float, *, width: int, sample_rate: float,
+) -> tuple[list[float], np.ndarray] | None:
+    """Sample source-timed RGB pictures without retaining every native frame."""
+    return _rgb_frames(path, start, end, width=width, sample_rate=sample_rate)
+
+
+def stationary_spans(
+    times: list[float], frames: np.ndarray, start: float, end: float, *,
+    max_gap: float, edge: Literal["start", "end"] | None = None,
+) -> list[tuple[float, float]]:
+    if len(times) < 2:
+        return []
     height, width = frames.shape[1:3]
     grid = (24, max(1, round(24 * height / width)))
     first = 0
@@ -73,7 +99,7 @@ def stationary_runs(
     spans = []
     for index in range(1, len(times)):
         current = cv2.GaussianBlur(frames[index], (7, 7), 2)
-        if (times[index] - times[index - 1] > max(.125, 2 * tolerance)
+        if (times[index] - times[index - 1] > max_gap
                 or not _stationary_pair(previous, current, grid)
                 or (reference is not previous and not _stationary_pair(reference, current, grid))):
             if times[index - 1] - times[first] >= 1 and (edge is None or (edge == "start" and first == 0)):

@@ -1000,6 +1000,6 @@ REACHREEL_INTEGRATION=1 .venv/bin/python -m unittest tests.integration.test_scen
 For a real clip, analyze it first and then preview the proposed black-edge trim.
 
 ```bash
-.venv/bin/reachreel analyze video.mp4 --workdir output/analysis --json
+.venv/bin/reachreel analyze video.mp4 --out output/analysis --json
 .venv/bin/reachreel tune output/analysis --trim-black --dry-run --json
 ```

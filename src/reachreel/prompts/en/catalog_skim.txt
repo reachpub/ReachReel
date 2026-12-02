@@ -1,0 +1,5 @@
+These chronological thumbnails are from one raw clip. Return one JSON record for a footage catalog.
+Use a short title, a description of up to sixteen words, up to five searchable tags, a short shot
+type and mood, and a short editing note. Set has_people to null if uncertain. Use pick for a strong
+usable shot, keep for a usable alternative, and reject for a visible defect. Describe only what is
+visible. Write text in English and keep quality_tier as pick, keep, or reject.

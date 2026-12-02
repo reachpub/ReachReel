@@ -556,7 +556,7 @@ factor = clamp(factor, 1.0, max_speedup)
 
 ### 5.12 CLI 输出目录与交互约定
 
-所有新建工作目录的 CLI 入口命令（`run`、`analyze` 以及规划中的 `scan`）共享同一套输出目录解析、交互确认与日志静默契约。对已有目录进行操作的命令（`script`、`tts`、`subtitle`、`mix`、`render`、`qa`、`resume`、`package`、`export`、`pick`）均已显式接收目标目录，不再重复确认。
+所有新建工作目录的 CLI 入口命令（`run`、`analyze` 和 `scan`）共享同一套输出目录解析、交互确认与日志静默契约。对已有目录进行操作的命令（`script`、`tts`、`subtitle`、`mix`、`render`、`qa`、`resume`、`package`、`export`、`pick`）均已显式接收目标目录，不再重复确认。
 
 #### 输出目录布局与解析优先级
 
@@ -596,7 +596,7 @@ factor = clamp(factor, 1.0, max_speedup)
 | `--verbose` | 全局 | 输出详细调试日志 |
 | `--json` | 契约输出命令 | 向 stdout 输出结构化 JSON；自动抑制人类可读过程日志且非交互不阻塞 |
 
-*（注：将 `run`/`analyze` 从旧的 `--workdir` + 父目录语义 `--out` 统一收敛为 `--out` 精确目录 + `--work-root` 父根目录，并补齐 `-y/--yes`、`-q/--quiet` 与交互式 `Y/n` 确认，作为阶段 A 落地，并在 `CHANGELOG.zh-CN.md`、`USER_GUIDE.md`、`CONFIGURATION.md` 中同步提供迁移说明；见 [素材整理与挑片](MEDIA_CATALOG_AND_SELECTION.md)。）*
+旧版 `--workdir` 与指向父目录的 `--out` 见[迁移说明](USER_GUIDE.md#71-reachreel-run)。
 
 ---
 
@@ -877,7 +877,7 @@ ffmpeg -hide_banner -loglevel error -y \
 
 ```bash
 reachreel run /tmp/vf_test.mp4 \
-  --workdir /tmp/vf_work \
+  --out /tmp/vf_work \
   --tts say --asr none --no-bgm --no-burn
 ```
 
@@ -885,7 +885,7 @@ reachreel run /tmp/vf_test.mp4 \
 
 ```bash
 reachreel run /tmp/vf_test.mp4 \
-  --workdir /tmp/vf_work_full \
+  --out /tmp/vf_work_full \
   --bgm inputs/bgm/niagara-ambient.mp3 \
   --height 720 --fps 30
 ```
