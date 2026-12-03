@@ -64,7 +64,7 @@ CI 加一条（或 pre-commit）：
 1. **字符串外置**，不在业务代码里拼中文/英文；
 2. **事件与错误带「代码 + 参数」**，不只是渲染好的句子（见 §3.4）；
 3. **日志默认英文**，面板按客户端语言渲染；
-4. 语言协商顺序：`--lang` > `REACHREEL_LANG` > `config.ui_language` > `LANG`/`LC_ALL` > `en`。
+4. 界面语言优先级为 `--ui-language` > `--language` > `REACHREEL_LANG` > `config.ui_language` > `LC_ALL` > `LANG` > `en`。
 
 当前覆盖：CLI help、常用错误、阶段标签、dry-run、QA 报告、`review.md`、`doctor` 标签均已双语；日志保持英文 canonical。
 
@@ -104,11 +104,11 @@ hint = "Start it with `ollama serve`, or set [llm].base_url"
 ### 3.3 CLI
 
 ```bash
-reachreel --lang zh-CN run video.mp4
+reachreel run video.mp4 --language en --ui-language zh
 reachreel doctor --json          # 结构与语言无关，面板自己渲染
 ```
 
-`argparse` 的 `help=` 全部走 `t()`；`--lang` 是全局参数（在 `ArgumentParser` 之前解析一次）。
+`argparse` 的 `help=` 全部走 `t()`。CLI 在构建解析器前读取 `--ui-language` 和 `--language`，帮助和 ReachReel 的参数校验提示也会使用所选的界面语言。
 
 ### 3.4 事件与错误：带 code，不带成品句子
 
@@ -385,7 +385,7 @@ P2（v1 面板上线后）
 
 ## 7. 验收
 
-- [ ] `reachreel --lang en doctor` 与 `--lang zh-CN doctor` 输出同结构、各自语言
+- [ ] `reachreel --ui-language en doctor` 与 `reachreel --ui-language zh doctor` 的输出结构一致，各自使用所选语言
 - [ ] 面板切语言后，历史任务日志按当前语言重新渲染（因为事件存的是 code+params）
 - [ ] `en.toml` 与 `zh-CN.toml` key 完全一致（CI 断言）
 - [ ] 源码除 `locales/` 与 prompt 包外无 CJK

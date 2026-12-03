@@ -967,17 +967,15 @@ def run_qa(
     pipeline_settings = manifest.get("settings_snapshot", {}) or {}
     settings = {**pipeline_settings, **render_settings, **(settings_override or {})}
     thresholds = QAThresholds.from_settings(settings)
-    output = _resolve_workdir_file(
-        workdir, manifest.get("output"), "final.mp4", prefer_workdir=True
-    )
+    source_path = (manifest.get("video") or {}).get("path")
+    inputs = StageInputs(workdir, Path(source_path) if source_path else None)
+    output = inputs.artifact_path("render", manifest)
     checks: list[Check] = []
 
-    if not output.exists():
+    if not output.is_file() or not output.resolve().is_relative_to(workdir):
         _add(checks, "output_exists", FAIL, t("qa.output_missing", output=output))
         return _finish(workdir, output, checks, strict, thresholds)
 
-    source_path = (manifest.get("video") or {}).get("path")
-    inputs = StageInputs(workdir, Path(source_path) if source_path else None)
     try:
         stale = inputs.first_stale(manifest, (*RENDER_STAGES, "render"))
     except (OSError, RuntimeError) as exc:

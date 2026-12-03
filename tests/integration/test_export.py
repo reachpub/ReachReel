@@ -43,7 +43,7 @@ class EditExportTest(unittest.TestCase):
             workdir / "manifest.json",
             {"video": {"path": str(source)}, "render_settings": {"output_fps": output_fps}},
         )
-        return [sys.executable, "-m", "reachreel", "--lang", "en", "export", workdir]
+        return [sys.executable, "-m", "reachreel", "--ui-language", "en", "export", workdir]
 
     def test_export_rate_conversion_preserves_the_picture_span(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reachreel-export-rate-") as tmp:
@@ -52,7 +52,7 @@ class EditExportTest(unittest.TestCase):
             for extension in ("mp4", "mov"):
                 with self.subTest(format=extension):
                     out = workdir / extension
-                    run([*cli, "--format", extension, "--out", out], timeout=30)
+                    run([*cli, "--format", extension, "--output-dir", out], timeout=30)
                     media = ffprobe_json(out / f"video.{extension}")
                     picture = media["streams"][0]
                     self.assertEqual(picture["avg_frame_rate"], "30/1")
@@ -104,14 +104,14 @@ class EditExportTest(unittest.TestCase):
             (workdir / "subtitles.srt").write_bytes(captions)
             manifest = workdir / "manifest.json"
             atomic_write_json(manifest, {"video": {"path": str(source)}})
-            cli = [sys.executable, "-m", "reachreel", "--lang", "en", "export", workdir]
+            cli = [sys.executable, "-m", "reachreel", "--ui-language", "en", "export", workdir]
 
             for extension, codec, folder in (("mp4", "h264", "edit"), ("mov", "prores", "mov")):
                 with self.subTest(format=extension):
                     if extension == "mov":
                         (workdir / "mix.wav").unlink()
                     out = workdir / folder
-                    options = [] if extension == "mp4" else ["--format", "mov", "--out", out]
+                    options = [] if extension == "mp4" else ["--format", "mov", "--output-dir", out]
                     result = run([*cli, *options], timeout=30, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(Path(result.stdout.strip()), out)
@@ -130,6 +130,8 @@ class EditExportTest(unittest.TestCase):
                     )
                     inventory = read_json(out / "manifest.json")
                     self.assertEqual(inventory["video"], video.name)
+                    self.assertEqual(inventory["narration_mode"], "track")
+                    self.assertEqual(inventory["segments"], [])
                     if extension == "mp4":
                         self.assertEqual((out / "mix.wav").read_bytes(), (workdir / "mix.wav").read_bytes())
                         self.assertEqual(inventory["mix"], "mix.wav")
@@ -158,24 +160,34 @@ class EditExportTest(unittest.TestCase):
                     self.assertEqual(fcp.find(".//spine/asset-clip/asset-clip").get("lane"), "-1")
                     self.assertEqual(fcp.find(".//spine/asset-clip").get("srcEnable"), "video")
 
+                    marker = out / "old-bundle.txt"
+                    marker.touch()
                     duplicate = run([*cli, *options], timeout=30, check=False)
                     self.assertNotEqual(duplicate.returncode, 0)
                     self.assertIn("already exists", duplicate.stderr)
+                    self.assertTrue(marker.is_file())
+                    self.assertTrue(video.is_file())
+                    run([*cli, *options, "--overwrite"], timeout=30)
+                    self.assertFalse(marker.exists())
                     self.assertTrue(video.is_file())
 
             (workdir / "narration.wav").write_bytes(b"invalid WAV")
             broken = workdir / "broken"
-            result = run([*cli, "--out", broken], timeout=30, check=False)
+            result = run([*cli, "--output-dir", broken], timeout=30, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("narration.wav", result.stderr)
             self.assertFalse(broken.exists())
+            saved_bundle = (workdir / "edit" / "manifest.json").read_bytes()
+            replacement = run([*cli, "--overwrite"], timeout=30, check=False)
+            self.assertNotEqual(replacement.returncode, 0)
+            self.assertEqual((workdir / "edit" / "manifest.json").read_bytes(), saved_bundle)
             self.assertEqual(list(workdir.glob(".reachreel-export-*")), [])
 
             (workdir / "subtitles.srt").unlink()
             (workdir / "subtitles.srt").symlink_to(Path(tmp) / "outside.srt")
             (Path(tmp) / "outside.srt").write_bytes(captions)
             rejected = workdir / "rejected"
-            result = run([*cli, "--out", rejected], timeout=30, check=False)
+            result = run([*cli, "--output-dir", rejected], timeout=30, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("outside the work directory", result.stderr)
             self.assertFalse(rejected.exists())

@@ -757,12 +757,11 @@ def _stages_for(spec):
 
 def replay(spec, folder: Path, *, package_root: Path) -> None:
     folder.mkdir()
-    job = folder / "job"
     cli = [
         sys.executable,
         "-m",
         "reachreel",
-        "--lang",
+        "--ui-language",
         "en",
         "--content-language",
         spec.get("content_language", "en"),
@@ -772,12 +771,8 @@ def replay(spec, folder: Path, *, package_root: Path) -> None:
     pythonpath = os.pathsep.join(filter(None, (str(package_root), os.environ.get("PYTHONPATH"))))
     env = {"PYTHONPATH": pythonpath, "PYTHONDONTWRITEBYTECODE": "1"}
     stages = {}
-    stage_args = {
-        "analyze": ["analyze", str(spec["source"]), "--workdir", str(job)],
-        "script": ["script", str(job)],
-        "preview": ["tune", str(job), "--suggest-cuts"],
-    }
     required = _stages_for(spec)
+    stage_args = {"analyze": ["analyze", str(spec["source"]), "--work-root", str(folder)]}
     if "preview" in required:
         stage_args["analyze"].append("--suggest-cuts")
     progress = folder / "stages.json"
@@ -789,12 +784,18 @@ def replay(spec, folder: Path, *, package_root: Path) -> None:
         try:
             result = run([*cli, *arguments, *options, "--json"], check=False, timeout=1600, env=env,
                          stderr_log=folder / f"{stage}.log")
-        except (OSError, RuntimeError) as exc:
+            (folder / f"{stage}.json").write_text(result.stdout, encoding="utf-8")
+            if stage == "analyze" and result.returncode == 0:
+                job = Path(json.loads(result.stdout)["workdir"]).resolve()
+                if not job.is_relative_to(folder.resolve()) or job == folder.resolve():
+                    raise ValueError(f"Analysis returned a work directory outside the case: {job}")
+                stage_args["script"] = ["script", str(job)]
+                stage_args["preview"] = ["edit", str(job), "--suggest-cuts"]
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
             stages[stage] = {"status": "failed", "seconds": round(time.monotonic() - start, 3),
                              "returncode": None, "error": str(exc)}
             atomic_write_json(progress, stages)
             break
-        (folder / f"{stage}.json").write_text(result.stdout, encoding="utf-8")
         stages[stage] = {
             "status": "failed" if result.returncode else "finished",
             "seconds": round(time.monotonic() - start, 3),

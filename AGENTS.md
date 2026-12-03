@@ -122,6 +122,12 @@ The installed command is `reachreel`.
 - CI must reject CJK characters in Python source outside `prompts/` and `locales/` (`apdev check-chars` with `scripts/apdev_charset.json`; full-width punctuation is allowed because it is parsing data).
 - Dependency direction must stay acyclic; `apdev check-imports` runs in CI.
 
+## User-facing CLI and documentation
+
+- Write command names, option names, help, errors, documentation, and examples for people using ReachReel for the first time. Describe the task in plain language and use the same terms for the same action across commands and both languages.
+- Make defaults and results clear. Explain what users pass in, what the command changes, and where to find the result when applicable. When a command offers a preview, saves changes, or updates the finished video, describe those actions explicitly.
+- Put the shortest working example for the common task first. Place optional and specialist controls later, with precise meanings, accepted values, units, and prerequisites where relevant. Define technical terms when they are needed and keep bilingual examples aligned with the CLI.
+
 ## Documentation rules
 
 - `README.md` is English; `README.zh-CN.md` is Simplified Chinese. Keep the command examples identical in both.
@@ -145,7 +151,7 @@ The installed command is `reachreel`.
 
 - Run `uvx ruff check src/reachreel tests` and `.venv/bin/python -m unittest discover -s tests -v` before handing off.
 - Add characterization tests before restructuring behavior. A passing unit test is not proof that the CLI wiring works.
-- Keep model-dependent tests out of the default suite. Use `say`, `--asr none`, and generated fixtures for smoke tests.
+- Keep model-dependent tests out of the default suite. Use `say`, `--subtitle-timing segments`, and generated fixtures for smoke tests.
 - For packaging changes, run `uv build` and verify the wheel contains `src/reachreel`, not the old package.
 - Do not claim success without command output or test results.
 

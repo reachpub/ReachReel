@@ -104,12 +104,12 @@ class QATests(unittest.TestCase):
 
     def test_stage_commands_are_registered(self):
         parser = build_parser()
-        for command in ("script", "tts", "subtitle", "mix", "render", "qa", "licenses"):
+        for command in ("script", "voiceover", "subtitle", "mix", "render", "check-video", "licenses"):
             args = parser.parse_args([command, "/tmp/workdir"])
             self.assertEqual(args.command, command)
-        args = parser.parse_args(["run", "/tmp/video.mp4", "--no-qa", "--qa-strict"])
-        self.assertTrue(args.no_qa)
-        self.assertTrue(args.qa_strict)
+        args = parser.parse_args(["run", "/tmp/video.mp4", "--skip-video-check", "--fail-on-warning"])
+        self.assertTrue(args.skip_video_check)
+        self.assertTrue(args.fail_on_warning)
 
     def test_licenses_command_writes_report(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,6 +125,9 @@ class QATests(unittest.TestCase):
             code = main(["licenses", tmp])
             self.assertEqual(code, 0)
             text = (Path(tmp) / "licenses.md").read_text(encoding="utf-8")
+            custom_output = Path(tmp) / "reports" / "music-credits.md"
+            self.assertEqual(main(["licenses", tmp, "--output-file", str(custom_output)]), 0)
+            self.assertEqual(custom_output.read_text(encoding="utf-8"), text)
         self.assertIn("Calm", text)
         self.assertIn("CC0-1.0", text)
 
@@ -142,17 +145,17 @@ class QATests(unittest.TestCase):
         self.assertEqual(preset.subtitle_preset, "douyin")
         self.assertTrue(parser.parse_args(["doctor", "--json"]).json)
         doc_en = parser.parse_args(
-            ["doctor", "--content-language", "en", "--tts-language", "en-GB", "--voice", "bf_emma"]
+            ["doctor", "--content-language", "en", "--voice-language", "en-GB", "--voice", "bf_emma"]
         )
         self.assertEqual(doc_en.content_language, "en")
-        self.assertEqual(doc_en.tts_language, "en-GB")
+        self.assertEqual(doc_en.voice_language, "en-GB")
         self.assertEqual(doc_en.voice, "bf_emma")
         run_en = parser.parse_args(["run", "/tmp/video.mp4", "--content-language", "en"])
         self.assertEqual(run_en.content_language, "en")
         review = parser.parse_args(["run", "/tmp/video.mp4", "--review-script"])
         self.assertTrue(review.review_script)
-        mix = parser.parse_args(["mix", "/tmp/workdir", "--bgm-fade", "3"])
-        self.assertEqual(mix.bgm_fade, 3.0)
+        mix = parser.parse_args(["mix", "/tmp/workdir", "--background-music-fade-out", "3"])
+        self.assertEqual(mix.background_music_fade_out, 3.0)
 
     def test_every_subcommand_help_renders(self):
         # argparse applies %-formatting to help strings; a stray "%" in a locale
@@ -234,7 +237,12 @@ class QATests(unittest.TestCase):
         self.assertEqual(parse_only("vlm,script"), ["vlm", "script"])
         self.assertEqual(parse_only("script, vlm"), ["vlm", "script"])
         self.assertEqual(parse_only("subtitle"), ["subtitles"])
-        self.assertEqual(parse_only("tts,timeline"), ["tts"])
+        self.assertEqual(parse_only("voiceover,subtitle"), ["tts", "subtitles"])
+        self.assertEqual(parse_only("check-video,qa,render"), ["render", "qa"])
+        self.assertEqual(parse_only("tts,timeline", allow_internal=True), ["tts"])
+        for retired in ("tts", "timeline", "all,tts"):
+            with self.subTest(retired=retired), self.assertRaises(ValueError):
+                parse_only(retired)
         self.assertEqual(parse_only("all"), STAGE_ORDER)
         self.assertIsNone(parse_only(None))
         with self.assertRaises(ValueError):

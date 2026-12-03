@@ -265,7 +265,7 @@ class CatalogPipeline:
         original_revision = sha1_file(catalog_path) if catalog_path.is_file() else None
         old = self.load() if catalog_path.exists() else None
         if old and old.source_root != str(source):
-            raise ValueError("The destination already indexes a different source. Choose a different --out directory.")
+            raise ValueError("The destination already indexes a different source. Choose a different --work-root.")
         now = datetime.now(UTC).isoformat(timespec="seconds")
         tier0_settings = self._tier0_settings(split_seconds)
         previous: dict[tuple[str, str], list[CatalogItem]] = defaultdict(list)
@@ -536,7 +536,10 @@ class CatalogPipeline:
                 staging.mkdir()
                 staged.append((staging, destination, destination.is_dir()))
                 if kind == "export_edit":
-                    clips = [CatalogEditClip(linked[item.source.relative_path], *item.span) for item in selected]
+                    clips = [
+                        CatalogEditClip(linked[item.source.relative_path], *item.span, source_name=item.source.filename)
+                        for item in selected
+                    ]
                     write_catalog_edit_bundle(staging, destination=destination, clips=clips,
                                               settings=self.settings, video_format=video_format)
                     continue

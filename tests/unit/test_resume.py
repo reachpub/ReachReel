@@ -165,7 +165,7 @@ class WorkdirSettingsTest(unittest.TestCase):
             cfg.write_text('bgm_volume = 0.15\nllm_model = "config"\nstyle_preset = "literary"\n'
                            '[tts]\nengine = "QWEN3"\n', encoding="utf-8")
             parser = build_parser()
-            args = parser.parse_args(["tts", str(root), "--config", str(cfg)])
+            args = parser.parse_args(["voiceover", str(root), "--config", str(cfg)])
             with patch.dict(os.environ, {"REACHREEL_LLM_MODEL": "environment"}, clear=True):
                 _, settings, _ = _workdir_context(root, args, parser)
             self.assertEqual(settings.bgm_volume, 0.15)

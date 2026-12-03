@@ -11,7 +11,7 @@ ReachReel is a local-first video narration pipeline:
 probe -> vlm -> script -> tts -> subtitles -> mix -> render -> qa
 ```
 
-**Core invariant — Disk is the source of truth.** Every job lives in a work directory containing `manifest.json` and stage artifacts (`scenes.json`, `script.json`, `timeline.json`, `narration.wav`, `subtitles.srt`, `subtitles.ass`, `mix.wav`, `final.mp4`, `qa.json`). Logs go to `stderr`; commands with `--json` emit pure JSON on `stdout`.
+**Core invariant — Disk is the source of truth.** Every job lives in a work directory containing `manifest.json` and stage artifacts (`scenes.json`, `script.json`, `timeline.json`, `narration.wav`, `subtitles.srt`, `subtitles.ass`, `mix.wav`, `<source_stem>_narrated.mp4`, `qa.json`). Logs go to `stderr`; commands with `--json` emit pure JSON on `stdout`.
 
 ## 1. Pre-flight (always do first)
 
@@ -21,19 +21,19 @@ Before running any heavy stage (VLM, TTS, Whisper, or FFmpeg render):
    ```bash
    reachreel doctor --json
    ```
-   - Pass `--tts`, `--content-language`, `--voice`, or `--config` if the user requested non-default settings so `doctor` validates the exact target configuration.
+   - Pass the requested options for language, voice, voiceover engine, and configuration so `doctor` validates the settings you plan to use.
    - If `ok` is `false`, inspect `checks` where `ok == false && required == true` and report the missing dependency (e.g., `ffmpeg-full`, Ollama model, `misaki` / `tts-en` extra) instead of running a doomed job.
 
 2. **Discover valid voices and style presets** (never guess voice names):
    ```bash
    reachreel voices --json
    ```
-   - Kokoro voices (e.g., `zf_xiaoxiao`, `af_heart`) only work with `--tts kokoro`.
-   - Qwen3 speakers (e.g., `Serena`, `Vivian`, `Ryan`) only work with `--tts qwen3`.
+   - Kokoro voices (e.g., `zf_xiaoxiao`, `af_heart`) only work with `--voice-engine kokoro`.
+   - Qwen3 speakers (e.g., `Serena`, `Vivian`, `Ryan`) only work with `--voice-engine qwen3`.
 
 3. **Dry-run before executing** (especially on new videos or option changes):
    ```bash
-   reachreel run <video> --out <dir> --dry-run --json
+   reachreel run <video> --work-root <root> --dry-run --json
    ```
    Verify detected resolution/orientation, chosen models/voice, stage plan, and cache reuse.
 
@@ -41,19 +41,20 @@ Before running any heavy stage (VLM, TTS, Whisper, or FFmpeg render):
 
 ### Workflow A: Full end-to-end narration
 
-Always pass an explicit `--out` so the job path is predictable and resumable:
+Use `--work-root` to choose the parent directory for a new job. Save the returned `workdir` for later commands.
 
 ```bash
 reachreel run <video> \
-  --out <dir> \
-  --content-language zh \
+  --work-root <root> \
+  --language zh \
   --subtitle-preset douyin \
   --json
 ```
 
 Inspect the returned JSON:
-- `ok` and `exit_code` (non-zero when QA fails, or warns under `--qa-strict`)
-- `output` (path to `final.mp4`)
+- `ok` and `exit_code` (non-zero when QA fails, or warns under `--fail-on-warning`)
+- `workdir` (path to the generated job directory)
+- `output` (path to the rendered video)
 - `qa.checks` (per-check `pass` / `warn` / `fail`)
 - `quality_flags` (degradations such as VLM fallback or ASR fallback)
 
@@ -63,17 +64,17 @@ Inspect the returned JSON:
 
 1. Generate scenes and initial script:
    ```bash
-   reachreel run <video> --out <dir> --review-script --json
+   reachreel run <video> --work-root <root> --review-script --json
    ```
-2. Read `<dir>/script.md` (human-readable preview with scene evidence and estimated timings) and `<dir>/scenes.json` (per-scene timestamps, visual summaries, and extracted keyframe paths).
+2. Treat the returned `workdir` as `<dir>`. Read `<dir>/script.md` (human-readable preview with scene evidence and estimated timings) and `<dir>/scenes.json` (per-scene timestamps, visual summaries, and extracted keyframe paths).
 3. Edit `<dir>/script.json` directly (e.g., refine `segments[].text`, adjust `tts_speed`, or set per-segment `voice` / `instruct` for Qwen3). See [references/artifacts-and-schemas.md](references/artifacts-and-schemas.md) for the exact editable schema.
 4. Resume downstream stages without re-running VLM or overwriting your edits:
    ```bash
    reachreel resume <dir> --json
    ```
-   - Equivalent to `reachreel run <video> --out <dir> --only tts,subtitles,mix,render,qa --json`, without re-specifying `<video>`.
+   - To explicitly rerun selected stages, use `reachreel run <dir> --only voiceover,subtitles,mix,render,qa --json`.
    - ReachReel detects manual edits via `generation.segments_key` and preserves them on resume.
-   - Avoid `--force` or `reachreel script <dir>` unless you intentionally want the LLM to overwrite `script.json`.
+   - Avoid `--rebuild` or `reachreel script <dir>` unless you intentionally want the LLM to overwrite `script.json`.
 
 ### Workflow C: Inspect and resume an existing work directory
 
@@ -86,14 +87,14 @@ reachreel status <workdir> --json
 Use the response to decide what to run next:
 - `stages[]`: each stage's `status` is `ok`, `stale`, or `missing`.
 - `script_edited`: `true` if `script.json` was manually edited after generation.
-- `next_stage` / `next_command`: the exact next stage and command needed to bring the job up to date (for example, after editing `script.json`, `tts` becomes `stale` and `next_command` points to `reachreel tts <workdir>`).
+- `next_stage` / `next_command`: the exact next stage and command needed to bring the job up to date (for example, after editing `script.json`, `tts` becomes `stale` and `next_command` points to `reachreel voiceover <workdir>`).
 
 ### Workflow D: Export for NLE editing & BGM licenses
 
 To hand off tracks (clean video, narration WAV, SRT, optional mix, FCPXML) to CapCut, Final Cut Pro, Premiere Pro, or DaVinci Resolve:
 
 ```bash
-reachreel export <workdir> --format mp4 --out <export_dir>
+reachreel export <workdir> --format mp4 --output-dir <export_dir>
 ```
 
 To export a BGM attribution/license report when BGM metadata is present:
@@ -104,21 +105,21 @@ reachreel licenses <workdir>
 
 ## 3. QA Remediation Loop
 
-When `run --json` or `reachreel qa <workdir> --json` reports `warn` or `fail`, fix only the owning stage instead of rerunning from scratch:
+When `run --json` or `reachreel check-video <workdir> --json` reports `warn` or `fail`, fix only the owning stage instead of rerunning from scratch:
 
 | QA check issue | Likely fix | Stages to rerun |
 | --- | --- | --- |
-| Subtitle pixel overflow / line too long | Set `--subtitle-preset douyin\|reels\|shorts\|landscape`, lower `--subtitle-size`, or lower `--subtitle-chars` | `subtitle` -> `render` -> `qa` |
-| Narration speed too high / narration past video end | Shorten verbose segments in `script.json`, or lower `--density` / adjust `--max-speedup` | `tts` -> `subtitles` -> `mix` -> `render` -> `qa` |
-| Narration/subtitle alignment mismatch | Verify ASR (`mlx-whisper`) ran without `asr.fallback`, or check punctuation/script text | `subtitle` -> `render` -> `qa` |
-| Loudness / true peak / clipping | Adjust `[audio]` / BGM mix settings in config | `mix` -> `render` -> `qa` |
-| Missing/degraded scene descriptions (`vlm.*` in `quality_flags`) | Verify Ollama is healthy (`doctor --json`) and re-run analysis | `analyze` (or `--only vlm,script`) |
+| Subtitle pixel overflow / line too long | Set `--subtitle-preset douyin\|reels\|shorts\|landscape`, lower `--subtitle-size`, or lower `--subtitle-chars-per-line` | `subtitle` -> `render` -> `check-video` |
+| Narration speed too high / narration past video end | Shorten verbose segments in `script.json`, or lower `--narration-amount` / adjust `--max-speedup` | `voiceover` -> `subtitles` -> `mix` -> `render` -> `check-video` |
+| Narration/subtitle alignment mismatch | Verify ASR (`mlx-whisper`) ran without `asr.fallback`, or check punctuation/script text | `subtitle` -> `render` -> `check-video` |
+| Loudness / true peak / clipping | Adjust `[audio]` / BGM mix settings in config | `mix` -> `render` -> `check-video` |
+| Missing/degraded scene descriptions (`vlm.*` in `quality_flags`) | Verify Ollama is healthy (`doctor --json`) and re-run analysis | `analyze` (or `--only analyze,script`) |
 
 ## 4. Operational Guardrails
 
-- **Separate UI and content languages**: `--lang` (`en` / `zh-CN`) controls CLI text only; `--content-language` (`zh` / `en`) controls narration and subtitles; `--tts-language` (`zh-CN` / `en-US` / `en-GB`) overrides voiceover pronunciation.
-- **Respect runtime**: VLM, TTS, Whisper, and FFmpeg render are compute-heavy and can take several minutes on longer videos. Prefer `--dry-run --json` first, reuse the same `--out` directory and caches, and split into `--review-script` + downstream stages when helpful.
-- **Avoid destructive defaults**: Never pass `--force` unless rebuilding stale/bad caches intentionally; use `reachreel cache info` before `reachreel cache clean --dry-run` / `--yes`.
+- Use `--language zh` or `--language en` for the same language across the interface, narration, subtitles, and voiceover. Override the interface with `--ui-language`, the script and subtitles with `--content-language`, or the voiceover with `--voice-language` (for example, `en-GB`).
+- **Respect runtime**: VLM, TTS, Whisper, and FFmpeg render are compute-heavy and can take several minutes on longer videos. Prefer `--dry-run --json` first, reuse the same job directory and caches, and split into `--review-script` + downstream stages when helpful.
+- **Avoid destructive defaults**: Never pass `--rebuild` unless rebuilding stale/bad caches intentionally; use `reachreel cache info` before `reachreel cache clean --dry-run` / `--yes`.
 - **Platform requirement**: Local MLX TTS/ASR requires macOS on Apple Silicon; confirm via `reachreel doctor --json`.
 
 ## References

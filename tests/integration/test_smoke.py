@@ -3,7 +3,7 @@
 The test builds a small clip with FFmpeg, seeds ``scenes.json``/``script.json``
 without any model calls, then runs the real CLI chain:
 
-    tts -> subtitle --asr none -> mix --no-bgm -> render --no-burn -> qa
+    voiceover -> subtitle --subtitle-timing segments -> mix -> render --subtitle-mode always-on -> check-video
 
 It needs macOS ``say`` but no Ollama, Whisper, or Kokoro download. Enable it
 explicitly so the default unit-test suite stays fast and deterministic:
@@ -193,7 +193,7 @@ class StageSmokeTest(unittest.TestCase):
 
     def _cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(
-            [sys.executable, "-m", "reachreel", "--lang", "en", *args],
+            [sys.executable, "-m", "reachreel", "--ui-language", "en", *args],
             cwd=str(PROJECT_ROOT),
             check=False,
             capture_output=True,
@@ -238,17 +238,20 @@ class StageSmokeTest(unittest.TestCase):
         workdir = str(self.workdir)
         config = str(self.config)
 
-        self._cli("tts", workdir, "--config", config, "--tts", "say", "--voice", self.voice)
-        self._cli("subtitle", workdir, "--config", config, "--asr", "none")
-        self._cli("mix", workdir, "--config", config, "--bgm", str(self.bgm))
+        self._cli("voiceover", workdir, "--config", config, "--voice-engine", "say", "--voice", self.voice)
+        self._cli("subtitle", workdir, "--config", config, "--subtitle-timing", "segments", "--subtitle-style", "background")
+        ass = (self.workdir / "subtitles.ass").read_text(encoding="utf-8")
+        style = next(line for line in ass.splitlines() if line.startswith("Style: Default,"))
+        self.assertEqual(style.split(",")[15], "3")  # ASS background box
+        self._cli("mix", workdir, "--config", config, "--background-music", str(self.bgm))
         # Let render burn subtitles when ffmpeg-full/libass is available; the
         # non-ASCII workdir path exercises the filter-path escaping.
-        self._cli("render", workdir, "--config", config)
-        self._cli("qa", workdir, "--config", config)
+        self._cli("render", workdir, "--config", config, "--subtitle-mode", "always-on", "--subtitle-style", "background")
+        self._cli("check-video", workdir, "--config", config)
         self._cli("licenses", workdir)
 
-        final = self.workdir / "final.mp4"
-        self.assertTrue(final.is_file(), "render did not create final.mp4")
+        final = self.workdir / f"{self.video.stem}_narrated.mp4"
+        self.assertTrue(final.is_file(), "render did not create the named output")
         self.assertGreater(final.stat().st_size, 1000)
 
         srt = (self.workdir / "subtitles.srt").read_text(encoding="utf-8")
@@ -264,6 +267,8 @@ class StageSmokeTest(unittest.TestCase):
 
         manifest = json.loads((self.workdir / "manifest.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["narration_segments"], len(SEGMENT_TEXTS))
+        self.assertTrue(manifest["render_settings"]["burn_subtitles"])
+        self.assertEqual(manifest["render_settings"]["subtitle_render"], "box")
 
         licenses = (self.workdir / "licenses.md").read_text(encoding="utf-8")
         self.assertIn("Media licenses", licenses)
@@ -367,7 +372,7 @@ class OnlyReuseTest(unittest.TestCase):
 
     def _cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(
-            [sys.executable, "-m", "reachreel", "--lang", "en", *args],
+            [sys.executable, "-m", "reachreel", "--ui-language", "en", *args],
             cwd=str(PROJECT_ROOT),
             check=False,
             capture_output=True,
@@ -394,8 +399,6 @@ class OnlyReuseTest(unittest.TestCase):
     def _run_only(self, stages: str) -> None:
         self._cli(
             "run",
-            str(self.video),
-            "--workdir",
             str(self.workdir),
             "--config",
             str(self.config),
@@ -406,13 +409,13 @@ class OnlyReuseTest(unittest.TestCase):
     def test_only_reuses_earlier_stages(self) -> None:
         scenes_digest = self._digest("scenes.json")
 
-        self._run_only("tts")
+        self._run_only("voiceover")
         self.assertTrue((self.workdir / "narration.wav").is_file())
         self.assertTrue((self.workdir / "timeline.json").is_file())
         self.assertEqual(self._digest("scenes.json"), scenes_digest)
         narration_digest = self._digest("narration.wav")
 
-        self._cli("subtitle", str(self.workdir), "--config", str(self.config), "--asr", "none")
+        self._cli("subtitle", str(self.workdir), "--config", str(self.config), "--subtitle-timing", "segments")
         subtitles_digest = self._digest("subtitles.srt")
 
         # `mix,render` must not re-synthesize narration or re-run ASR.
@@ -420,15 +423,15 @@ class OnlyReuseTest(unittest.TestCase):
         self.assertEqual(self._digest("narration.wav"), narration_digest)
         self.assertEqual(self._digest("subtitles.srt"), subtitles_digest)
         self.assertTrue((self.workdir / "mix.wav").is_file())
-        self.assertTrue((self.workdir / "final.mp4").is_file())
-        self.assertGreater((self.workdir / "final.mp4").stat().st_size, 1000)
+        self.assertTrue((self.workdir / f"{self.video.stem}_narrated.mp4").is_file())
+        self.assertGreater((self.workdir / f"{self.video.stem}_narrated.mp4").stat().st_size, 1000)
 
     def test_only_qa_needs_no_models(self) -> None:
-        if not (self.workdir / "final.mp4").is_file():
+        if not (self.workdir / f"{self.video.stem}_narrated.mp4").is_file():
             self.test_only_reuses_earlier_stages()
         narration_digest = self._digest("narration.wav")
 
-        self._run_only("qa")
+        self._run_only("check-video")
 
         qa = json.loads((self.workdir / "qa.json").read_text(encoding="utf-8"))
         self.assertIn("summary", qa)

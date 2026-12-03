@@ -133,7 +133,7 @@ class WorkdirStatusTests(unittest.TestCase):
             self.assertEqual(by_stage["script"], "ok")
             self.assertEqual(by_stage["tts"], "stale")
             self.assertEqual(report["next_stage"], "tts")
-            self.assertEqual(report["next_command"], f"reachreel tts {workdir.resolve()}")
+            self.assertEqual(report["next_command"], f"reachreel voiceover {workdir.resolve()}")
 
     def test_status_detects_stale_qa_when_manifest_qa_cleared(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -147,7 +147,7 @@ class WorkdirStatusTests(unittest.TestCase):
             self.assertEqual(by_stage["qa"], "stale")
             self.assertTrue(report["qa"]["stale"])
             self.assertEqual(report["next_stage"], "qa")
-            self.assertEqual(report["next_command"], f"reachreel qa {workdir.resolve()}")
+            self.assertEqual(report["next_command"], f"reachreel check-video {workdir.resolve()}")
 
     def test_status_cli_json_and_human_output(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -162,10 +162,12 @@ class WorkdirStatusTests(unittest.TestCase):
 
             text_buf = io.StringIO()
             with redirect_stdout(text_buf):
-                rc_text = main(["--lang", "en", "status", str(workdir)])
+                rc_text = main(["--ui-language", "en", "status", str(workdir)])
             self.assertEqual(rc_text, 0)
             self.assertIn("ReachReel job status", text_buf.getvalue())
             self.assertIn("State: complete", text_buf.getvalue())
+            self.assertIn("voiceover", text_buf.getvalue())
+            self.assertIn("check-video", text_buf.getvalue())
 
     def test_status_cli_rejects_missing_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -189,7 +191,6 @@ class RunJsonTests(unittest.TestCase):
             root = Path(tmp)
             video = root / "clip.mp4"
             video.write_bytes(b"video")
-            workdir = root / "planned_job"
             info = VideoInfo(str(video), 15.0, 1080, 1920, 30.0, True)
 
             buf = io.StringIO()
@@ -198,15 +199,15 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(video), "--workdir", str(workdir),
-                    "--dry-run", "--no-qa", "--json",
+                    "run", str(video), "--work-root", str(root / "jobs"),
+                    "--dry-run", "--skip-video-check", "--json",
                 ])
             self.assertEqual(rc, 0)
-            self.assertFalse(workdir.exists())
+            self.assertFalse((root / "jobs").exists())
             plan = json.loads(buf.getvalue())
             self.assertTrue(plan["dry_run"])
             self.assertEqual(plan["mode"], "full")
-            self.assertEqual(plan["workdir"], str(workdir.resolve()))
+            self.assertEqual(Path(plan["workdir"]).parent, (root / "jobs").resolve())
             self.assertFalse(plan["qa"]["enabled"])
             actions = {item["stage"]: item["action"] for item in plan["stages"]}
             self.assertEqual(actions["render"], "run")
@@ -214,7 +215,7 @@ class RunJsonTests(unittest.TestCase):
 
     def test_run_json_emits_summary_and_suppresses_human_qa_table(self):
         with tempfile.TemporaryDirectory() as tmp:
-            video, workdir = _seed_complete_workdir(Path(tmp))
+            _, workdir = _seed_complete_workdir(Path(tmp))
             report = QAReport(
                 workdir=str(workdir),
                 output=str(workdir / "final.mp4"),
@@ -237,8 +238,8 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(video), "--workdir", str(workdir),
-                    "--qa-strict", "--json",
+                    "run", str(workdir),
+                    "--fail-on-warning", "--json",
                 ])
             self.assertEqual(rc, 1)
             self.assertEqual(seen_print_qa, [False])
@@ -254,14 +255,12 @@ class RunJsonTests(unittest.TestCase):
             root = Path(tmp)
             video = root / "clip.mp4"
             video.write_bytes(b"video")
-            workdir = root / "job"
-
             buf = io.StringIO()
             with (
                 patch.object(Pipeline, "run", side_effect=RuntimeError("Ollama unreachable")),
                 redirect_stdout(buf),
             ):
-                rc = main(["run", str(video), "--workdir", str(workdir), "--json"])
+                rc = main(["run", str(video), "--work-root", str(root), "--json"])
             self.assertEqual(rc, 1)
             payload = json.loads(buf.getvalue())
             self.assertFalse(payload["ok"])
@@ -273,8 +272,6 @@ class RunJsonTests(unittest.TestCase):
             root = Path(tmp)
             video = root / "clip.mp4"
             video.write_bytes(b"video")
-            workdir = root / "job"
-            workdir.mkdir()
             info = VideoInfo(str(video), 10.0, 1080, 1920, 30.0, False)
             scene = Scene(1, 0.0, 10.0, summary="A mountain trail.")
 
@@ -305,17 +302,18 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(video), "--workdir", str(workdir),
+                    "run", str(video), "--work-root", str(root),
                     "--review-script", "--json",
                 ])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["ok"])
             self.assertTrue(payload["review_script"])
+            workdir = Path(payload["workdir"])
             self.assertEqual(payload["output"], str((workdir / "script.json").resolve()))
             self.assertIn("script_md", payload["artifacts"])
             self.assertEqual(payload["next_stage"], "tts")
-            self.assertEqual(payload["next_command"], f"reachreel tts {workdir.resolve()}")
+            self.assertEqual(payload["next_command"], f"reachreel voiceover {workdir.resolve()}")
 
 
 if __name__ == "__main__":

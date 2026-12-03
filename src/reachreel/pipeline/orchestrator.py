@@ -106,9 +106,10 @@ from .stage_inputs import (
     NARRATION_OMITTED,
     NARRATION_STAGES,
     RENDER_STAGES,
-    STAGE_ARTIFACTS,
+    STAGE_COMMANDS,
     StageInputs,
     is_empty_timeline,
+    render_destination,
     script_omits_narration,
 )
 
@@ -146,7 +147,7 @@ _ANALYSIS_OPTIONS = (
     "max_scene_seconds", "max_scenes", "vlm_frames_per_scene", "vlm_max_width", "vlm_frame_dedup", "cut_completion",
 )
 
-# User-facing names accepted by `run --only`. `tts` includes the timeline stage;
+# User-facing names accepted by `run --only`. Voiceover includes the narration timeline;
 # `analyze` is kept as an alias of the VLM stage.
 STAGE_ALIASES = {
     "probe": "probe",
@@ -154,18 +155,25 @@ STAGE_ALIASES = {
     "analyze": "vlm",
     "vlm": "vlm",
     "script": "script",
-    "tts": "tts",
-    "timeline": "tts",
+    STAGE_COMMANDS["tts"]: "tts",
     "subtitle": "subtitles",
     "subtitles": "subtitles",
     "mix": "mix",
     "render": "render",
+    STAGE_COMMANDS["qa"]: "qa",
     "qa": "qa",
 }
+
+
+def stage_name(stage: str) -> str:
+    """Return the stage name shown in human-readable CLI output."""
+    return STAGE_COMMANDS.get(stage, stage)
+
 
 def stage_label(stage: str) -> str:
     """Localized stage label for dry-run output and progress logs."""
     return t(f"stage.{stage}")
+
 
 def review_stages(stages: list[str]) -> list[str]:
     """Truncate a stage list at ``script`` for the human review gate."""
@@ -174,7 +182,9 @@ def review_stages(stages: list[str]) -> list[str]:
     return stages[: stages.index("script") + 1]
 
 
-def parse_only(value: str | list[str] | tuple[str, ...] | None) -> list[str] | None:
+def parse_only(
+    value: str | list[str] | tuple[str, ...] | None, *, allow_internal: bool = False,
+) -> list[str] | None:
     """Parse `--only vlm,script` into canonical stages, preserving pipeline order."""
     if value is None:
         return None
@@ -185,13 +195,15 @@ def parse_only(value: str | list[str] | tuple[str, ...] | None) -> list[str] | N
     items = [item for item in items if item]
     if not items:
         return None
-    if "all" in items:
-        return list(STAGE_ORDER)
+    aliases = {**STAGE_ALIASES, "tts": "tts", "timeline": "tts"} if allow_internal else STAGE_ALIASES
     chosen: set[str] = set()
     for item in items:
-        stage = STAGE_ALIASES.get(item.lower())
+        if item == "all":
+            chosen.update(STAGE_ORDER)
+            continue
+        stage = aliases.get(item.lower())
         if stage is None:
-            supported = ", ".join(sorted(STAGE_ALIASES))
+            supported = ", ".join(sorted(aliases))
             raise ValueError(t("error.unknown_stage", item=item, available=supported))
         chosen.add(stage)
     return [stage for stage in STAGE_ORDER if stage in chosen]
@@ -234,7 +246,6 @@ class Pipeline:
         self.ass_path = self.workdir / "subtitles.ass"
         self.bgm_path = self.workdir / "bgm_loop.wav"
         self.mix_path = self.workdir / "mix.wav"
-        self.output_path = self.workdir / "final.mp4"
         self.edit_export_path = self.workdir / "edit"
         self.cuts_path = self.workdir / "cuts.json"
         self.imports_dir = self.workdir / "imports"
@@ -245,6 +256,7 @@ class Pipeline:
         self._scene_inputs_key: str | None = None
         self._segments: list[NarrationSegment] | None = None
         self.stage_inputs = StageInputs(self.workdir, self.video)
+        self._render_destination = render_destination(self.workdir, self.video)
         self.bgm_source: Path | None = None
         self.bgm_metadata: dict[str, Any] | None = None
         self.bgm_disabled = False
@@ -260,6 +272,10 @@ class Pipeline:
             cache_root(self.settings.cache_dir) if self.settings.cache_enabled else None
         )
         self._video_key: str | None = None
+
+    @property
+    def output_path(self) -> Path:
+        return self.stage_inputs.artifact_path("render")
 
     # ---------- stages ----------
 
@@ -641,7 +657,7 @@ class Pipeline:
             video=self.video,
             audio=self.mix_path,
             subtitles=self.subtitles_path,
-            out=self.output_path,
+            out=self._render_destination,
             settings=self.settings,
             burn=burn,
             cuts=self.load_cuts(),
@@ -664,7 +680,7 @@ class Pipeline:
         if narration_mode not in NARRATION_MODES:
             raise ValueError(f"Unsupported narration mode: {narration_mode}")
         for path, command in (
-            (self.narration_path, "tts"),
+            (self.narration_path, STAGE_COMMANDS["tts"]),
             (self.subtitles_path, "subtitle"),
             (self.mix_path, None),
         ):
@@ -1215,11 +1231,11 @@ class Pipeline:
     def _cut_preview_inputs(self) -> _CutPreviewInputs:
         source_revision = self.stage_inputs.source_key()
         if not source_revision or not self.scenes_path.is_file():
-            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir))
+            raise self._missing_input(self.scenes_path, "analyze", str(self.workdir))
         self._require_current(("vlm",))
         info, scenes = load_scenes(self.scenes_path)
         if Path(info.path).resolve() != self.video:
-            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir))
+            raise self._missing_input(self.scenes_path, "analyze", str(self.workdir))
         duration = round(info.duration, 3)
         saved_cuts = self.load_cuts()
         cuts = saved_cuts or build_keep_cuts([(0.0, duration)], duration)
@@ -1572,7 +1588,7 @@ class Pipeline:
                 changes.append(f"segment {segment_id}: instruct={target.instruct or 'default'}")
             if speed is not None:
                 if speed < 0 or (speed > 0 and not (0.5 <= speed <= 2.0)):
-                    raise ValueError("Segment --speed must be 0 (default) or between 0.5 and 2.0.")
+                    raise ValueError("Segment --voice-speed must be 0 (default) or between 0.5 and 2.0.")
                 target.speed = round(float(speed), 3)
                 changes.append(f"segment {segment_id}: speed={target.speed or 'default'}")
             if start is not None:
@@ -1582,12 +1598,12 @@ class Pipeline:
                 else:
                     start_val = float(start)
                     if start_val < 0:
-                        raise ValueError("Segment --start must be >= 0 or 'auto'.")
+                        raise ValueError("Segment --segment-start must be >= 0 or 'auto'.")
                     target.start_override = round(start_val, 3)
                     changes.append(f"segment {segment_id}: start_override={target.start_override:.3f}s")
             if gain_db is not None:
                 if not (-24.0 <= gain_db <= 12.0):
-                    raise ValueError("Segment --gain-db must be between -24.0 and +12.0 dB.")
+                    raise ValueError("Segment --voice-volume-db must be between -24.0 and +12.0 dB.")
                 target.gain_db = round(float(gain_db), 2)
                 changes.append(f"segment {segment_id}: gain_db={target.gain_db:+.2f}dB")
             if enabled is not None:
@@ -1692,6 +1708,9 @@ class Pipeline:
     # ---------- stage commands ----------
 
     def _missing_input(self, path: Path, *next_args: str) -> RuntimeError:
+        if not self.manifest_path.is_file() and not self.scenes_path.is_file():
+            command = "analyze" if next_args[0] == "analyze" else "run"
+            next_args = (command, str(self.video), "--work-root", str(self.workdir.parent))
         return RuntimeError(t(
             "error.missing_stage_input",
             name=path.name,
@@ -1719,7 +1738,7 @@ class Pipeline:
                 raise ValueError("Scene analysis does not match the current video")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise self._missing_input(
-                self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir)
+                self.scenes_path, "analyze", str(self.workdir)
             ) from exc
         self._info = info
         self._scenes = scenes
@@ -1740,7 +1759,7 @@ class Pipeline:
         self._require_current(NARRATION_STAGES)
         self.load_timeline()
         if not self.narration_path.is_file():
-            raise self._missing_input(self.narration_path, "tts", str(self.workdir))
+            raise self._missing_input(self.narration_path, STAGE_COMMANDS["tts"], str(self.workdir))
 
     def load_timeline(self) -> None:
         data = read_json(self.timeline_path, {})
@@ -1750,7 +1769,7 @@ class Pipeline:
         )):
             self._segments = segments
             return
-        raise self._missing_input(self.timeline_path, "tts", str(self.workdir))
+        raise self._missing_input(self.timeline_path, STAGE_COMMANDS["tts"], str(self.workdir))
 
     @_serialize_workdir_write
     def stage_analyze(self) -> None:
@@ -1766,7 +1785,7 @@ class Pipeline:
     def export_evidence(self, scene_id: int) -> dict[str, Any]:
         source_revision = self.stage_inputs.source_key()
         if source_revision is None or not self.scenes_path.is_file():
-            raise self._missing_input(self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir))
+            raise self._missing_input(self.scenes_path, "analyze", str(self.workdir))
         self._require_current(("vlm",))
         analysis_revision = sha1_text(self.scenes_path.read_text(encoding="utf-8"))
         info, scenes = load_scenes(self.scenes_path)
@@ -1851,14 +1870,15 @@ class Pipeline:
     @_serialize_workdir_write
     def export_rendered_cut_review(self) -> dict[str, Any]:
         """Export playable excerpts from the rendered file bound to the saved cuts."""
-        if not self.output_path.is_file():
-            raise self._missing_input(self.output_path, "render", str(self.workdir))
         if not self.manifest_path.resolve().is_relative_to(self.workdir):
             raise ValueError(t("error.evidence_path"))
         manifest = _read_dict_json(self.manifest_path)
+        output = self.stage_inputs.artifact_path("render", manifest)
+        if not output.is_file():
+            raise self._missing_input(output, "render", str(self.workdir))
         self._require_current(("render", *RENDER_STAGES))
         render_inputs = (manifest.get("artifact_inputs") or {}).get("render") or {}
-        rendered_key = self.stage_inputs.rendered_key()
+        rendered_key = self.stage_inputs.rendered_key(output)
         if not rendered_key or render_inputs.get("output") != rendered_key or "cuts.json" not in render_inputs:
             raise RuntimeError(self.stage_inputs.stale_message("render"))
         cuts = self.load_cuts()
@@ -1871,13 +1891,13 @@ class Pipeline:
         with TemporaryDirectory(dir=self.workdir, prefix=".rendered-cuts-") as temporary:
             staging = Path(temporary) / "bundle"
             staging.mkdir()
-            items = export_rendered_cut_evidence(self.output_path, cuts, staging)
+            items = export_rendered_cut_evidence(output, cuts, staging)
             destinations = [directory / item["path"] for item in items]
             if not all(path.resolve().is_relative_to(self.workdir) for path in destinations):
                 raise ValueError(t("error.evidence_path"))
             for item, target in zip(items, destinations, strict=True):
                 item["path"] = str(target)
-            report = {"ok": True, "schema_version": 1, "rendered": str(self.output_path), **entry, "items": items}
+            report = {"ok": True, "schema_version": 1, "rendered": str(output), **entry, "items": items}
             self._require_current(("render", *RENDER_STAGES))
             if self.stage_inputs.rendered_key() != rendered_key:
                 raise RuntimeError(self.stage_inputs.stale_message("render"))
@@ -1918,7 +1938,7 @@ class Pipeline:
                 raise ValueError("Scene analysis does not match the source")
         except (OSError, ValueError, KeyError, TypeError) as exc:
             raise self._missing_input(
-                self.scenes_path, "analyze", str(self.video), "--out", str(self.workdir)
+                self.scenes_path, "analyze", str(self.workdir)
             ) from exc
         try:
             cuts = self.load_cuts()
@@ -2071,7 +2091,7 @@ class Pipeline:
                 self.load_scenes_data()
                 if self._analysis_settings_changed():
                     raise RuntimeError(t("error.analysis_options_changed", command=shlex.join((
-                        "reachreel", "run", str(self.video), "--out", str(self.workdir),
+                        "reachreel", "run", str(self.workdir),
                         "--only", "vlm,script",
                     ))))
                 self.write_script(reuse=not force_stage)
@@ -2088,7 +2108,7 @@ class Pipeline:
                 self.make_mix(bgm_file=bgm_file, no_bgm=no_bgm)
             elif stage == "render":
                 self.render_final(burn=burn)
-                if output_key := self.stage_inputs.rendered_key():
+                if output_key := self.stage_inputs.rendered_key(self._render_destination):
                     inputs["output"] = output_key
                 if self.burned_subtitles and (ass_key := self.stage_inputs.rendered_subtitles_key()):
                     inputs["subtitles.ass"] = ass_key
@@ -2117,7 +2137,7 @@ class Pipeline:
         print_qa: bool = True,
         force_selected: bool = True,
     ) -> Path:
-        selected = parse_only(only)
+        selected = parse_only(only, allow_internal=True)
         stages = selected or list(STAGE_ORDER)
         if review_script:
             stages = review_stages(stages)
@@ -2178,7 +2198,7 @@ class Pipeline:
         if explicit or review_script:
             if "render" in stages and not review_script:
                 return self.output_path
-            return self.workdir / STAGE_ARTIFACTS[stages[-1]]
+            return self.stage_inputs.artifact_path(stages[-1])
         LOG.info("Done: %s (%.1fs)", self.output_path, time.time() - started)
         return self.output_path
 
@@ -2354,7 +2374,9 @@ class Pipeline:
                 "dry_run.render",
                 height=render_info["height"] or t("common.source"),
                 fps=render_info["fps"] or t("common.source"),
-                burned=t("common.on") if render_info["burn_subtitles"] else t("common.off"),
+                subtitle_mode=t(
+                    "dry_run.subtitle_always_on" if render_info["burn_subtitles"] else "dry_run.subtitle_selectable"
+                ),
             ),
             t("dry_run.qa", state=t("common.on") if plan["qa"]["enabled"] else t("common.off"))
             + (t("common.strict") if plan["qa"]["enabled"] and plan["qa"]["strict"] else ""),
@@ -2363,10 +2385,11 @@ class Pipeline:
         ]
         for entry in plan["stages"]:
             stage = entry["stage"]
+            name = stage_name(stage)
             if entry["action"] == "skip":
-                lines.append(f"  [skip] {stage:<10} {entry['label']}")
+                lines.append(f"  [skip] {name:<11} {entry['label']}")
             else:
-                lines.append(f"  [run ] {stage:<10} {entry['label']}  {entry['note']}")
+                lines.append(f"  [run ] {name:<11} {entry['label']}  {entry['note']}")
         if package:
             lines.append(t("dry_run.package"))
         lines += [
@@ -2396,7 +2419,7 @@ class Pipeline:
                 "exit_code": exit_code,
             }
         last_artifact = (
-            str(self.workdir / STAGE_ARTIFACTS[self.executed_stages[-1]])
+            str(self.stage_inputs.artifact_path(self.executed_stages[-1]))
             if self.executed_stages
             else str(output)
         )
@@ -2472,11 +2495,8 @@ class Pipeline:
         if stage == "mix":
             return t("stage_note.mix")
         if stage == "render":
-            return (
-                t("stage_note.render_hard")
-                if self.settings.burn_subtitles
-                else t("stage_note.render_soft")
-            )
+            key = "stage_note.render_hard" if self.settings.burn_subtitles else "stage_note.render_soft"
+            return t(key, name=self._render_destination.name)
         if stage == "qa":
             return t("stage_note.qa")
         return ""
@@ -2567,7 +2587,7 @@ class Pipeline:
             "",
             t("script_md.section_edit"),
             "",
-            t("script_md.edit_hint", workdir=self.workdir, video=self.video),
+            t("script_md.edit_hint", workdir=self.workdir),
             "",
         ]
         self.script_md_path.write_text("\n".join(lines), encoding="utf-8")
@@ -2666,12 +2686,14 @@ class Pipeline:
         ]
         cuts = self.load_cuts()
         active_segments = [s for s in segments if s.enabled]
+        render_inputs = (artifact_inputs or {}).get("render")
+        output = self.stage_inputs.artifact_path("render", existing) if render_inputs is None else self._render_destination
         data = {
             **existing,
             "schema_version": MANIFEST_SCHEMA_VERSION,
             "video": asdict(info),
             "workdir": str(self.workdir),
-            "output": str(self.output_path),
+            "output": str(output),
             "cuts": cuts.to_dict() if cuts is not None else None,
             "settings": {
                 "vlm_model": self.settings.vlm_model,
@@ -2737,8 +2759,8 @@ class Pipeline:
                 }
         if self._no_bgm is not None:
             data["no_bgm"] = self._no_bgm
-        if artifact_inputs and "render" in artifact_inputs:
-            if (data.get("rendered_cut_evidence") or {}).get("render_revision") != artifact_inputs["render"].get("output"):
+        if render_inputs is not None:
+            if (data.get("rendered_cut_evidence") or {}).get("render_revision") != render_inputs.get("output"):
                 data.pop("rendered_cut_evidence", None)
             settings = self.settings
             data["render_settings"] = {
@@ -3025,7 +3047,9 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     video_path = Path(video_path_str) if video_path_str else None
     source_exists = bool(video_path and video_path.is_file())
 
-    stage_inputs = StageInputs(workdir, video_path if source_exists else None)
+    stage_inputs = StageInputs(workdir, video_path)
+    output = stage_inputs.artifact_path("render", manifest)
+    output_exists = output.is_file() and output.resolve().is_relative_to(workdir)
     artifact_inputs = manifest.get("artifact_inputs")
     if not isinstance(artifact_inputs, dict):
         artifact_inputs = {}
@@ -3063,7 +3087,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     stage_statuses: dict[str, str] = {}
     stage_entries: list[dict[str, Any]] = []
     for stage in STAGE_ORDER:
-        artifact_path = workdir / STAGE_ARTIFACTS[stage]
+        artifact_path = output if stage == "render" else stage_inputs.artifact_path(stage)
         if stage == "probe":
             exists = bool(video_path_str)
             status = "ok" if exists else "missing"
@@ -3089,7 +3113,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             else:
                 status = "ok"
         elif stage in {"subtitles", "mix", "render"}:
-            exists = artifact_path.is_file()
+            exists = output_exists if stage == "render" else artifact_path.is_file()
             if not exists:
                 status = "missing"
             elif stage_inputs.first_stale(manifest, (stage,)) == stage:
@@ -3139,10 +3163,10 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             elif stage == "vlm":
                 if source_exists and video_path is not None:
                     next_command = shlex.join(
-                        ("reachreel", "analyze", str(video_path), "--out", str(workdir))
+                        ("reachreel", "analyze", str(workdir))
                     )
             else:
-                command = "subtitle" if stage == "subtitles" else stage
+                command = STAGE_COMMANDS.get(stage, stage)
                 next_command = shlex.join(("reachreel", command, str(workdir)))
             break
 
@@ -3179,7 +3203,6 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
         "subtitles": workdir / "subtitles.srt",
         "ass": workdir / "subtitles.ass",
         "mix": workdir / "mix.wav",
-        "output": workdir / "final.mp4",
         "qa": workdir / "qa.json",
         "review": workdir / "review.md",
         "edit_export": workdir / "edit",
@@ -3187,6 +3210,8 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     artifacts = {
         name: str(path) for name, path in artifact_candidates.items() if path.exists()
     }
+    if output_exists:
+        artifacts["output"] = str(output)
     cuts_info = None
     with suppress(ValueError, OSError):
         loaded_cuts = load_cuts(workdir / "cuts.json")
@@ -3270,8 +3295,9 @@ def print_status(report: dict[str, Any]) -> None:
     badge_width = max(5, *(len(lbl) for lbl in labels.values()))
     for entry in report["stages"]:
         stage = entry["stage"]
+        name = stage_name(stage)
         mark = pad_display(labels.get(entry["status"], entry["status"]), badge_width)
-        lines.append(f"  [{mark}] {stage:<10} {stage_label(stage)}")
+        lines.append(f"  [{mark}] {name:<11} {stage_label(stage)}")
     lines.append("")
     qa_info = report.get("qa")
     if qa_info is None:
@@ -3484,11 +3510,12 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
     if settings.tts_engine == "qwen3" and settings.tts_ref_audio.strip():
         from ..engines.tts import validate_ref_audio
 
+        audio_label = t("doctor.reference_audio")
         try:
             ref_path = validate_ref_audio(settings.tts_ref_audio)
-            add("tts.ref_audio", "TTS ref_audio", str(ref_path), True)
+            add("tts.ref_audio", audio_label, str(ref_path), True)
         except Exception as exc:  # noqa: BLE001
-            add("tts.ref_audio", "TTS ref_audio", str(exc), False)
+            add("tts.ref_audio", audio_label, str(exc), False)
 
     endpoint = public_ollama_url(settings.ollama_url) or t("doctor.missing")
     try:

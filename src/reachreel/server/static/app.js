@@ -5,7 +5,7 @@
   const I18N = {
     en: {
       auth_title: "Connect to ReachReel Studio",
-      auth_desc: "Paste the session token printed by reachreel serve (or ~/.reachreel/token).",
+      auth_desc: "Paste the session token printed by reachreel studio (or ~/.reachreel/token).",
       auth_connect: "Connect",
       btn_reveal: "Reveal",
       btn_undo: "Undo",
@@ -68,7 +68,7 @@
     },
     "zh-CN": {
       auth_title: "连接到 ReachReel 微调台",
-      auth_desc: "请粘贴 reachreel serve 输出的会话 Token（或查看 ~/.reachreel/token）。",
+      auth_desc: "请粘贴 reachreel studio 输出的会话 Token（或查看 ~/.reachreel/token）。",
       auth_connect: "连接",
       btn_reveal: "在访达显示",
       btn_undo: "撤销",

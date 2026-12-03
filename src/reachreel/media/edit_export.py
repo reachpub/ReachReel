@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..core.config import Settings
-from ..core.util import atomic_write_json, ffmpeg_bin, ffprobe_json, run
+from ..core.util import atomic_write_json, ffmpeg_bin, ffprobe_json, media_filename, run
 from ..domain.cuts import CutList
 from ..domain.models import NarrationSegment, VideoInfo
 from ..i18n import t
@@ -699,6 +699,7 @@ class CatalogEditClip:
     path: Path
     start: float | None = None
     end: float | None = None
+    source_name: str | None = None
 
 
 def _encode_catalog_asset(
@@ -743,7 +744,9 @@ def write_catalog_edit_bundle(
     entries = []
     cursor = 0
     for index, clip in enumerate(clips, 1):
-        name = f"clips/{index:04d}.{video_format}"
+        source_name = clip.source_name or clip.path.name
+        filename = media_filename(Path(source_name).stem, prefix=f"{index:04d}_", suffix=f".{video_format}")
+        name = f"clips/{filename}"
         asset_path = staging / name
         _encode_catalog_asset(clip, metadata[clip.path], asset_path, settings, width, height, fps)
         picture = next(stream for stream in ffprobe_json(asset_path)["streams"] if stream["codec_type"] == "video")

@@ -151,7 +151,7 @@ def generate_publishing_copy(
 ) -> tuple[list[str], str, int]:
     evidenced = [scene for scene in scenes if _facts_for_scene(scene, subjects=True)]
     if not evidenced and not brief.strip():
-        raise RuntimeError("Publishing copy needs usable scene evidence. Run reachreel analyze or supply --brief.")
+        raise RuntimeError("Publishing copy needs usable scene evidence. Run reachreel analyze or supply --video-context.")
     count = min(18, len(evidenced))
     selected_ids = set(cover_scenes)
     selected_ids.update(evidenced[index * len(evidenced) // count].id for index in range(count))
@@ -193,7 +193,7 @@ def generate_publishing_copy(
     except (ValueError, TypeError, KeyError) as exc:
         raise RuntimeError(
             "The local LLM did not return valid titles, a description, and a cover choice. "
-            "Retry with reachreel package."
+            "Retry with reachreel prepare-post."
         ) from exc
     return titles, description.strip(), cover_candidate - 1
 

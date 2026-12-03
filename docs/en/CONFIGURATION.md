@@ -33,7 +33,7 @@ The work directory snapshot saves the Ollama host, port, and proxy path. URL use
 - Paths passed on the command line resolve relative to the **current working directory**.
 - `~` expands to your home directory.
 
-For `run`, `analyze`, and `scan`, an explicit `work_root` such as `work_root = "output"` selects the parent and skips the default output confirmation. Use `--work-root DIR` to override that parent or `--out DIR` for an exact destination. Migrate legacy root-scoped `--out DIR` to `--work-root DIR`. The deprecated `--workdir DIR` still aliases the new `--out DIR`.
+For `run`, `analyze`, and `scan`, an explicit `work_root` such as `work_root = "output"` selects the parent of the automatically named work directory and skips the default output confirmation. Override it for one invocation with `--work-root DIR`.
 
 ---
 
@@ -45,7 +45,6 @@ content_language = "zh"
 ollama_url = "http://localhost:11434"
 vlm_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
-voice = "zf_xiaoxiao"
 bgm_dir = "inputs/bgm"
 output_height = 1080
 output_fps = 30
@@ -53,28 +52,28 @@ output_fps = 30
 
 ### Language settings
 
-| Field | Default | Description |
-|---|---|---|
-| `ui_language` | `en` | CLI / UI language: `en` or `zh-CN`; `--lang` wins |
-| `content_language` | `zh` | Content language for narration and subtitles: `zh` or `en`; selects `prompts/<lang>/` and CLI `--content-language` |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `ui_language` | `en` | Interface language (`en` or `zh-CN`), overridden by `--ui-language` | `--ui-language` |
+| `content_language` | `zh` | Narration and subtitle text (`zh` or `en`), overridden by `--content-language`; selects `prompts/<lang>/` | `--content-language` |
 
-`ui_language` and `content_language` are completely independent: the UI can be Chinese while the output is English, or vice versa.
+On `run` and other commands that offer it, `--language` sets the interface and content language and makes voiceover follow the content language. `--ui-language`, `--content-language`, and `--voice-language` can override their own settings. For example, `--language en --ui-language zh` uses a Chinese interface for an English video. Pass `--voice-language ""` to clear a saved or configured voiceover language. When the effective voiceover language changes, an incompatible Kokoro voice from an earlier settings layer gives way to the default voice for that language.
 
 ---
 
 ## 3. Models and services
 
-| Field | Default | Description |
-|---|---|---|
-| `ollama_url` | `http://localhost:11434` | Ollama URL |
-| `vlm_model` | `qwen3-vl:8b-instruct` | Visual understanding model; use `qwen3-vl:4b-instruct` on low memory |
-| `llm_model` | `qwen3:30b-instruct` | Script-writing model; `qwen3.5:9b` and `qwen3:8b` are alternatives |
-| `vlm_workers` | `2` | VLM concurrency; higher is faster but uses more memory |
-| `vlm_frames_per_scene` | `3` | Number of keyframes extracted per scene |
-| `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `run` to specify the check explicitly. |
-| `vlm_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory |
-| `vlm_frame_dedup` | `4.0` | Frames whose 16x16 grayscale difference from the previous kept frame is below this are dropped before the VLM call; `0` disables it and sends every frame |
-| `llm_temperature` | `0.6` | Script-writing temperature; lower is steadier, higher is more varied |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `ollama_url` | `http://localhost:11434` | Ollama URL | `--ollama-url` |
+| `vlm_model` | `qwen3-vl:8b-instruct` | Visual understanding model; use `qwen3-vl:4b-instruct` on low memory | `--vlm-model` |
+| `llm_model` | `qwen3:30b-instruct` | Script-writing model; `qwen3.5:9b` and `qwen3:8b` are alternatives | `--llm-model` |
+| `vlm_workers` | `2` | VLM concurrency; higher is faster but uses more memory | `--vlm-workers` |
+| `vlm_frames_per_scene` | `3` | Number of keyframes extracted per scene | `--vlm-frames` |
+| `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `run` to specify the check explicitly. | `--cut-completion` |
+| `vlm_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory | — |
+| `vlm_frame_dedup` | `4.0` | Frames whose 16x16 grayscale difference from the previous kept frame is below this are dropped before the VLM call; `0` disables it and sends every frame | `--vlm-dedup` |
+| `llm_temperature` | `0.6` | Script-writing temperature; lower is steadier, higher is more varied | — |
 
 ### Trial a smaller Ollama context
 
@@ -86,7 +85,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --out output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --work-root output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 Verify the effective context and model memory with `ollama ps` during analysis. Compare labeled occurrences, subject attribution, unsupported claims, and cuts against a separate work directory using the base model. Omit the model override on the next job to use the configured model again. [Ollama Modelfile reference](https://docs.ollama.com/modelfile)
@@ -95,12 +94,12 @@ Verify the effective context and model memory with `ollama ps` during analysis. 
 
 ## 4. Scene detection
 
-| Field | Default | Description |
-|---|---|---|
-| `scene_threshold` | `0.32` | FFmpeg scene score threshold; lower is more sensitive and cuts into smaller pieces |
-| `min_scene_seconds` | `1.2` | Scenes shorter than this are candidates for merging |
-| `max_scene_seconds` | `8.0` | Long takes are split into chunks no longer than this |
-| `max_scenes` | `160` | Maximum number of scenes; excess scenes are merged evenly |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `scene_threshold` | `0.32` | FFmpeg scene score threshold; lower is more sensitive and cuts into smaller pieces | `--scene-threshold` |
+| `min_scene_seconds` | `1.2` | Scenes shorter than this are candidates for merging | — |
+| `max_scene_seconds` | `8.0` | Long takes are split into chunks no longer than this | — |
+| `max_scenes` | `160` | Maximum number of scenes; excess scenes are merged evenly | — |
 
 Tuning suggestions:
 
@@ -112,18 +111,18 @@ Tuning suggestions:
 
 ## 5. Narration script
 
-| Field | Default | Description |
-|---|---|---|
-| `style_preset` | `oral` | Speaking style preset: `oral` (natural spoken conversation), `casual` (relaxed vlog), `literary` (written prose), `documentary` (steady broadcast), `commentary` (creator storytelling) |
-| `style` | Empty | Custom narration style prompt; when non-empty, overrides `style_preset` |
-| `script_oral_polish` | `true` | Run a spoken-delivery polish pass when using a spoken preset (`oral`, `casual`, `commentary`) without a custom `style` |
-| `brief` | Empty | Background such as shooting location, people, and activities; strongly recommended |
-| `speech_chars_per_second` | `0.0` | Speech-rate estimate for the target character count; `0` follows the content language (`3.9` for `zh-CN`, `14.5` for `en`) |
-| `narration_density` | `0.62` | Narration density 0.2–1.0; 0.4 is more vlog-like, 0.75 is more documentary-like |
-| `min_gap_seconds` | `0.28` | Minimum gap between narration segments |
-| `start_offset` | `0.7` | Earliest start time for the first narration segment |
-| `tail_padding` | `0.8` | Time reserved at the end of the video |
-| `max_speedup` | `1.32` | Maximum atempo speedup allowed when total narration runs long |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `style_preset` | `oral` | Speaking style preset: `oral` (natural spoken conversation), `casual` (relaxed vlog), `literary` (written prose), `documentary` (steady broadcast), `commentary` (creator storytelling) | `--narration-preset` |
+| `style` | Empty | Custom narration style prompt; when non-empty, overrides `style_preset` | `--narration-style` |
+| `script_oral_polish` | `true` | Run a spoken-delivery polish pass when using a spoken preset (`oral`, `casual`, `commentary`) without a custom `style` | `--oral-polish`, `--no-oral-polish` |
+| `brief` | Empty | Background such as shooting location, people, and activities; strongly recommended | `--video-context` |
+| `speech_chars_per_second` | `0.0` | Speech-rate estimate for the target character count; `0` follows the content language (`3.9` for `zh-CN`, `14.5` for `en`) | — |
+| `narration_density` | `0.62` | Narration density 0.2–1.0; 0.4 is more vlog-like, 0.75 is more documentary-like | `--narration-amount` |
+| `min_gap_seconds` | `0.28` | Minimum gap between narration segments | — |
+| `start_offset` | `0.7` | Earliest start time for the first narration segment | — |
+| `tail_padding` | `0.8` | Time reserved at the end of the video | — |
+| `max_speedup` | `1.32` | Maximum atempo speedup allowed when total narration runs long | `--max-speedup` |
 
 ### How the target character count is calculated
 
@@ -137,26 +136,28 @@ For example, 90 seconds at 3.9 characters/second and 0.5 density → about 175 c
 
 ## 6. TTS
 
-| Field | Default | Description |
-|---|---|---|
-| `tts_engine` | `kokoro` | `kokoro`, `qwen3` (expressive CustomVoice / VoiceDesign / Base cloning via MLX), or `say` (macOS debug fallback) |
-| `tts_language` | `""` | Voiceover language as a BCP 47 tag (`zh-CN`, `en-US`, `en-GB`, ...). Empty follows `content_language`. Engine codes stay internal, and a voice whose language disagrees is rejected; see [LANGUAGES.md](LANGUAGES.md). `zh-CN`, `en-US`, and `en-GB` are validated for `kokoro` and `qwen3` |
-| `kokoro_model` | `mlx-community/Kokoro-82M-4bit` | Kokoro MLX model |
-| `qwen3_model` | `""` | Qwen3-TTS MLX model; empty auto-selects `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit` (or `mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16` when `tts_ref_audio` is set) |
-| `voice` | `""` | Voice name; empty follows the resolved language and engine (`zf_xiaoxiao`/`af_heart`/`bf_emma` for `kokoro`; `Serena`/`Ryan` for `qwen3`). Kokoro also accepts comma-separated voice blending such as `zf_xiaoxiao,zf_xiaoni` |
-| `tts_speed` | `1.0` | Base speech rate; `1.0` is normal, `>1` is faster |
-| `tts_instruct` | `""` | Natural-language emotion/delivery instruction for Qwen3 `CustomVoice`, or voice description for `VoiceDesign` |
-| `tts_ref_audio` | `""` | 5–10 s reference audio path for Qwen3 `Base` zero-shot voice cloning |
-| `tts_ref_text` | `""` | Exact transcript of `tts_ref_audio` for higher-fidelity cloning |
-| `tts_temperature` | `0.0` | Sampling temperature for generative TTS (`0` uses model default) |
-| `tts_top_p` | `0.0` | Nucleus sampling `top_p` (`0` uses model default) |
-| `tts_top_k` | `0` | Top-k sampling (`0` uses model default) |
-| `tts_repetition_penalty` | `0.0` | Repetition penalty (`0` uses model default) |
-| `tts_seed` | `-1` | Fixed RNG seed (`>= 0` for reproducible synthesis; `-1` is random) |
-| `tts_chunk_pause_seconds` | `0.12` | Silence pause in seconds between split sub-chunks within one segment |
-| `tts_pitch` | `0.0` | Pitch shift in semitones (e.g. `-1.5` to `+1.5`; `0` disables) |
-| `tts_volume` | `1.0` | Pre-mix narration gain multiplier (`1.0` = unity) |
-| `say_voice` | `""` | Voice for the `say` engine; empty follows the resolved language (`Tingting`, `Samantha`, `Daniel`) |
+[Listen to a voice](USER_GUIDE.md#choose-voice) or [adjust the voiceover in an existing job](USER_GUIDE.md#adjust-voiceover).
+
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `tts_engine` | `kokoro` | `kokoro`, `qwen3` (expressive CustomVoice / VoiceDesign / Base cloning via MLX), or `say` (macOS debug fallback) | `--voice-engine` |
+| `tts_language` | `""` | Voiceover language as a BCP 47 tag (`zh-CN`, `en-US`, `en-GB`, ...). Empty follows `content_language`. Engine codes stay internal, and a voice whose language disagrees is rejected; see [LANGUAGES.md](LANGUAGES.md). `zh-CN`, `en-US`, and `en-GB` are validated for `kokoro` and `qwen3` | `--voice-language` |
+| `kokoro_model` | `mlx-community/Kokoro-82M-4bit` | Kokoro MLX model | — |
+| `qwen3_model` | `""` | Qwen3-TTS MLX model; empty auto-selects `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit` (or `mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16` when `tts_ref_audio` is set) | `--qwen3-model` |
+| `voice` | `""` | Voice name; empty follows the resolved language and engine (`zf_xiaoxiao`/`af_heart`/`bf_emma` for `kokoro`; `Serena`/`Ryan` for `qwen3`). Kokoro also accepts comma-separated voice blending such as `zf_xiaoxiao,zf_xiaoni` | `--voice` |
+| `tts_speed` | `1.0` | Base speech rate; `1.0` is normal, `>1` is faster | `--voice-speed` |
+| `tts_instruct` | `""` | Natural-language emotion/delivery instruction for Qwen3 `CustomVoice`, or voice description for `VoiceDesign` | `--voice-instructions` |
+| `tts_ref_audio` | `""` | 5–10 s reference audio path for Qwen3 `Base` zero-shot voice cloning | `--voice-reference-audio` |
+| `tts_ref_text` | `""` | Exact transcript of `tts_ref_audio` for higher-fidelity cloning | `--voice-reference-text` |
+| `tts_temperature` | `0.0` | Sampling temperature for generative TTS (`0` uses model default) | `--tts-temperature` |
+| `tts_top_p` | `0.0` | Nucleus sampling `top_p` (`0` uses model default) | `--tts-top-p` |
+| `tts_top_k` | `0` | Top-k sampling (`0` uses model default) | `--tts-top-k` |
+| `tts_repetition_penalty` | `0.0` | Repetition penalty (`0` uses model default) | `--tts-repetition-penalty` |
+| `tts_seed` | `-1` | Fixed RNG seed (`>= 0` for reproducible synthesis; `-1` is random) | `--tts-seed` |
+| `tts_chunk_pause_seconds` | `0.12` | Silence pause in seconds between split sub-chunks within one segment | `--tts-chunk-pause` |
+| `tts_pitch` | `0.0` | Pitch shift in semitones (e.g. `-1.5` to `+1.5`; `0` disables) | `--voice-pitch` |
+| `tts_volume` | `1.0` | Pre-mix narration gain multiplier (`1.0` = unity) | `--voice-volume` |
+| `say_voice` | `""` | Voice for the `say` engine; empty follows the resolved language (`Tingting`, `Samantha`, `Daniel`) | — |
 
 Qwen3-TTS voices (`CustomVoice`):
 
@@ -167,7 +168,7 @@ Qwen3-TTS voices (`CustomVoice`):
 | `Dylan` / `Eric` | Chinese, Beijing / Sichuan dialect |
 | `Ryan` / `Aiden` | English (default `Ryan`), male |
 
-You can also place a `[tts]` table in `config.toml` (for example `engine = "qwen3"`, `speed = 0.95`, `instruct = "..."`, `ref_audio = "..."`), or override `voice`, `instruct`, and `speed` on individual items inside `script.json` before running `reachreel tts <workdir>`.
+You can also place a `[tts]` table in `config.toml` (for example `engine = "qwen3"`, `speed = 0.95`, `instruct = "..."`, `ref_audio = "..."`), or override `voice`, `instruct`, and `speed` on individual items inside `script.json` before running `reachreel voiceover <workdir>`.
 
 Kokoro Chinese voices (`zh-CN`):
 
@@ -195,27 +196,60 @@ Kokoro English voices (requires `uv pip install 'reachreel[tts-en]'` and `python
 
 > `say` is only for quickly validating the pipeline when Kokoro is not installed properly; it is not recommended as a production voice.
 
+<a name="advanced-voiceover"></a>
+
+### Advanced voiceover settings
+
+Use these options with `run` or `voiceover` to override the corresponding configuration fields for one command.
+
+| Option | Configuration field | What it does |
+|---|---|---|
+| `--voice-pitch SEMITONES` | `tts_pitch` | Shifts pitch in semitones. Negative values lower the voice and positive values raise it. The default is `0.0`. |
+| `--voice-volume MULTIPLIER` | `tts_volume` | Changes the voiceover volume before mixing. `1.0` is the original level. |
+| `--voice-reference-audio FILE` | `tts_ref_audio` | Supplies a voice sample to Qwen3 Base. A clear 5–10 second recording works best. |
+| `--voice-reference-text TEXT` | `tts_ref_text` | Supplies the exact words spoken in the reference recording. |
+
+To make the voice lower and slightly louder in an existing job, regenerate the voiceover and then resume the video.
+
+```bash
+reachreel voiceover output/my-job --voice-pitch -1.5 --voice-volume 1.15
+reachreel resume output/my-job
+```
+
+To use a recording as a voice sample, check the file with `doctor`, then give Qwen3 the recording and the words spoken in it. Replace the example path and text with your own.
+
+```bash
+reachreel doctor --language en --voice-engine qwen3 --voice-reference-audio "./voice-sample.wav"
+reachreel run video.mp4 --language en --voice-engine qwen3 \
+  --voice-reference-audio "./voice-sample.wav" \
+  --voice-reference-text "This is my reference recording."
+```
+
+Sampling options such as `--tts-temperature`, `--tts-top-p`, `--tts-top-k`, `--tts-repetition-penalty`, and `--tts-seed` appear under **Advanced voiceover settings** in `run --help` and `voiceover --help`.
+
 ---
 
 ## 7. Subtitles
 
-| Field | Default | Description |
-|---|---|---|
-| `whisper_model` | `mlx-community/whisper-large-v3-turbo` | mlx-whisper model |
-| `asr_language` | `""` | Whisper recognition hint; empty follows the primary subtag of `content_language` |
-| `subtitle_text` | `script` | `script`: script text + Whisper timestamps; `asr`: use Whisper text directly |
-| `subtitle_max_chars` | `0` | Maximum characters per line; `0` follows the content language (`18` for `zh-CN`, `42` for `en`) |
-| `subtitle_max_lines` | `2` | Maximum lines per subtitle cue |
-| `subtitle_max_seconds` | `6.0` | Maximum display time for a single subtitle cue |
-| `subtitle_font` | `""` | Font; empty follows the content language (`PingFang SC` for `zh-CN`, `Helvetica Neue` for `en`) |
-| `subtitle_size` | `48` | Subtitle font size (output pixels) |
-| `subtitle_preset` | `""` | Platform safe-area preset: `douyin` / `reels` / `shorts` / `landscape` |
-| `subtitle_render` | `outline` | `outline`: white text with a black stroke and soft shadow (covers only the glyph edges); `box`: white text on a translucent black box (older behaviour, hides more of the frame); `none`: plain white text without stroke or shadow (bright footage can wash it out) |
-| `subtitle_outline` | `0.0` | Stroke thickness in output pixels, `outline` mode only; `0` means auto (about 6% of `subtitle_size`) |
-| `subtitle_box_padding` | `0.0` | Padding around the text in output pixels, `box` mode only; `0` means auto (about 6.7 px at 1920 height) |
-| `subtitle_margin_v` | `36` | Bottom safe margin (output pixels) |
-| `subtitle_margin_left` | `50` | Left safe margin (output pixels) |
-| `subtitle_margin_right` | `50` | Right safe margin (output pixels) |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `whisper_model` | `mlx-community/whisper-large-v3-turbo` | mlx-whisper model | `--whisper-model` |
+| `asr_language` | `""` | Whisper recognition hint; empty follows the primary subtag of `content_language` | — |
+| `subtitle_text` | `script` | `script`: script text + Whisper timestamps; `asr`: use Whisper text directly | — |
+| `subtitle_max_chars` | `0` | Maximum characters per line; `0` follows the content language (`18` for `zh-CN`, `42` for `en`) | `--subtitle-chars-per-line` |
+| `subtitle_max_lines` | `2` | Maximum lines per subtitle cue | — |
+| `subtitle_max_seconds` | `6.0` | Maximum display time for a single subtitle cue | — |
+| `subtitle_font` | `""` | Font; empty follows the content language (`PingFang SC` for `zh-CN`, `Helvetica Neue` for `en`) | — |
+| `subtitle_size` | `48` | Subtitle font size (output pixels) | `--subtitle-size` |
+| `subtitle_preset` | `""` | Platform safe-area preset: `douyin` / `reels` / `shorts` / `landscape` | `--subtitle-preset` |
+| `subtitle_render` | `outline` | Subtitle appearance. Use `outline` for white text with a black stroke, `background` for a translucent black background, or `plain` for plain white text | `--subtitle-style` |
+| `subtitle_outline` | `0.0` | Stroke thickness in output pixels, `outline` mode only; `0` means auto (about 6% of `subtitle_size`) | `--subtitle-outline` |
+| `subtitle_box_padding` | `0.0` | Padding around the text in output pixels, `background` style only; `0` means auto (about 6.7 px at 1920 height) | `--subtitle-background-padding` |
+| `subtitle_margin_v` | `36` | Bottom safe margin (output pixels) | `--subtitle-margin-bottom` |
+| `subtitle_margin_left` | `50` | Left safe margin (output pixels) | `--subtitle-margin-left` |
+| `subtitle_margin_right` | `50` | Right safe margin (output pixels) | `--subtitle-margin-right` |
+
+`--subtitle-timing` chooses how subtitles are timed for the current command.
 
 Hard subtitles generate `subtitles.ass`, where `PlayResX/Y` equals the output resolution. The font size and margins above are therefore real pixels in the final video and are no longer affected by libass's default 384×288 scaling. Soft subtitles still use `subtitles.srt`.
 
@@ -234,17 +268,19 @@ subtitle_preset = "douyin"   # douyin | reels | shorts | landscape
 
 Leave `subtitle_preset = ""` to tune `subtitle_margin_*` manually.
 
+<a name="subtitle-look"></a>
+
 ### Subtitle look
 
 The default is the style most platforms use: white fill, black stroke, a soft shadow, and no background block, so the footage stays visible:
 
 ```toml
-subtitle_render = "outline"   # outline | box | none
+subtitle_render = "outline"   # outline | background | plain
 subtitle_outline = 0.0        # 0 = auto, about 6% of subtitle_size (outline mode)
-subtitle_box_padding = 0.0    # 0 = auto, about 6.7 px at 1920 height (box mode)
+subtitle_box_padding = 0.0    # 0 = auto, about 6.7 px at 1920 height (background style)
 ```
 
-`subtitle_render = "box"` restores the older translucent black box; its padding scales with the output height (about 6.7 px at 1920) unless `subtitle_box_padding` is set. `subtitle_render = "none"` draws plain white text: use it only when the footage is dark enough everywhere the subtitles land. Existing work directories use their saved settings. Pass `--subtitle-render box` on `render` to reproduce the old appearance:
+`subtitle_render = "background"` puts text on a translucent black background. Its default padding scales with the output height (about 6.7 px at 1920), and `subtitle_box_padding` sets it explicitly. `subtitle_render = "plain"` draws plain white text. To change the look for a render, use `reachreel render output/my-job --subtitle-style background`.
 
 Portrait recommendations:
 
@@ -272,22 +308,24 @@ reachreel render output/xxx --subtitle-size 52
 
 ---
 
+<a name="audio-mixing"></a>
+
 ## 8. BGM and mixing
 
-| Field | Default | Description |
-|---|---|---|
-| `bgm_dir` | `inputs/bgm` | BGM directory (local, Git-ignored, created automatically) |
-| `bgm_file` | Empty | Specific BGM; when empty, a track is chosen at random from the directory |
-| `bgm_volume` | `0.20` | Base BGM volume (linear) |
-| `bgm_duck_db` | `-16.0` | BGM ducking depth; a larger absolute value ducks harder |
-| `ambient_volume` | `0.16` | Base ambient audio volume |
-| `ambient_duck_db` | `-10.0` | Ambient ducking depth |
-| `target_lufs` | `-14.0` | Target loudness for the final mix |
-| `true_peak` | `-1.5` | True-peak ceiling in dBTP |
-| `two_pass_loudnorm` | `true` | Measure the mix first, then linear-normalize |
-| `bgm_fade_seconds` | `2.0` | Fade the BGM out over the final N seconds; `0` disables |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `bgm_dir` | `inputs/bgm` | BGM directory (local, Git-ignored, created automatically) | `--background-music-dir` |
+| `bgm_file` | Empty | Specific BGM; when empty, a track is chosen at random from the directory | `--background-music` |
+| `bgm_volume` | `0.20` | Base BGM volume (linear) | `--background-music-volume` |
+| `bgm_duck_db` | `-16.0` | BGM ducking depth; a larger absolute value ducks harder | `--background-music-reduction` |
+| `ambient_volume` | `0.16` | Base ambient audio volume | `--original-audio-volume` |
+| `ambient_duck_db` | `-10.0` | Ambient ducking depth | `--original-audio-reduction` |
+| `target_lufs` | `-14.0` | Target loudness for the final mix | `--target-lufs` |
+| `true_peak` | `-1.5` | True-peak ceiling in dBTP | — |
+| `two_pass_loudnorm` | `true` | Measure the mix first, then linear-normalize | — |
+| `bgm_fade_seconds` | `2.0` | Fade the BGM out over the final N seconds; `0` disables | `--background-music-fade-out` |
 
-`bgm_duck_db` / `ambient_duck_db` are converted to the `sidechaincompress` ratio (roughly `abs(db)/2`, clamped to 2–20). This is not an exact dB attenuation but an approximate "how hard to duck" control.
+Both reduction settings use dB values to choose a compression ratio, approximately `abs(db)/2`, within 2–20. Try a value from `-48` to `0`. For example, `-20` lowers the sound more than `-10` during narration. Values closer to zero give lighter compression.
 
 If the BGM is too dominant:
 
@@ -307,17 +345,17 @@ ambient_duck_db = -8.0
 
 ## 9. Rendering
 
-| Field | Default | Description |
-|---|---|---|
-| `output_height` | `0` | Output height; 0 = keep the source height. With 0 and a source whose short side is above 1080, `render` logs a warning: the file stays at source resolution and the subtitle size looks small on a 4K frame. Pass `--height 1080` for 4K footage |
-| `output_fps` | `0` | Output frame rate; 0 = keep the source frame rate |
-| `crf` | `18` | x264 CRF; higher means a smaller file |
-| `preset` | `medium` | x264 preset: `veryfast` / `fast` / `medium` / `slow` |
-| `audio_bitrate` | `192k` | AAC bitrate |
-| `burn_subtitles` | `true` | Whether to burn hard subtitles |
-| `work_root` | `output` | Default work directory root |
-| `cache_enabled` | `true` | Reuse VLM analysis and TTS audio across work directories |
-| `cache_dir` | `""` | Shared cache root; empty means the platform cache dir (`~/Library/Caches/reachreel` on macOS, legacy `~/.cache/reachreel` reused if present) |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `output_height` | `0` | Output height; 0 = keep the source height. With 0 and a source whose short side is above 1080, `render` logs a warning: the file stays at source resolution and the subtitle size looks small on a 4K frame. Pass `--height 1080` for 4K footage | `--height` |
+| `output_fps` | `0` | Output frame rate; 0 = keep the source frame rate | `--fps` |
+| `crf` | `18` | x264 CRF; higher means a smaller file | `--crf` |
+| `preset` | `medium` | x264 preset: `veryfast` / `fast` / `medium` / `slow` | — |
+| `audio_bitrate` | `192k` | AAC bitrate | — |
+| `burn_subtitles` | `true` | `true` puts subtitles on the video. `false` lets viewers turn them on or off. The corresponding CLI values are `--subtitle-mode always-on` and `--subtitle-mode selectable` | `--subtitle-mode` |
+| `work_root` | `output` | Default work directory root | `--work-root` |
+| `cache_enabled` | `true` | Reuse VLM analysis and TTS audio across work directories | `--no-cache` |
+| `cache_dir` | `""` | Shared cache root; empty means the platform cache dir (`~/Library/Caches/reachreel` on macOS, legacy `~/.cache/reachreel` reused if present) | `--cache-dir` |
 
 The shared cache reuses successful VLM results for matching video, frames, and analysis settings. It reuses complete TTS WAV files for matching text and synthesis settings. Invalid or truncated WAV files are ignored. Disable the shared cache with `cache_enabled = false`, `REACHREEL_CACHE=0`, or the global `--no-cache` flag.
 
@@ -346,7 +384,7 @@ subtitle_margin_v = 220
 
 ## 10. QA thresholds
 
-QA thresholds can be overridden in the config file with the `[qa]` table. Both `reachreel run` and `reachreel qa --config` read it; `qa.json` records the thresholds actually used for that run.
+QA thresholds can be overridden in the config file with the `[qa]` table. Both `reachreel run` and `reachreel check-video --config` read it; `qa.json` records the thresholds actually used for that run.
 
 ```toml
 [qa]
@@ -356,28 +394,28 @@ clip_peak_db = -0.1
 skip_subtitle_pixels = false
 ```
 
-| Field | Default | Description |
-|---|---|---|
-| `duration_warn_seconds` / `duration_fail_seconds` | `0.5` / `2.0` | Duration difference between the final video and the source video |
-| `av_sync_warn_seconds` / `av_sync_fail_seconds` | `0.2` / `0.8` | Duration difference between the audio and video streams |
-| `lufs_warn_delta` / `lufs_fail_delta` | `2.0` / `4.0` | Deviation of integrated loudness from the target |
-| `true_peak_tolerance_db` / `true_peak_ceiling_db` | `0.6` / `0.0` | True-peak tolerance; exceeding the ceiling fails immediately |
-| `black_min_seconds` | `0.5` | Minimum duration for black-frame detection |
-| `black_pixel_threshold` | `0.10` | Pixel threshold for `blackdetect` |
-| `black_longest_fail_seconds` / `black_total_fail_seconds` | `3.0` / `5.0` | Longest / cumulative black-frame failure thresholds |
-| `freeze_noise` | `0.0005` | `freezedetect` noise tolerance; lower is stricter |
-| `freeze_min_seconds` | `3.0` | Minimum duration for frozen-frame detection |
-| `freeze_fail_seconds` | `8.0` | Durations above this fail |
-| `freeze_motion_threshold` | `0.02` | Motion threshold separating “frozen” from “static long take” |
-| `freeze_sample_seconds` | `20.0` | Maximum seconds sampled per freeze segment |
-| `clip_peak_db` | `-0.1` | Peak threshold at which `astats` considers a sample full-scale |
-| `clip_sample_ratio` | `0.0005` | Full-scale sample ratio that counts as clipping |
-| `clip_flat_factor` | `0.5` | `astats` Flat factor warning threshold |
-| `subtitle_char_warn_extra` / `subtitle_char_fail_extra` | `4` / `10` | How many characters per line may exceed `subtitle_max_chars` |
-| `subtitle_safe_tolerance_px` / `subtitle_overflow_tolerance_px` | `6` / `20` | Measured subtitle margin tolerance / failure threshold (pixels) |
-| `narration_subtitle_tolerance_seconds` | `0.9` | Per-sentence timing deviation tolerance between narration and subtitles |
-| `narration_subtitle_fail_ratio` | `0.5` | Fraction of deviating sentences above which QA fails |
-| `skip_subtitle_pixels` | `false` | Disable the actual rendered pixel overflow check |
+| Field | Default | Description | CLI option |
+|---|---|---|---|
+| `duration_warn_seconds` / `duration_fail_seconds` | `0.5` / `2.0` | Duration difference between the final video and the source video | — |
+| `av_sync_warn_seconds` / `av_sync_fail_seconds` | `0.2` / `0.8` | Duration difference between the audio and video streams | — |
+| `lufs_warn_delta` / `lufs_fail_delta` | `2.0` / `4.0` | Deviation of integrated loudness from the target | — |
+| `true_peak_tolerance_db` / `true_peak_ceiling_db` | `0.6` / `0.0` | True-peak tolerance; exceeding the ceiling fails immediately | — |
+| `black_min_seconds` | `0.5` | Minimum duration for black-frame detection | — |
+| `black_pixel_threshold` | `0.10` | Pixel threshold for `blackdetect` | — |
+| `black_longest_fail_seconds` / `black_total_fail_seconds` | `3.0` / `5.0` | Longest / cumulative black-frame failure thresholds | — |
+| `freeze_noise` | `0.0005` | `freezedetect` noise tolerance; lower is stricter | — |
+| `freeze_min_seconds` | `3.0` | Minimum duration for frozen-frame detection | — |
+| `freeze_fail_seconds` | `8.0` | Durations above this fail | — |
+| `freeze_motion_threshold` | `0.02` | Motion threshold separating “frozen” from “static long take” | — |
+| `freeze_sample_seconds` | `20.0` | Maximum seconds sampled per freeze segment | — |
+| `clip_peak_db` | `-0.1` | Peak threshold at which `astats` considers a sample full-scale | — |
+| `clip_sample_ratio` | `0.0005` | Full-scale sample ratio that counts as clipping | — |
+| `clip_flat_factor` | `0.5` | `astats` Flat factor warning threshold | — |
+| `subtitle_char_warn_extra` / `subtitle_char_fail_extra` | `4` / `10` | How many characters per line may exceed `subtitle_max_chars` | — |
+| `subtitle_safe_tolerance_px` / `subtitle_overflow_tolerance_px` | `6` / `20` | Measured subtitle margin tolerance / failure threshold (pixels) | — |
+| `narration_subtitle_tolerance_seconds` | `0.9` | Per-sentence timing deviation tolerance between narration and subtitles | — |
+| `narration_subtitle_fail_ratio` | `0.5` | Fraction of deviating sentences above which QA fails | — |
+| `skip_subtitle_pixels` | `false` | Disable the actual rendered pixel overflow check | — |
 
 ---
 
@@ -459,9 +497,9 @@ subtitle_max_lines = 2
 subtitle_max_seconds = 6.0
 subtitle_font = "PingFang SC"
 subtitle_size = 48
-subtitle_render = "outline"  # outline | box | none
+subtitle_render = "outline"  # outline | background | plain
 subtitle_outline = 0.0       # 0 = auto (outline mode)
-subtitle_box_padding = 0.0   # 0 = auto (box mode)
+subtitle_box_padding = 0.0   # 0 = auto (background style)
 subtitle_preset = ""
 subtitle_margin_v = 60
 subtitle_margin_left = 50

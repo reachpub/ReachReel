@@ -25,7 +25,7 @@ Already working reliably:
 - burned-in / soft subtitles;
 - landscape 1080p, portrait 1080×1920;
 - cache reuse, manifest, basic doctor, unit tests;
-- stage commands: `script` / `tts` / `subtitle` / `mix` / `render` / `qa`;
+- stage commands: `script` / `voiceover` / `subtitle` / `mix` / `render` / `check-video`;
 - QA gate: stream/duration/loudness/true peak/clipping/black frames/frozen frames (static long shots tuned)/subtitle pixel overflow/narration-vs-subtitle per-sentence deviation/narration speed; thresholds are configurable.
 
 Validated on two real clips:
@@ -37,14 +37,14 @@ Validated on two real clips:
 
 ## 0.1 Recently completed
 
-- **P0-2 stage commands (done)**. `run --only vlm,script` saves the work directory and reports `script.json`, so the dedicated `tts` command can resume it. Explicit config keys and flags override saved settings.
-- **P0-5 QA gate (done)**: `reachreel qa`, writes `qa.json`; `run` executes it automatically by default; `--strict` makes warnings fail too. Added subtitle pixel overflow, narration/subtitle per-sentence deviation, `astats` clipping checks, `[qa]` threshold configuration, and tuning for static long-shot freeze false positives.
+- **P0-2 stage commands (done)**. `run --only vlm,script` saves the work directory and reports `script.json`, so the dedicated `voiceover` command can resume it. Explicit config keys and flags override saved settings.
+- **P0-5 QA gate (done)**: `reachreel check-video`, writes `qa.json`; `run` executes it automatically by default; `--fail-on-warning` makes warnings fail too. Added subtitle pixel overflow, narration/subtitle per-sentence deviation, `astats` clipping checks, `[qa]` threshold configuration, and tuning for static long-shot freeze false positives.
 - **Subtitle layout (done)**: burned-in subtitles now use `subtitles.ass`, `PlayRes` equals the output resolution, and `subtitle_size` / margins are real pixels; the portrait overflow issue is fixed.
 - **P0-1 rotation metadata (done)**: display vs coded dimensions and rotation tests.
 - **P0-3 retries and quality flags (done)**: VLM/LLM/TTS/Whisper retry or fall back; degradations land in `manifest.quality_flags`.
 - **P0-8 BGM metadata (done)**: `inputs/bgm/manifest.json`, `manifest.bgm_metadata`, and `reachreel licenses`.
 - **P0-4 subtitle safe areas (done)**: platform presets, punctuation/word-aware splitting, pause-weighted timing, hard line limits.
-- **P0-7 cross-workdir cache (done)**. VLM retries failed scenes on resume and `--force` bypasses local and shared cache reads. TTS caches successful audio by content.
+- **P0-7 cross-workdir cache (done)**. VLM retries failed scenes on resume and `run --rebuild` / `analyze --refresh` bypasses local and shared cache reads. TTS caches successful audio by content.
 - **P0-9 macOS slice (done)**: UTF-8 subprocesses, `platformdirs` cache, `doctor --json`, and a Chinese/space-path integration smoke.
 - **P1-3 review gate (done)**: `--review-script` writes `script.md` and stops before TTS.
 - **P1-4 audio (done)**: two-pass `loudnorm` with single-pass fallback and BGM fade-out.
@@ -68,18 +68,18 @@ If these are not solved, the more features we add, the more likely things break.
 ### P0-2 Stage commands (done)
 
 ```bash
-reachreel script   output/xxx
-reachreel tts      output/xxx
-reachreel subtitle output/xxx
-reachreel mix      output/xxx
-reachreel render   output/xxx
-reachreel qa       output/xxx
+reachreel script      output/xxx
+reachreel voiceover   output/xxx
+reachreel subtitle    output/xxx
+reachreel mix         output/xxx
+reachreel render      output/xxx
+reachreel check-video output/xxx
 
-reachreel run video.mp4 --out output/xxx --only vlm,script
-reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
+reachreel run output/xxx --only vlm,script
+reachreel run output/xxx --only vlm,script --dry-run
 ```
 
-`--only` supports `probe` / `vlm` (`analyze`) / `script` / `tts` / `subtitles` (`subtitle`) / `mix` / `render` / `qa`, executed in pipeline order; when a dependency is missing, it gives the next command. `--dry-run` only reads `ffprobe` and the existing cache state; it does not call models or write files.
+`--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. The pipeline runs the selected stages in order and shows the next command when an input is missing. `--dry-run` reads probe and cache information without calling models or writing files.
 
 **Acceptance**: editing the script does not require rerunning the VLM; editing subtitles does not require rerunning TTS; every step can be retried independently. Passed.
 
@@ -115,8 +115,8 @@ Implemented:
 - per-sentence text/timing deviation between narration and subtitles;
 - narration speed, narration end position;
 - BGM file, burned-in/soft subtitle mode;
-- writes `qa.json`; `run` executes it by default; `qa --strict` makes warnings fail too;
-- thresholds via `[qa]` configuration; `qa --config` can override; `qa.json` records the actual thresholds.
+- writes `qa.json`; `run` executes it by default; `check-video --fail-on-warning` makes warnings fail too;
+- thresholds via `[qa]` configuration; `check-video --config` can override; `qa.json` records the actual thresholds.
 
 **Acceptance**: a good cut returns 0, and a bad cut can be traced to a specific check; tuning thresholds no longer requires code changes.
 
@@ -127,9 +127,9 @@ Implemented:
 - timeline boundary tests: empty list, no scenes, unknown scene id, overlong narration logs a warning instead of raising, clips shorter than `tail_padding`, and the no-speed-up case; the real `atempo` rewrite is covered by `tests/integration/test_timeline.py`;
 - mix filter graph unit tests: `mix_filter_graph()` is pure string construction; tests cover narration-only, ambient-only, BGM-only, both side-chains, zero ambient volume, and duck-ratio clamping;
 - `render` reuses manifest settings: `_workdir_context` merging is covered, including that CLI flags still win;
-- stage command smoke test: the smoke chain runs `tts` / `subtitle` / `mix` / `render` / `qa` / `licenses` as separate commands on a non-ASCII, space-containing workdir;
+- stage command smoke test: the smoke chain runs `voiceover` / `subtitle` / `mix` / `render` / `check-video` / `licenses` as separate commands on a non-ASCII, space-containing workdir;
 - QA SRT parsing/exit code tests, plus QA threshold, astats parsing, subtitle margin, per-sentence alignment, and `--only` parsing tests;
-- `run --only` reuse smoke: `tests/integration/test_smoke.py::OnlyReuseTest` hashes `scenes.json` / `narration.wav` / `subtitles.srt` and proves `--only tts`, `--only mix,render`, and `--only qa` do not redo earlier stages;
+- The `run --only` reuse smoke test (`tests/integration/test_smoke.py::OnlyReuseTest`) compares hashes for `scenes.json`, `narration.wav`, and `subtitles.srt` across runs that select `voiceover`, `mix,render`, or `check-video`.
 - no audio track / mono / 5.1 at probe level (`probe_video` reports 0 / 1 / 6 channels) and rotation end to end (90° / 180° / 270° clips written with `-display_rotation`, asserting coded vs display size);
 - GitHub Actions runs lint, unit tests, and model-free integration fixtures covering resume, scenes, timeline, and editing export on macOS.
 
@@ -168,7 +168,7 @@ Remaining for Windows/desktop:
 - prefer the app-bundled FFmpeg binary;
 - replace MLX TTS/ASR with cross-platform engines (P2-1).
 
-**Acceptance**: non-ASCII filenames and paths containing spaces can run through to `final.mp4` on all three platforms. macOS passes today; Windows waits for P2-1.
+**Acceptance**: non-ASCII filenames and paths containing spaces can run through to `<source_stem>_narrated.mp4` on all three platforms. macOS passes today; Windows waits for P2-1.
 
 ### P0-10 Code language and string externalization (must be done before the panel)
 
@@ -181,7 +181,7 @@ See [LOCALIZATION.md](LOCALIZATION.md).
 
 See [LOCALIZATION.md §4](LOCALIZATION.md) (split table / migration steps / banner / sync rules / CI / effort).
 
-**Acceptance**: `doctor` / error messages / panel copy are each correct under `--lang en` and `--lang zh-CN`; both catalogs have identical keys.
+**Acceptance**: `doctor` / error messages / panel copy are each correct under `--ui-language en` and `--ui-language zh-CN`; both catalogs have identical keys.
 
 ---
 
@@ -234,7 +234,7 @@ The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md
 ### P1-5 Subtitle upgrade
 
 - Done: portrait/landscape safe-area presets (`subtitle_preset`);
-- Done: white text + black outline as the default look (`subtitle_render = "outline"`, `subtitle_outline`), with the old translucent box selectable as `box` (`subtitle_box_padding`) and plain white text as `none`;
+- Done: white text + black outline as the default look (`subtitle_render = "outline"`, `subtitle_outline`), with the old translucent box selectable as `background` (`subtitle_box_padding`) and plain white text as `plain`;
 - per-character/per-word highlighting (karaoke);
 - bilingual subtitles;
 - subtitle templates: bottom bar, top title, name tags;
@@ -249,7 +249,7 @@ The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md
 - smart vertical reframing (face/subject tracking);
 - intro/outro/title cards/progress bar;
 - transitions (fade in/out, cross dissolve);
-- Done. Export a cover from kept source footage with `reachreel package`.
+- Done. Export a cover from kept source footage with `reachreel prepare-post`.
 - multi-platform master presets (Douyin/Xiaohongshu/Bilibili/YouTube).
 
 ### P1-7 Batch, media catalog, and project management
@@ -277,7 +277,7 @@ See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the three-
 
 ### P2-2 Graphical interface
 
-**Chosen approach: local service (`reachreel serve`) + browser panel**, later wrapped in a Tauri shell reusing the same frontend.
+**Chosen approach: local service (`reachreel studio`) + browser panel**, later wrapped in a Tauri shell reusing the same frontend.
 The complete job model, event protocol, API contract, and v1 scope are in [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md).
 Do not use Gradio/Streamlit, and do not build a timeline editor.
 
@@ -309,7 +309,7 @@ Do not use Gradio/Streamlit, and do not build a timeline editor.
 
 - export to Jianying/CapCut drafts;
 - publish directly to YouTube/Bilibili/Douyin (requires user authorization);
-- Done. Draft title options and a description with `reachreel package` or `run --package`.
+- Done. Draft title options and a description with `reachreel prepare-post` or `run --prepare-post`.
 - generate tags and a photo album from selected stills.
 
 `reachreel export` provides editing bundles with Premiere Pro / DaVinci Resolve XML and FCPXML timelines, plus separate media and caption files for Jianying and CapCut.

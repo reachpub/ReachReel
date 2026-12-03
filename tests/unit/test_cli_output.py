@@ -29,20 +29,58 @@ class OutputDirectoryTests(unittest.TestCase):
         self.analyze = self.enterContext(patch("reachreel.cli.main.Pipeline.stage_analyze"))
 
     def cli(self, *options: str) -> int:
-        return main(["--lang", "en", "analyze", str(self.video), *options])
+        return main(["--ui-language", "en", "analyze", str(self.video), *options])
 
     def test_work_root_override_uses_settings_string_type(self) -> None:
         args = build_parser().parse_args(["run", str(self.video), "--work-root", "parent"])
         self.assertEqual(_settings(args).work_root, "parent")
 
-    def test_legacy_exact_destination_and_source_mismatch(self) -> None:
-        self.assertEqual(self.cli("--workdir", "existing"), 0)
-        self.assertEqual(Path(self.stdout.getvalue().strip()), self.cwd / "existing/scenes.json")
-        (self.cwd / "existing/manifest.json").write_text(
-            json.dumps({"video": {"path": str(__file__)}}), encoding="utf-8"
-        )
+    def test_entry_commands_reject_exact_destination_flags(self) -> None:
+        parser = build_parser()
+        for command in ("run", "analyze", "scan"):
+            for option in ("--out", "--workdir"):
+                with self.subTest(command=command, option=option), self.assertRaises(SystemExit) as result:
+                    parser.parse_args([command, str(self.video), option, "exact"])
+                self.assertEqual(result.exception.code, 2)
+
+    def test_scan_rejects_legacy_in_place_option(self) -> None:
         with self.assertRaises(SystemExit) as result:
-            self.cli("--workdir", "existing")
+            build_parser().parse_args(["scan", str(self.video.parent), "--in-place"])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--in-place", self.stderr.getvalue())
+
+    def test_existing_job_directory_is_a_positional_argument(self) -> None:
+        job = self.cwd / "existing"
+        job.mkdir()
+        (job / "manifest.json").write_text(json.dumps({"video": {"path": str(self.video)}}), encoding="utf-8")
+        try:
+            status = main(["analyze", str(job)])
+        except SystemExit as exc:
+            status = exc.code
+        self.assertEqual(status, 0, self.stderr.getvalue())
+        self.assertEqual(Path(self.stdout.getvalue().strip()), job / "scenes.json")
+        with patch("reachreel.cli.main.Pipeline.run", return_value=job / "script.json") as run:
+            self.assertEqual(main(["run", str(job), "--only", "script"]), 0)
+        self.assertEqual(run.call_args.kwargs["only"], ["script"])
+        self.assertEqual(Path(self.stdout.getvalue().splitlines()[-1]), job / "script.json")
+        self.assertFalse((self.cwd / "output").exists())
+        self.answer.assert_not_called()
+
+    def test_first_run_with_missing_scenes_suggests_analysis_from_video(self) -> None:
+        self.assertEqual(main(["--ui-language", "en", "run", str(self.video), "--work-root", "root",
+                               "--only", "script", "--json"]), 1)
+        result = json.loads(self.stdout.getvalue())
+        self.assertIn(f"reachreel analyze {self.video} --work-root {self.cwd / 'root'}", result["error"])
+
+    def test_automatic_directory_cannot_reuse_a_different_video(self) -> None:
+        workdir = self.cwd / "parent" / "clip_20261203_123456"
+        workdir.mkdir(parents=True)
+        (workdir / "manifest.json").write_text(json.dumps({"video": {"path": __file__}}), encoding="utf-8")
+        with (
+            patch("reachreel.cli.main.Pipeline.default_workdir_name", return_value=workdir.name),
+            self.assertRaises(SystemExit) as result,
+        ):
+            self.cli("--work-root", "parent")
         self.assertEqual(result.exception.code, 2)
         self.assertIn("different video", self.stderr.getvalue())
         self.answer.assert_not_called()
@@ -91,15 +129,11 @@ class OutputDirectoryTests(unittest.TestCase):
         self.assertEqual(self.cli("-y"), 0)
         self.answer.assert_not_called()
 
-    def test_destination_flags(self) -> None:
-        with self.assertRaises(SystemExit) as result:
-            self.cli("--out", "exact", "--work-root", "root")
-        self.assertEqual(result.exception.code, 2)
-        self.assertEqual(self.cli("--out", "exact"), 0)
-        self.assertEqual(Path(self.stdout.getvalue().strip()).parent, self.cwd / "exact")
+    def test_work_root_selects_the_parent_without_a_prompt(self) -> None:
         self.assertEqual(self.cli("--work-root", "root"), 0)
-        self.assertEqual(Path(self.stdout.getvalue().splitlines()[-1]).parent.parent,
-                         self.cwd / "root")
+        job = Path(self.stdout.getvalue().strip()).parent
+        self.assertEqual(job.parent, self.cwd / "root")
+        self.assertRegex(job.name, r"^clip_\d{8}_\d{6}$")
         self.answer.assert_not_called()
 
     def test_explicit_work_root_even_with_builtin_value(self) -> None:
@@ -116,9 +150,9 @@ class OutputDirectoryTests(unittest.TestCase):
         locked.mkdir(mode=0o500)
         self.addCleanup(locked.chmod, 0o700)
         with self.assertRaises(SystemExit) as result:
-            self.cli("--out", str(locked / "new" / "job"))
+            self.cli("--work-root", str(locked / "new"))
         self.assertEqual(result.exception.code, 2)
-        self.assertIn("--out", self.stderr.getvalue())
+        self.assertIn("--work-root", self.stderr.getvalue())
         self.assertIn("not writable", self.stderr.getvalue())
         self.answer.assert_not_called()
         self.analyze.assert_not_called()

@@ -3,11 +3,11 @@ from __future__ import annotations
 
 import json
 import shlex
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from ..core.cache import video_key
-from ..core.util import read_json, sha1_file, sha1_text
+from ..core.util import media_filename, read_json, sha1_file, sha1_text
 from ..domain.models import load_narration_segments
 from ..generation.script import narration_clause_sources
 from ..i18n import t
@@ -20,9 +20,12 @@ STAGE_ARTIFACTS = {
     "tts": "timeline.json",
     "subtitles": "subtitles.srt",
     "mix": "mix.wav",
-    "render": "final.mp4",
     "qa": "qa.json",
 }
+
+STAGE_COMMANDS = {"vlm": "analyze", "tts": "voiceover", "subtitles": "subtitle", "qa": "check-video"}
+
+LEGACY_RENDER_NAME = "final.mp4"
 
 NARRATION_STAGES = ("vlm", "tts")
 RENDER_STAGES = (*NARRATION_STAGES, "subtitles", "mix")
@@ -48,6 +51,29 @@ def script_omits_narration(data: Any) -> bool:
 
 def is_empty_timeline(data: Any) -> bool:
     return isinstance(data, dict) and data.get("segments") == [] and data.get("total_chars") == 0
+
+
+def render_destination(workdir: Path, source: Path) -> Path:
+    return workdir / media_filename(source.stem, suffix="_narrated.mp4")
+
+
+def resolve_rendered_output(workdir: Path, manifest: dict[str, Any], source: Path | None = None) -> Path:
+    """Locate the recorded render inside the current directory even after relocation."""
+    recorded = manifest.get("output")
+    if isinstance(recorded, str):
+        name = PureWindowsPath(recorded).name
+        if name.lower().endswith(".mp4"):
+            return workdir / name
+    video = manifest.get("video")
+    if source is None and isinstance(video, dict):
+        raw_source = video.get("path")
+        if isinstance(raw_source, str) and raw_source:
+            source = Path(PureWindowsPath(raw_source).name)
+    legacy = workdir / LEGACY_RENDER_NAME
+    if source is None:
+        return legacy
+    destination = render_destination(workdir, source)
+    return legacy if not destination.is_file() and legacy.is_file() else destination
 
 
 class StageInputs:
@@ -97,8 +123,16 @@ class StageInputs:
             return None
         return f"1:{sha1_text(json.dumps(occurrences))}" if occurrences else None
 
-    def rendered_key(self) -> str | None:
-        return self._artifact_key(self.workdir / STAGE_ARTIFACTS["render"], media=True)
+    def artifact_path(self, stage: str, manifest: dict[str, Any] | None = None) -> Path:
+        if stage != "render":
+            return self.workdir / STAGE_ARTIFACTS[stage]
+        if manifest is None:
+            data = read_json(self.workdir / "manifest.json", {})
+            manifest = data if isinstance(data, dict) else {}
+        return resolve_rendered_output(self.workdir, manifest, self.source)
+
+    def rendered_key(self, path: Path | None = None) -> str | None:
+        return self._artifact_key(path or self.artifact_path("render"), media=True)
 
     def rendered_subtitles_key(self) -> str | None:
         return self._artifact_key(self.workdir / "subtitles.ass")
@@ -115,7 +149,7 @@ class StageInputs:
                 continue
             current = self.capture(stage)
             if stage == "render" and "output" in saved:
-                current["output"] = self.rendered_key() or ""
+                current["output"] = self.rendered_key(self.artifact_path(stage, manifest)) or ""
             if stage == "render" and "subtitles.ass" in saved:
                 current["subtitles.ass"] = self.rendered_subtitles_key() or ""
             # Older checkpoints record fewer inputs. Check every input they did
@@ -138,12 +172,9 @@ class StageInputs:
                 if previous:
                     return (self.source_key() or "").partition(":")[2] != previous
         if stage == "render":
-            recorded_out = manifest.get("output")
-            output = Path(recorded_out) if recorded_out else self.workdir / STAGE_ARTIFACTS["render"]
-            if not output.is_file():
-                fallback_out = self.workdir / STAGE_ARTIFACTS["render"]
-                if fallback_out.is_file():
-                    output = fallback_out
+            output = self.artifact_path(stage, manifest)
+            if not output.resolve().is_relative_to(self.workdir):
+                raise RuntimeError(t("error.stage_input_escape", name=output.name))
             if output.is_file():
                 rendered_at = output.stat().st_mtime_ns
                 return any(
@@ -154,15 +185,11 @@ class StageInputs:
         return False
 
     def stale_message(self, stage: str) -> str:
-        if stage == "vlm" and self.source is not None:
-            args = ("analyze", str(self.source), "--out", str(self.workdir))
-        else:
-            command = "subtitle" if stage == "subtitles" else stage
-            args = (command, str(self.workdir))
+        command = STAGE_COMMANDS.get(stage, stage)
         return t(
             "error.stale_stage_output",
-            name=STAGE_ARTIFACTS[stage],
-            command=shlex.join(("reachreel", *args)),
+            name=self.artifact_path(stage).name,
+            command=shlex.join(("reachreel", command, str(self.workdir))),
         )
 
     def _artifact_key(self, path: Path, *, media: bool = False) -> str | None:

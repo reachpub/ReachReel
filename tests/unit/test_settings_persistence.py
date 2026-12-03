@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -54,21 +55,20 @@ class OllamaSettingsPersistenceTest(unittest.TestCase):
             root = Path(directory)
             video = root / "source.mp4"
             video.write_bytes(b"test video")
-            job = root / "job"
             info = VideoInfo(str(video), 1.0, 160, 90, 24.0, False)
             with (
-                redirect_stdout(io.StringIO()),
+                redirect_stdout(io.StringIO()) as stdout,
                 patch("reachreel.cli.main.setup_logging"),
                 patch("reachreel.pipeline.orchestrator.probe_video", return_value=info),
                 patch.dict(os.environ, {}, clear=True),
             ):
                 status = main([
-                    "--no-cache", "run", str(video), "--workdir", str(job), "--only", "probe",
+                    "--no-cache", "run", str(video), "--work-root", str(root), "--only", "probe", "--json",
                     "--ollama-url", self.credential_url,
                 ])
 
             self.assertEqual(status, 0)
-            manifest = read_json(job / "manifest.json")
+            manifest = read_json(Path(json.loads(stdout.getvalue())["workdir"]) / "manifest.json")
             self.assertEqual(manifest["settings_snapshot"]["ollama_url"], self.endpoint)
 
     def test_qa_does_not_write_legacy_credentials_back_to_disk(self) -> None:
@@ -76,5 +76,5 @@ class OllamaSettingsPersistenceTest(unittest.TestCase):
             workdir = Path(directory)
             manifest = workdir / "manifest.json"
             atomic_write_json(manifest, {"settings_snapshot": {"ollama_url": self.credential_url}})
-            self.assertEqual(main(["qa", str(workdir), "--json"]), 1)
+            self.assertEqual(main(["check-video", str(workdir), "--json"]), 1)
             self.assertEqual(read_json(manifest)["settings_snapshot"]["ollama_url"], self.endpoint)

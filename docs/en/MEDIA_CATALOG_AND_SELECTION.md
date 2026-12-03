@@ -132,7 +132,7 @@ Catalog-specific additions:
   Create output directory and start scan? [Y/n]
   ```
 
-- **Optional portable mode (`--in-place`)**: explicitly writes the catalog to `<source_dir>/.reachreel/` so the index and thumbnails travel with an external SSD across machines (opt-in only; never the default; automatically excluded from recursive scanning).
+- **Portable catalogs** travel with the footage when `--work-root` points to a folder on the source drive. When the chosen root is the source directory itself, the catalog goes into `<source_dir>/catalogs/<source_name>/`, which `scan` excludes from recursive discovery.
 
 ---
 
@@ -211,7 +211,7 @@ Technical ratios summarize bounded sample windows recorded in `sample_windows`. 
    - `tier0_technical` + thumbnails depend only on `video_key` and `analyzer_version` — upgrading VLM models or switching `content_language` never re-decodes the video.
    - `tier1_semantic` is keyed by `(video_key, vlm_model, prompt_version, content_language)` and consumes the already-cached thumbnails.
    - Both layers optionally integrate with the shared platform cache (`core.cache.cache_root()`).
-3. **Human curation is sacred**: `user_curation` (`decision`, custom `title`, custom `tags`, `note`) is stored separately from `tier1_semantic`. Re-running `scan --force` refreshes AI fields without overwriting user edits.
+3. **Human curation is sacred**: `user_curation` (`decision`, custom `title`, custom `tags`, `note`) is stored separately from `tier1_semantic`. Re-running `scan --refresh` refreshes AI fields without overwriting user edits.
 4. **Thumbnail footprint**: 1–3 keyframes per clip scaled to 640px wide JPEG/WebP (~20–40 KB each; ~15–30 MB for 300 clips).
 5. **Privacy and safety**:
    - Validate all paths against path traversal and symlink escape outside the declared source/output roots.
@@ -227,23 +227,23 @@ Technical ratios summarize bounded sample windows recorded in `sample_windows`. 
 ```bash
 reachreel scan <source_dir> \
   [--config <file>] \
-  [--out <dir> | --work-root <dir> | --in-place] \
-  [--tier0-only] \
+  [--work-root <dir>] \
+  [--basic] \
   [--include-live-photos] \
   [--long-clip-split-seconds 30] \
   [--content-language zh|en] \
   [--vlm-model <model>] \
-  [--force] \
+  [--refresh] \
   [-y | --yes] \
   [-q | --quiet] \
   [--json]
 ```
 
 Behavior:
-- Destination flags follow [Development §5.12](DEVELOPMENT.md): `--out <dir>` writes directly to `<dir>`, `--work-root <dir>` writes to `<dir>/catalogs/<source_name>/`, and `--in-place` writes to `<source_dir>/.reachreel/` (mutually exclusive).
+- `--work-root <dir>` writes the catalog into `<dir>/catalogs/<source_name>/`. Root precedence follows the shared [output directory convention](DEVELOPMENT.md#512-cli-output-directories-and-interaction).
 - Recursively discovers video files under `<source_dir>` (skipping hidden/system dirs and its own output dir; reporting skipped images and Live Photo companions).
 - Runs Tier 0 technical inspection, thumbnail extraction, and duplicate grouping.
-- Unless `--tier0-only` is set, runs Tier 1 lightweight VLM indexing on surviving clips (incrementally skipping cached entries unless `--force`).
+- Unless `--basic` is set, runs Tier 1 lightweight VLM indexing on surviving clips (incrementally skipping cached entries unless `--refresh`).
 - Writes `catalog.json` and renders a self-contained static `review.html` gallery (thumbnails, defect badges, duplicate group comparison, titles, descriptions, tags).
 
 ### 7.2 `reachreel pick`
@@ -264,7 +264,7 @@ reachreel pick <catalog_dir> \
   [--name sunset_broll] \
   [--source-root <dir>] \
   [--symlink-to <dir> | --copy-to <dir>] \
-  [--export-edit <dir> [--format mp4|mov]] \
+  [--export-for-editing <dir> [--format mp4|mov]] \
   [-q | --quiet] \
   [--json]
 ```
@@ -277,7 +277,7 @@ Behavior:
 - Supports four handoff targets:
   1. **Offline visual review**: inspect `review.html` in any browser.
   2. **Folder handoff**: `--symlink-to <dir>` (zero extra disk space on local volumes) or `--copy-to <dir>` (copies only selected winners off an external SD card/SSD; supports `--source-root <dir>` relink when drive paths change).
-  3. **NLE handoff**: `--export-edit <dir>` reuses `media/edit_export.py` to export a unified editing bundle (Premiere Pro / DaVinci Resolve XML, FCPXML, and Jianying/CapCut assets, with optional `--format mp4|mov`).
+  3. **NLE handoff**: `--export-for-editing <dir>` reuses `media/edit_export.py` to export a unified editing bundle (Premiere Pro / DaVinci Resolve XML, FCPXML, and Jianying/CapCut assets, with optional `--format mp4|mov`). Clip filenames combine selection order and the catalog source name, for example `clips/0001_Dunes.mp4`. The timelines and bundle manifest reference the actual files.
   4. **ReachReel production handoff**: feed selected clips directly into `reachreel analyze` or `reachreel run` (Tier 2).
 
 Named selections store item identities, source bounds, filters, and reasons under `selections/`. A catalog writer holds an advisory lock during updates. Scan also checks that the catalog JSON was not edited during analysis before replacing it.
@@ -303,16 +303,16 @@ The design preserves ReachReel's strict one-way dependency graph (`cli -> pipeli
 
 ### Phase A — Shared CLI output & confirmation convention ([Development §5.12](DEVELOPMENT.md))
 
-- Unify `analyze` and `run` onto the shared output-directory resolution (`--out <exact_dir>` | `--work-root <parent_root>` > explicit `config.toml` `work_root` > `<CWD>/output/...` with TTY `Y/n` prompt and output-inside-source `[y/N]` guard), migrating legacy `--workdir` / root-scoped `--out` with explicit notes in `CHANGELOG.md`, `USER_GUIDE.md`, and `CONFIGURATION.md`.
+- Unify `analyze` and `run` onto the shared output-directory resolution (`--work-root <parent_root>` > explicit `config.toml` `work_root` > `<CWD>/output/...` with TTY `Y/n` prompt and output-inside-source `[y/N]` guard). Pass an existing work directory directly to `run` or `analyze`. Document the migration from `--workdir` and `--out` in `CHANGELOG.md`, `USER_GUIDE.md`, and `CONFIGURATION.md`.
 - Add `-y/--yes` and global `-q/--quiet`.
-- **Verification**: unit tests covering interactive TTY confirmation, non-TTY non-blocking behavior, `--json`, `--out`/`--work-root` bypass and mutual exclusion, explicit `config.toml` bypass, inside-source warning, and unwritable parent error.
+- **Verification** covers interactive TTY confirmation, non-TTY non-blocking behavior, `--json`, explicit root overrides, the inside-source warning for default destinations, and errors for unwritable parents. Catalog discovery also excludes the output directory when `--work-root` points to the source directory.
 
 ### Phase B — MVP 1: `reachreel scan` (Tier 0 + Tier 1 + `review.html`)
 
 - Implement `domain/catalog.py`, `media/inspect.py`, lightweight VLM `skim_clip()` + bilingual prompt packs, `pipeline/catalog.py`, and `reachreel scan`.
 - Support mixed photo/video folders, Live Photo companion detection, repeated-take grouping, shared `video_key` caching, and static `review.html`.
 - **Verification**:
-  - Deterministic unit tests on generated fixtures (blurry vs sharp, black/static clip, short tap, Live Photo pairing, duplicate group ranking, path traversal rejection, incremental cache reuse after rename, `user_curation` preservation on `--force`).
+  - Deterministic unit tests on generated fixtures (blurry vs sharp, black/static clip, short tap, Live Photo pairing, duplicate group ranking, path traversal rejection, incremental cache reuse after rename, `user_curation` preservation on `--refresh`).
   - Real-world mixed folder acceptance run (verifying read-only source integrity, speed per clip, and zero crashes on mixed media).
 
 ### Phase C — MVP 2: `reachreel pick` and downstream handoff
@@ -324,4 +324,4 @@ The design preserves ReachReel's strict one-way dependency graph (`cli -> pipeli
 
 - Photo/image curation (`media_type: "image"`) for cover selection and photo-set generation.
 - Optional local multimodal embedding index (CLIP/SigLIP) for instant semantic retrieval across 1,000+ clip libraries.
-- Interactive catalog browser and one-click curation inside `reachreel serve` ([DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md)).
+- Interactive catalog browser and one-click curation inside `reachreel studio` ([DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md)).

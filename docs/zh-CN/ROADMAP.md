@@ -25,7 +25,7 @@
 - 硬字幕 / 软字幕；
 - 横屏 1080p、竖屏 1080×1920；
 - 缓存复用、manifest、基础 doctor、单元测试；
-- 阶段级命令：`script` / `tts` / `subtitle` / `mix` / `render` / `qa`；
+- 阶段级命令：`script` / `voiceover` / `subtitle` / `mix` / `render` / `check-video`；
 - QA 闸门：流/时长/响度/真峰值/削波/黑帧/冻结帧（静态长镜头已调优）/字幕像素超框/旁白与字幕逐句偏差/旁白速度；阈值可配置。
 
 已在两条真实素材上验证：
@@ -37,14 +37,14 @@
 
 ## 0.1 最近完成
 
-- **P0-2 阶段级命令（已完成）**。`run --only vlm,script` 保存工作目录并回显 `script.json`，随后可用独立的 `tts` 命令接续。显式配置字段和命令行参数可以覆盖保存的设置。
-- **P0-5 QA 闸门（已完成）**：`reachreel qa`，输出 `qa.json`；`run` 默认自动执行；`--strict` 警告也失败。新增字幕像素超框、旁白/字幕逐句偏差、`astats` 削波检查、`[qa]` 阈值配置、静态长镜头冻结误报调优。
+- **P0-2 阶段级命令（已完成）**。`run --only vlm,script` 保存工作目录并回显 `script.json`，随后可用独立的 `voiceover` 命令接续。显式配置字段和命令行参数可以覆盖保存的设置。
+- **P0-5 QA 闸门（已完成）**：`reachreel check-video`，输出 `qa.json`；`run` 默认自动执行；`--fail-on-warning` 警告也失败。新增字幕像素超框、旁白/字幕逐句偏差、`astats` 削波检查、`[qa]` 阈值配置、静态长镜头冻结误报调优。
 - **字幕布局（已完成）**：硬字幕改为 `subtitles.ass`，`PlayRes` 等于输出分辨率，`subtitle_size` / 边距按真实像素；竖屏超框问题已修复。
 - **P0-1 旋转元数据（已完成）**：显示/编码宽高分离，并补齐旋转测试。
 - **P0-3 重试与 quality flags（已完成）**：VLM/LLM/TTS/Whisper 重试或回退，降级写入 `manifest.quality_flags`。
 - **P0-8 BGM 元数据（已完成）**：`inputs/bgm/manifest.json`、`manifest.bgm_metadata`、`reachreel licenses`。
 - **P0-4 字幕安全区（已完成）**：平台预设、标点/单词断句、按停顿加权的时间分配、硬性行数/字数约束。
-- **P0-7 跨工作目录缓存（已完成）**。VLM 在续跑时重试失败的镜头，`--force` 跳过本地及共享缓存的读取。TTS 按内容缓存成功合成的音频。
+- **P0-7 跨工作目录缓存（已完成）**。VLM 在续跑时重试失败的镜头，`run --rebuild` / `analyze --refresh` 跳过本地及共享缓存的读取。TTS 按内容缓存成功合成的音频。
 - **P0-9 macOS 部分（已完成）**：UTF-8 子进程、`platformdirs` 缓存、`doctor --json`、中文/空格路径集成 smoke。
 - **P1-3 人工确认闸门（已完成）**：`--review-script` 生成 `script.md` 并在 TTS 前停下。
 - **P1-4 音频（已完成）**：两遍 `loudnorm`（失败回退单遍）和 BGM 结尾淡出。
@@ -68,18 +68,18 @@
 ### P0-2 阶段级命令（已完成）
 
 ```bash
-reachreel script   output/xxx
-reachreel tts      output/xxx
-reachreel subtitle output/xxx
-reachreel mix      output/xxx
-reachreel render   output/xxx
-reachreel qa       output/xxx
+reachreel script      output/xxx
+reachreel voiceover   output/xxx
+reachreel subtitle    output/xxx
+reachreel mix         output/xxx
+reachreel render      output/xxx
+reachreel check-video output/xxx
 
-reachreel run video.mp4 --out output/xxx --only vlm,script
-reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
+reachreel run output/xxx --only vlm,script
+reachreel run output/xxx --only vlm,script --dry-run
 ```
 
-`--only` 支持 `probe` / `vlm`（`analyze`）/ `script` / `tts` / `subtitles`（`subtitle`）/ `mix` / `render` / `qa`，按流水线顺序执行；依赖缺失时会给出下一步命令。`--dry-run` 只读取 `ffprobe` 和现有缓存状态，不调用模型、不写文件。
+`--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render` 和 `check-video`。选中的阶段按流水线顺序执行，缺少输入时会提示补跑命令。`--dry-run` 只读取探测信息和缓存状态，不调用模型或写入文件。
 
 **验收**：改文案不必重跑 VLM；改字幕不必重跑 TTS；每步可单独重试。已通过。
 
@@ -115,8 +115,8 @@ reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
 - 旁白与字幕逐句文本/时间偏差；
 - 旁白速度、旁白结束位置；
 - BGM 文件、硬/软字幕模式；
-- 输出 `qa.json`；`run` 默认执行；`qa --strict` 警告也失败；
-- 阈值通过 `[qa]` 配置；`qa --config` 可覆盖；`qa.json` 记录实际阈值。
+- 输出 `qa.json`；`run` 默认执行；`check-video --fail-on-warning` 警告也失败；
+- 阈值通过 `[qa]` 配置；`check-video --config` 可覆盖；`qa.json` 记录实际阈值。
 
 **验收**：好片返回 0，坏片能定位到具体检查项；阈值调参不再改代码。
 
@@ -127,9 +127,9 @@ reachreel run video.mp4 --out output/xxx --only vlm,script --dry-run
 - 时间轴边界测试：空列表、无场景、未知场景 id、旁白超长只告警不抛异常、片段短于 `tail_padding`、以及不需要加速的情况；真实 `atempo` 改名与时长缩短由 `tests/integration/test_timeline.py` 覆盖；
 - 混音 filter graph 单元测试：`mix_filter_graph()` 抽成纯字符串拼接，覆盖仅旁白、仅环境音、仅 BGM、双路侧链、环境音音量为 0、压低比上下限；
 - `render` 复用 manifest 设置：覆盖 `_workdir_context` 的合并顺序，并断言 CLI 参数仍然优先；
-- 阶段命令 smoke test：smoke 链路在中文/空格路径上分步跑 `tts` / `subtitle` / `mix` / `render` / `qa` / `licenses`；
+- 阶段命令 smoke test：smoke 链路在中文/空格路径上分步跑 `voiceover` / `subtitle` / `mix` / `render` / `check-video` / `licenses`；
 - QA SRT 解析/退出码测试，以及 QA 阈值、astats 解析、字幕边距、逐句对齐、`--only` 解析测试；
-- `run --only` 复用 smoke：`tests/integration/test_smoke.py::OnlyReuseTest` 对比 `scenes.json` / `narration.wav` / `subtitles.srt` 的哈希，证明 `--only tts`、`--only mix,render`、`--only qa` 都不会重跑前面的阶段；
+- `run --only` 复用测试（`tests/integration/test_smoke.py::OnlyReuseTest`）对比只运行 `voiceover`、`mix,render` 或 `check-video` 前后的 `scenes.json`、`narration.wav` 和 `subtitles.srt` 哈希。
 - 无音轨 / 单声道 / 5.1 的探测层（`probe_video` 报 0 / 1 / 6 声道）与旋转端到端（用 `-display_rotation` 写入 90° / 180° / 270°，断言编码尺寸与显示尺寸）；
 - GitHub Actions 在 macOS 上执行 lint、单元测试和无需模型的集成测试，覆盖续跑、镜头、时间轴和剪辑导出。
 
@@ -168,7 +168,7 @@ Windows/桌面端待做：
 - FFmpeg 探测优先使用应用自带二进制；
 - 用跨平台 TTS/ASR 替换 MLX（P2-1）。
 
-**验收**：非 ASCII 文件名与含空格路径在三个平台都能跑到 `final.mp4`。macOS 已通过；Windows 等 P2-1。
+**验收**：非 ASCII 文件名与含空格路径在三个平台都能跑到 `<source_stem>_narrated.mp4`。macOS 已通过；Windows 等 P2-1。
 
 ### P0-10 代码语言与字符串外置（面板之前必须完成）
 
@@ -181,7 +181,7 @@ Windows/桌面端待做：
 
 详见 [LOCALIZATION.md §4](LOCALIZATION.md)（分流表 / 迁移步骤 / banner / 同步规则 / CI / 工作量）。
 
-**验收**：`--lang en` 与 `--lang zh-CN` 下 `doctor` / 错误提示 / 面板文案各自正确；两份 catalog key 一致。
+**验收**：`--ui-language en` 与 `--ui-language zh-CN` 下 `doctor` / 错误提示 / 面板文案各自正确；两份 catalog key 一致。
 
 ---
 
@@ -234,7 +234,7 @@ Windows/桌面端待做：
 ### P1-5 字幕升级
 
 - 已完成：竖屏/横屏安全区预设（`subtitle_preset`）；
-- 已完成：默认改为白字 + 黑描边（`subtitle_render = "outline"`、`subtitle_outline`），旧的半透明底色块保留为 `box`（可配 `subtitle_box_padding`），另提供纯白字 `none`；
+- 已完成：默认改为白字 + 黑描边（`subtitle_render = "outline"`、`subtitle_outline`），旧的半透明底色块可选 `background`（可配 `subtitle_box_padding`），另提供纯白字 `plain`；
 - 逐字/逐词高亮（卡拉 OK）；
 - 双语字幕；
 - 字幕模板：底部条、顶部标题、人物名牌；
@@ -249,7 +249,7 @@ Windows/桌面端待做：
 - 竖屏智能重构图（人脸/主体跟踪）；
 - 片头/片尾/标题卡/进度条；
 - 转场（淡入淡出、交叉溶解）；
-- 已完成。使用 `reachreel package` 从保留的原片画面导出封面。
+- 已完成。使用 `reachreel prepare-post` 从保留的原片画面导出封面。
 - 多平台母版预设（抖音/小红书/B站/YouTube）。
 
 ### P1-7 批量、素材整理与项目管理
@@ -277,7 +277,7 @@ Windows/桌面端待做：
 
 ### P2-2 图形界面
 
-**已定方案：本地服务（`reachreel serve`）+ 浏览器面板**，后期用 Tauri 外壳复用同一前端。
+**已定方案：本地服务（`reachreel studio`）+ 浏览器面板**，后期用 Tauri 外壳复用同一前端。
 完整的任务模型、事件协议、API 契约与 v1 范围见 [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md)。
 不要用 Gradio/Streamlit，也不要做时间线编辑器。
 
@@ -309,7 +309,7 @@ Windows/桌面端待做：
 
 - 导出到剪映/CapCut 草稿；
 - 直接发布到 YouTube/B站/抖音（需用户授权）；
-- 已完成。通过 `reachreel package` 或 `run --package` 生成备选标题和简介。
+- 已完成。通过 `reachreel prepare-post` 或 `run --prepare-post` 生成备选标题和简介。
 - 生成标签，并用精选静帧制作图集。
 
 `reachreel export` 已提供剪辑素材包，包含 Premiere Pro / DaVinci Resolve XML 与 FCPXML 时间线，以及可在剪映和 CapCut 中分别导入的素材和字幕。

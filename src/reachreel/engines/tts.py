@@ -533,7 +533,7 @@ class Qwen3TTSEngine:
         if tts_model_type == "voice_design":
             if not active_instruct:
                 raise RuntimeError(
-                    "Qwen3 VoiceDesign model requires tts_instruct (--tts-instruct) "
+                    "Qwen3 VoiceDesign model requires tts_instruct (--voice-instructions) "
                     "describing the desired voice"
                 )
             kwargs["instruct"] = active_instruct
@@ -561,7 +561,7 @@ class Qwen3TTSEngine:
             ref_raw = self.settings.tts_ref_audio.strip()
             if not ref_raw:
                 raise RuntimeError(
-                    "Qwen3 Base model requires tts_ref_audio (--tts-ref-audio) for voice cloning; "
+                    "Qwen3 Base model requires tts_ref_audio (--voice-reference-audio) for voice cloning; "
                     "or use a CustomVoice model such as mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit"
                 )
             ref_path = validate_ref_audio(ref_raw)

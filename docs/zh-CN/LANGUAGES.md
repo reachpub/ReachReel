@@ -32,10 +32,14 @@
 
 规则：
 
-1. 显式设置优先；未设置时，`tts_language` 与 `asr_language` 跟随
-   `content_language` 的主语言子标签。
-2. `tts_language` 必须与所选音色的语言一致。不一致按错误处理，因为音频照样会生成、
-   QA 照样通过，只是听起来是错的。
+1. `--language zh` 或 `--language en` 会设置 `ui_language` 和
+   `content_language`，并清空固定的 `tts_language`，让配音跟随成片语言。
+   单独设置的 `--ui-language`、`--content-language` 和 `--voice-language` 优先。
+   未设置的 `asr_language` 也跟随 `content_language`。运行对应命令的
+   `--help` 可以查看它支持哪些语言参数。
+2. Kokoro 音色必须与实际配音语言一致。配音语言变化时，会清除低优先级设置中
+   不兼容的音色，以便选用匹配的默认音色。与语言在同一优先级显式设置的
+   音色会在合成时校验。
 3. `asr_language` 只是**转写**提示，不决定输出语言：它只影响时间对齐，因此在配音
    语言与稿子语言不同时可以单独设置。
 

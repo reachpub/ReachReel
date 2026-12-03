@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+### 变更
+
+- CLI 破坏性变更。将 `export --out` 改为 `export --output-dir`。在 `voices --preview` 和 `licenses` 中，将 `--out` 改为 `--output-file`。将 `pick --export-edit` 改为 `pick --export-for-editing`。
+- CLI 破坏性变更。将 `--bgm`、`--bgm-dir`、`--bgm-fade` 和 `--no-bgm` 分别改为 `--background-music`、`--background-music-dir`、`--background-music-fade-out` 和 `--no-background-music`。混音时，将 `--bgm-volume`、`--bgm-duck-db`、`--ambient-volume` 和 `--ambient-duck-db` 分别改为 `--background-music-volume`、`--background-music-reduction`、`--original-audio-volume` 和 `--original-audio-reduction`。原有数值可以直接沿用。
+- CLI 破坏性变更。在 `run`、`resume`、`edit` 和 `import` 中，将 `--no-qa` 改为 `--skip-video-check`。
+- CLI 破坏性变更。将 `edit --disable` 改为 `edit --skip-segment`，将 `--enable` 改为 `--restore-segment`，将 `--clear-audio-override` 改为 `--use-generated-voiceover`，用于把该段导入的录音切回自动配音。复用 `cuts.json` 时，将 `import --cuts` 改为 `import --cut-list`。
+- CLI 破坏性变更。用 `reachreel check-video` 检查成片，用 `reachreel studio --open` 打开剪辑面板，用 `reachreel prepare-post` 生成封面、备选标题和简介，分别取代 `qa`、`serve` 和 `package`。将 `run --package` 改为 `run --prepare-post`，将 `qa --strict` 和其他命令的 `--qa-strict` 统一改用 `--fail-on-warning`。旧命令和参数已移除。
+- `edit` 和 `import` 默认使用任务已保存的旁白与配音语言。请移除这两条命令中的 `--language`、`--content-language` 和 `--voice-language`，用 `--ui-language` 切换终端提示语言。更新成片时，两条命令都会应用 `--cache-dir` 和 `--no-cache`。
+- CLI 破坏性变更。`edit` 和 `evidence` 中的 `--cut-preview` 改为 `--cut-suggestions-file`。`edit --trim-black` 改为 `edit --trim-black-edges`，`import --segment-audio` 改为 `import --narration-segment-audio`。
+- CLI 破坏性变更。用 `reachreel edit` 取代 `reachreel tune`。原来的 `--segment`、`--start`、`--speed`、`--instruct` 和 `--gain-db`，分别改用 `--narration-segment`、`--segment-start`、`--voice-speed`、`--voice-instructions` 和 `--voice-volume-db`。用 `--remove-ranges` 和 `--keep-ranges` 取代 `--cut` 和 `--keep`。
+- CLI 破坏性变更。原来用 `tune --apply` 或 `import --resume` 出片的命令，现在分别用 `edit --update-video` 和 `import --update-video`。两条命令默认把修改保存到任务，加上 `--update-video` 才生成更新后的成片。用 `import --narration-audio` 取代 `import --narration`。
+- CLI 破坏性变更。将 `--tts-pitch`、`--tts-volume` 改为 `--voice-pitch`、`--voice-volume`。将 `--tts-ref-audio`、`--tts-ref-text` 改为 `--voice-reference-audio`、`--voice-reference-text`。
+- CLI 破坏性变更。用 `reachreel voiceover` 取代 `reachreel tts`。`run --only` 的阶段列表用 `voiceover` 取代 `tts` 或 `timeline`。用 `--voice-speed` 取代 `--tts-speed`，用 `--voice-instructions` 取代 `--tts-instruct`。
+- CLI 破坏性变更。用 `--voice-engine` 取代 `--tts`。导出剪辑素材时，用 `--split-narration` 取代 `--narration-mode segments`，把旁白放成可独立移动的片段。旧命令中的 `--narration-mode track` 直接省略，默认使用整条旁白。
+- CLI 破坏性变更。用 `--language zh` 或 `--language en` 一起设置界面和成片语言，配音跟随成片语言。将 `--lang` 改为 `--ui-language`，将 `--tts-language` 改为 `--voice-language`。安装脚本中的 `--lang` 和 `--content-lang` 分别改为 `--ui-language` 和 `--content-language`。
+- 阶段命令的帮助只列出该命令实际使用的参数。配音参数改用 `run` 或 `voiceover`，字幕识别参数改用 `run` 或 `subtitle`。用 `--ui-language` 切换 `status` 等工具命令的终端提示语言。
+- 用 `run --only check-video` 检查成片。终端阶段列表使用 `voiceover`、`check-video` 等命令名。用 `edit -s` 选中旁白段落，用 `edit -u` 或 `import -u` 更新成片。
+- 切换配音语言时，若低优先级设置中的 Kokoro 音色不兼容，会改用匹配的默认音色。Studio 支持 `background` 和 `plain` 字幕样式。
+- CLI 破坏性变更。用 `--video-context`、`--narration-style`、`--narration-preset`、`--narration-amount` 分别取代 `--brief`、`--style`、`--style-preset`、`--density`。
+- CLI 破坏性变更。用 `--subtitle-timing speech` 或 `--subtitle-timing segments` 分别取代 `--asr mlx-whisper` 和 `--asr none`。用 `--subtitle-chars-per-line`、`--subtitle-margin-bottom`、`--subtitle-background-padding` 分别取代 `--subtitle-chars`、`--subtitle-margin-v`、`--subtitle-box-padding`。
+- CLI 破坏性变更。用 `run --rebuild`、`analyze --refresh`、`scan --refresh` 取代各命令的 `--force`。用 `run --redo-scenes-and-script` 取代 `run --no-resume`。
+- 字幕 CLI 破坏性变更。用 `--subtitle-mode selectable` 取代 `--no-burn`，让观众在播放器里开关字幕。选择 `always-on` 可将字幕固定在画面上。用 `--subtitle-style` 取代 `--subtitle-render`，原来的 `box` 和 `none` 分别改为 `background` 和 `plain`。
+- CLI 破坏性变更。用 `scan --basic` 取代 `scan --tier0-only`，执行基础扫描。用 `export --overwrite` 取代 `export --force`，替换已有剪辑素材包。
+- 成片自动命名为 `<源文件名>_narrated.mp4`，批量导出的剪辑素材自动命名为 `<序号>_<源文件名>.<格式>`。从任务或剪辑素材包的清单读取实际路径。已有任务可继续读取 `final.mp4`。
+- `run`、`analyze` 和 `scan` 的破坏性变更。新建任务或索引时，用 `--work-root` 指定父目录，由命令自动命名子目录。重跑任务时，把已有工作目录直接传给 `run` 或 `analyze`。移除这三个命令的 `--out` 和 `run`、`analyze` 的旧别名 `--workdir`。脚本可从 `--json` 返回中读取 `workdir` 或 `catalog_dir`。
+- `scan --in-place` 的破坏性变更。用 `--work-root` 在素材盘上的 `catalogs/<source_name>/` 保存索引。复扫前将旧版 `.reachreel/` 索引移到该路径即可保留已有标注。
+
 ## [0.7.0] - 2026-12-02
 
 ### 新增

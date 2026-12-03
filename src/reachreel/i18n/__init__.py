@@ -37,7 +37,7 @@ def negotiate_language(
     explicit: str | None = None,
     config_language: str | None = None,
 ) -> str:
-    """Resolve UI language: --lang > REACHREEL_LANG > config > LANG/LC_ALL."""
+    """Resolve UI language from CLI, environment, config, or system locale."""
     for candidate in (
         explicit,
         os.environ.get("REACHREEL_LANG"),

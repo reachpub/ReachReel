@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from ..pipeline.orchestrator import STAGE_ORDER, workdir_status
+from ..pipeline.orchestrator import STAGE_ORDER
 
 STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     "probe": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
@@ -254,25 +254,24 @@ class JobRunner:
         return event
 
     def _build_stage_command(self, item: _QueuedRun, stage: str) -> list[str]:
-        cmd = [sys.executable, "-m", "reachreel", "--lang", "en"]
+        cmd = [sys.executable, "-m", "reachreel", "--ui-language", "en"]
         cfg = ["--config", str(item.config_path)] if item.config_path else []
         if stage == "vlm":
-            report = workdir_status(item.workdir)
-            video_path = report["video"].get("path") or ""
-            return [*cmd, "analyze", str(video_path), "--out", str(item.workdir), *cfg]
+            return [*cmd, "analyze", str(item.workdir), *cfg]
         if stage == "script":
             return [*cmd, "script", str(item.workdir), *cfg]
         if stage == "tts":
-            return [*cmd, "tts", str(item.workdir), *cfg]
+            return [*cmd, "voiceover", str(item.workdir), *cfg]
         if stage == "subtitles":
-            return [*cmd, "subtitle", str(item.workdir), "--asr", item.asr_engine, *cfg]
+            timing = "segments" if item.asr_engine == "none" else "speech"
+            return [*cmd, "subtitle", str(item.workdir), "--subtitle-timing", timing, *cfg]
         if stage == "mix":
             return [*cmd, "mix", str(item.workdir), *cfg]
         if stage == "render":
             return [*cmd, "render", str(item.workdir), *cfg]
         if stage == "qa":
-            extra = ["--strict"] if item.qa_strict else []
-            return [*cmd, "qa", str(item.workdir), *cfg, *extra]
+            extra = ["--fail-on-warning"] if item.qa_strict else []
+            return [*cmd, "check-video", str(item.workdir), *cfg, *extra]
         raise ValueError(f"Unsupported stage for studio execution: {stage}")
 
     def _loop(self) -> None:

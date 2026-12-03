@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
@@ -372,9 +373,10 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
 
     def test_interaction_replay_runs_analysis_and_script_without_requesting_trims(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
-            with patch("scripts.analyze_benchmark.run", return_value=CompletedProcess([], 0, "{}", "")) as command:
-                replay({"kind": "interaction", "source": Path("cup.mp4")}, Path(folder) / "cup",
-                       package_root=Path(folder))
+            case = Path(folder) / "cup"
+            report = json.dumps({"workdir": str(case / "cup_20261203_123456")})
+            with patch("scripts.analyze_benchmark.run", return_value=CompletedProcess([], 0, report, "")) as command:
+                replay({"kind": "interaction", "source": Path("cup.mp4")}, case, package_root=Path(folder))
             args = [call.args[0][3:] for call in command.call_args_list]
             self.assertEqual([build_parser().parse_args(row).command for row in args], ["analyze", "script"])
             self.assertNotIn("--suggest-cuts", args[0])
@@ -599,7 +601,15 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
             package.mkdir(parents=True)
             (package / "__init__.py").touch()
             module = package / "__main__.py"
-            module.write_text('print("frozen version")\n', encoding="utf-8")
+            module.write_text(
+                'import json, sys\n'
+                'from pathlib import Path\n'
+                'report = {"version": "frozen version"}\n'
+                'if "--work-root" in sys.argv:\n'
+                '    report["workdir"] = str(Path(sys.argv[sys.argv.index("--work-root") + 1]) / "job")\n'
+                'print(json.dumps(report))\n',
+                encoding="utf-8",
+            )
             output = root / "run"
             output.mkdir()
             snapshot, revision = freeze(package, output)
@@ -607,22 +617,28 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
             case = output / "case"
             replay({"source": Path("video.mp4")}, case, package_root=snapshot)
             for stage in ("analyze", "script", "preview"):
-                self.assertEqual((case / f"{stage}.json").read_text().strip(), "frozen version")
+                self.assertEqual(read_json(case / f"{stage}.json")["version"], "frozen version")
             self.assertEqual(analyze_benchmark.package_revision(snapshot / "reachreel"), revision)
 
     def test_replay_commands_use_the_public_cli_with_case_config(self) -> None:
         def parse_command(command: list[str], **options) -> CompletedProcess[str]:
             try:
-                build_parser().parse_args(command[3:])
+                args = build_parser().parse_args(command[3:])
             except SystemExit as exc:
                 self.fail(f"Invalid benchmark command {command[3:]}: {exc}")
+            if args.command == "analyze":
+                self.assertEqual(Path(args.work_root), case)
+                return CompletedProcess(command, 0, json.dumps({"workdir": str(job)}), "")
+            self.assertEqual(Path(args.workdir), job.resolve())
             return CompletedProcess(command, 0, "{}", "")
 
         with tempfile.TemporaryDirectory() as folder:
+            case = Path(folder) / "case"
+            job = case / "video_20261203_123456"
             with patch("scripts.analyze_benchmark.run", side_effect=parse_command) as run_command:
                 replay(
                     {"source": Path("video.mp4"), "config": Path("bench.toml")},
-                    Path(folder) / "case",
+                    case,
                     package_root=Path(folder),
                 )
             self.assertEqual(run_command.call_count, 3)

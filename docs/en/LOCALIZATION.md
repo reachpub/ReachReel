@@ -64,7 +64,7 @@ The value of this rule: it prevents new code from continuing to introduce Chines
 1. **Externalize strings**; do not concatenate Chinese/English in business code;
 2. **Events and errors carry "code + params"**, not just a rendered sentence (see §3.4);
 3. **Logs default to English**; the panel renders them in the client language;
-4. Language negotiation order: `--lang` > `REACHREEL_LANG` > `config.ui_language` > `LANG`/`LC_ALL` > `en`.
+4. UI language precedence is `--ui-language` > `--language` > `REACHREEL_LANG` > `config.ui_language` > `LC_ALL` > `LANG` > `en`.
 
 Current coverage: CLI help, common errors, stage labels, dry-run output, the QA report, `review.md`, and `doctor` labels are bilingual; log messages remain canonical English.
 
@@ -104,11 +104,11 @@ Migrate to `.po` once there are enough contributors to need Poedit/Weblate; the 
 ### 3.3 CLI
 
 ```bash
-reachreel --lang zh-CN run video.mp4
+reachreel run video.mp4 --language en --ui-language zh
 reachreel doctor --json          # structure is language-independent; the panel renders it itself
 ```
 
-All `help=` in `argparse` goes through `t()`; `--lang` is a global option (parsed once before the `ArgumentParser`).
+All `help=` in `argparse` goes through `t()`. The CLI reads `--ui-language` and `--language` before building the parser so they also localize help and ReachReel's argument validation messages.
 
 ### 3.4 Events and errors: carry a code, not a finished sentence
 
@@ -385,7 +385,7 @@ P2 (after the v1 panel ships)
 
 ## 7. Acceptance
 
-- [ ] `reachreel --lang en doctor` and `--lang zh-CN doctor` produce the same structure, each in its own language
+- [ ] `reachreel --ui-language en doctor` and `reachreel --ui-language zh doctor` produce the same structure, each in its own language
 - [ ] After switching the panel language, historical job logs are re-rendered in the current language (because events store code+params)
 - [ ] `en.toml` and `zh-CN.toml` have exactly the same keys (CI assertion)
 - [ ] The source contains no CJK outside `locales/` and the prompt packs

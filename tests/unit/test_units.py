@@ -1996,7 +1996,7 @@ class UnitTests(unittest.TestCase):
 
             # Base cloning requires ref_audio.
             engine._model = FakeModel("base")
-            with self.assertRaisesRegex(RuntimeError, "Base model requires tts_ref_audio"):
+            with self.assertRaisesRegex(RuntimeError, r"Base model requires tts_ref_audio \(--voice-reference-audio\)"):
                 engine.synthesize("测试。", out)
 
             ref_wav = Path(tmp) / "ref.wav"
@@ -2053,20 +2053,20 @@ class UnitTests(unittest.TestCase):
             [
                 "run",
                 "clip.mp4",
-                "--style-preset",
+                "--narration-preset",
                 "casual",
-                "--style",
+                "--narration-style",
                 "朋友聊天",
                 "--no-oral-polish",
-                "--tts",
+                "--voice-engine",
                 "qwen3",
                 "--voice",
                 "Serena",
-                "--tts-speed",
+                "--voice-speed",
                 "0.95",
-                "--tts-instruct",
+                "--voice-instructions",
                 "自然放松",
-                "--tts-pitch",
+                "--voice-pitch",
                 "-1.0",
                 "--tts-seed",
                 "7",
@@ -2132,14 +2132,14 @@ class UnitTests(unittest.TestCase):
             )
             parser = build_parser()
             # Switching engine to qwen3 without --voice clears stale Kokoro voice.
-            tts_args = parser.parse_args(["tts", str(workdir), "--tts", "qwen3"])
+            tts_args = parser.parse_args(["voiceover", str(workdir), "--voice-engine", "qwen3"])
             _, tts_settings, _ = _workdir_context(workdir, tts_args, parser)
             self.assertEqual(tts_settings.tts_engine, "qwen3")
             self.assertEqual(tts_settings.voice, "")
             self.assertEqual(tts_settings.resolved_voice(), "Serena")
 
-            # Passing --style-preset without --style clears stale custom style from manifest.
-            script_args = parser.parse_args(["script", str(workdir), "--style-preset", "oral"])
+            # Passing --narration-preset without --narration-style clears stale custom style from manifest.
+            script_args = parser.parse_args(["script", str(workdir), "--narration-preset", "oral"])
             _, script_settings, _ = _workdir_context(workdir, script_args, parser)
             self.assertEqual(script_settings.style_preset, "oral")
             self.assertEqual(script_settings.style, "")

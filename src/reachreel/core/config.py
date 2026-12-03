@@ -14,6 +14,7 @@ from ..languages import (
     LanguageProfile,
     normalize_tag,
     profile_for,
+    require_voice_match,
     resolve_asr_language,
 )
 from ..prompts import load_prompt
@@ -234,6 +235,7 @@ class Settings:
                 value = public_ollama_url(value)
             if key in valid and value is not None:
                 setattr(settings, key, value)
+        settings.content_language = normalize_content_language(settings.content_language)
         cli = {
             key: value for key, value in (overrides or {}).items()
             if key in valid and value is not None
@@ -242,6 +244,7 @@ class Settings:
             # A new selector resets its dependent override from lower-priority layers.
             current_engine = str(settings.tts_engine or "kokoro").strip().lower()
             engine = str(layer.get("tts_engine", current_engine) or "kokoro").strip().lower()
+            current_voice_profile = settings._voice_profile()
             if "voice" not in layer and (
                 engine != current_engine or (engine == "qwen3" and layer.get("tts_ref_audio"))
             ):
@@ -251,9 +254,20 @@ class Settings:
             if "bgm_dir" in layer and "bgm_file" not in layer:
                 settings.bgm_file = ""
             for key, value in layer.items():
+                if key == "content_language":
+                    value = normalize_content_language(value)
                 setattr(settings, key, value)
+            if (
+                engine == "kokoro" and settings.voice and "voice" not in layer
+                and ("content_language" in layer or "tts_language" in layer)
+            ):
+                profile = settings._voice_profile()
+                if profile != current_voice_profile:
+                    try:
+                        require_voice_match(profile, settings.voice)
+                    except ValueError:
+                        settings.voice = ""
         settings.ui_language = normalize_language(settings.ui_language)
-        settings.content_language = normalize_content_language(settings.content_language)
         if settings.cut_completion not in CUT_COMPLETIONS:
             raise ValueError("cut_completion must be auto, blade_clear, or piece_separated")
         settings.style_preset = normalize_style_preset(settings.style_preset)
@@ -406,8 +420,8 @@ def normalize_subtitle_preset(value: str | None) -> str:
 SUBTITLE_RENDER_MODES = ("outline", "box", "none")
 
 
-def normalize_subtitle_render(value: str | None) -> str:
-    """Normalize the subtitle render mode; anything unknown means ``outline``."""
+def normalize_subtitle_render(value: str | None, *, strict: bool = False) -> str:
+    """Normalize subtitle render aliases to the modes used by the renderer."""
     mode = str(value or "").strip().lower()
     if mode in {"stroke", "border", "outlined"}:
         mode = "outline"
@@ -415,7 +429,11 @@ def normalize_subtitle_render(value: str | None) -> str:
         mode = "box"
     if mode in {"plain", "bare", "no_outline", "no-outline"}:
         mode = "none"
-    return mode if mode in SUBTITLE_RENDER_MODES else "outline"
+    if mode in SUBTITLE_RENDER_MODES:
+        return mode
+    if strict:
+        raise ValueError(f"Unsupported subtitle_render: {mode!r}")
+    return "outline"
 
 
 def public_ollama_url(value: object) -> str | None:

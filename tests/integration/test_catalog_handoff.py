@@ -36,9 +36,10 @@ class CatalogHandoffTests(unittest.TestCase):
                 "-f", "lavfi", "-i", "testsrc2=size=90x160:rate=30:duration=2",
                 "-f", "lavfi", "-i", "sine=duration=2", "-pix_fmt", "yuv420p", second,
             ], timeout=20)
-            catalog = root / "catalog"
-            cli = [sys.executable, "-m", "reachreel", "--lang", "en"]
-            run([*cli, "scan", source, "--out", catalog, "--tier0-only", "--json"], timeout=20)
+            work_root = root / "output"
+            catalog = work_root / "catalogs" / source.name
+            cli = [sys.executable, "-m", "reachreel", "--ui-language", "en"]
+            run([*cli, "scan", source, "--work-root", work_root, "--basic", "--json"], timeout=20)
             remounted = source.rename(root / "new mount")
             renamed = (remounted / path.name).rename(remounted / "renamed.mov")
             saved = run([*cli, "pick", catalog, "--theme", "dunes", "--preset", "all",
@@ -53,12 +54,15 @@ class CatalogHandoffTests(unittest.TestCase):
             link = root / "links"
             base = [*cli, "pick", catalog, "--preset", "all", "--source-root", remounted, "--json"]
             run([*base, "--name", "editor", "--symlink-to", link,
-                 "--export-edit", output, "--format", "mov"], timeout=45)
+                 "--export-for-editing", output, "--format", "mov"], timeout=45)
             self.assertTrue((link / path.name).is_symlink())
             self.assertEqual((link / path.name).resolve(), renamed)
             self.assertEqual((link / "second/dunes.mp4").resolve(), remounted / "second/dunes.mp4")
             manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(len(manifest["clips"]), 2)
+            output_names = [Path(clip["file"]).stem for clip in manifest["clips"]]
+            self.assertEqual({name.partition("_")[2] for name in output_names}, {"Dunes", "dunes"})
+            self.assertEqual([Path(clip["file"]).name[:5] for clip in manifest["clips"]], ["0001_", "0002_"])
             self.assertNotIn("+37.3318", json.dumps(manifest))
             for clip in manifest["clips"]:
                 exported = ffprobe_json(output / clip["file"])
@@ -76,11 +80,11 @@ class CatalogHandoffTests(unittest.TestCase):
             copies = root / "copies"
             mp4 = root / "mp4 package"
             run([*base, "--name", "copies", "--copy-to", copies,
-                 "--export-edit", mp4, "--format", "mp4"], timeout=45)
+                 "--export-for-editing", mp4, "--format", "mp4"], timeout=45)
             self.assertFalse((copies / path.name).is_symlink())
             self.assertEqual((copies / path.name).read_bytes(), renamed.read_bytes())
             self.assertEqual((copies / "second/dunes.mp4").read_bytes(), (remounted / "second/dunes.mp4").read_bytes())
-            self.assertEqual(len(list((mp4 / "clips").glob("*.mp4"))), 2)
+            self.assertEqual({file.stem.partition("_")[2] for file in (mp4 / "clips").glob("*.mp4")}, {"Dunes", "dunes"})
 
 
 if __name__ == "__main__":

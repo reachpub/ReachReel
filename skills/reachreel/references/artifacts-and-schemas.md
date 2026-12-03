@@ -19,7 +19,7 @@ Every job lives in `<workdir>/` and is self-contained on disk:
 | `subtitles.ass` | `subtitles` | Styled libass subtitle file matching output pixel dimensions |
 | `bgm_loop.wav` | `mix` | Prepared BGM track looped/faded to video duration (when BGM is enabled) |
 | `mix.wav` | `mix` | Final mixed audio (narration + ducked ambient + ducked BGM + loudnorm) |
-| `final.mp4` | `render` | Rendered video with burned-in or soft subtitles |
+| `<source_stem>_narrated.mp4` | `render` | Rendered video with burned-in or soft subtitles |
 | `review.md` | `tts`..`render` | Post-synthesis narration placement review and shot-overflow notes |
 | `qa.json` | `qa` | Full post-render QA gate report and thresholds |
 | `edit/` | `export` | NLE editing bundle (video + audio tracks + SRT + FCPXML) |
@@ -59,7 +59,7 @@ Field notes:
 - `voice` (`str`, optional): Per-segment voice override (must match the active TTS engine).
 - `instruct` (`str`, optional): Per-segment emotion/delivery instruction for Qwen3 CustomVoice.
 - Leave `generation` untouched when editing `segments`; ReachReel compares `generation.segments_key` against the current `segments` hash to detect manual edits and preserve them on resume.
-- `content_language` must match `--content-language` (default `"zh"`). Changing language on a manually edited script intentionally errors until you run `reachreel script <workdir> --content-language <lang>`.
+- `content_language` must match the effective script language (default `"zh"`). When changing the language of a manually edited script, run `reachreel script <workdir> --content-language <lang>` to generate a new script.
 
 ## CLI `--json` contracts
 
@@ -95,7 +95,7 @@ Field notes:
     {"stage": "tts", "status": "stale", "artifact": ".../timeline.json", "exists": true},
     {"stage": "subtitles", "status": "ok", "artifact": ".../subtitles.srt", "exists": true},
     {"stage": "mix", "status": "ok", "artifact": ".../mix.wav", "exists": true},
-    {"stage": "render", "status": "ok", "artifact": ".../final.mp4", "exists": true},
+    {"stage": "render", "status": "ok", "artifact": ".../video_narrated.mp4", "exists": true},
     {"stage": "qa", "status": "stale", "artifact": ".../qa.json", "exists": true}
   ],
   "artifacts": {
@@ -110,7 +110,7 @@ Field notes:
     "stale": true
   },
   "next_stage": "tts",
-  "next_command": "reachreel tts /abs/path/to/job"
+  "next_command": "reachreel voiceover /abs/path/to/job"
 }
 ```
 
@@ -132,7 +132,7 @@ Returns a summary after execution (exit code `0` on success, `1` on runtime erro
 - On success or QA completion: `ok`, `exit_code`, `dry_run: false`, `workdir`, `video`, `output`, `stages_executed`, `review_script`, `burned_subtitles`, `artifacts`, `quality_flags`, `qa` (full QA report with `exit_code`, or `null`), `next_stage`, `next_command`.
 - On runtime error: `ok: false`, `exit_code: 1`, `dry_run`, `workdir`, `video`, `error`.
 
-### `reachreel doctor --json` and `reachreel qa <workdir> --json`
+### `reachreel doctor --json` and `reachreel check-video <workdir> --json`
 
 - `doctor --json`: `{ok: bool, checks: [{id, label, value, status, required, ok}]}`. Exit `0` when all required checks pass, `1` otherwise.
-- `qa --json`: `{workdir, output, summary: {pass, warn, fail}, thresholds, checks: [{id, status, message, details}]}`. Exit `0` on pass (or warn without `--strict`), `1` on fail (or warn with `--strict`).
+- `check-video --json`: `{workdir, output, summary: {pass, warn, fail}, thresholds, checks: [{id, status, message, details}]}`. Exit `0` on pass (or warn without `--fail-on-warning`), `1` on fail (or warn with `--fail-on-warning`).

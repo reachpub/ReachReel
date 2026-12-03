@@ -7,10 +7,11 @@ import tempfile
 import unittest
 import wave
 import xml.etree.ElementTree as ET
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+from reachreel.cli.contract import describe_cli
 from reachreel.cli.main import _overrides, build_parser, main
 from reachreel.core.config import Settings
 from reachreel.core.util import (
@@ -18,9 +19,12 @@ from reachreel.core.util import (
     display_width,
     find_ffmpeg,
     find_ffprobe,
+    media_filename,
     pad_display,
 )
 from reachreel.domain.models import NarrationSegment, Scene, VideoInfo
+from reachreel.i18n import current_language
+from reachreel.languages import resolve_tts_language
 from reachreel.media.edit_export import _timeline, _write_fcpxml, _write_xmeml
 from reachreel.media.scenes import save_scenes
 from reachreel.pipeline.orchestrator import Pipeline, doctor_report, workdir_status
@@ -122,6 +126,198 @@ class BinaryDiscoveryAndAlignmentTests(unittest.TestCase):
 
 
 class CliFlagsAndJsonPurityTests(unittest.TestCase):
+    def test_output_options_use_the_name_for_their_destination(self) -> None:
+        parser = build_parser()
+        for argv, option, retired in (
+            (["export", "job"], "--output-dir", "--out"),
+            (["voices", "--preview", "Serena"], "--output-file", "--out"),
+            (["licenses", "job"], "--output-file", "--out"),
+            (["pick", "catalog"], "--export-for-editing", "--export-edit"),
+        ):
+            with self.subTest(command=argv[0]):
+                parsed = parser.parse_args([*argv, option, "destination"])
+                self.assertEqual(getattr(parsed, option[2:].replace("-", "_")), Path("destination"))
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    parser.parse_args([*argv, retired, "destination"])
+                self.assertEqual(result.exception.code, 2)
+
+    def test_named_audio_options_update_the_existing_mix_settings(self) -> None:
+        parser = build_parser()
+        options = (
+            ("--background-music", "--bgm", "track.mp3", "bgm_file", "track.mp3"),
+            ("--background-music-dir", "--bgm-dir", "music", "bgm_dir", "music"),
+            ("--background-music-fade-out", "--bgm-fade", "3", "bgm_fade_seconds", 3.0),
+            ("--background-music-volume", "--bgm-volume", "0.3", "bgm_volume", 0.3),
+            ("--background-music-reduction", "--bgm-duck-db", "-18", "bgm_duck_db", -18.0),
+            ("--original-audio-volume", "--ambient-volume", "0.2", "ambient_volume", 0.2),
+            ("--original-audio-reduction", "--ambient-duck-db", "-12", "ambient_duck_db", -12.0),
+        )
+        for command in ("run", "resume", "mix"):
+            base = [command, "job"]
+            for new, old, raw, key, expected in options:
+                with self.subTest(command=command, option=new):
+                    self.assertEqual(_overrides(parser.parse_args([*base, new, raw]))[key], expected)
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        parser.parse_args([*base, old, raw])
+                    self.assertEqual(result.exception.code, 2)
+            self.assertTrue(parser.parse_args([*base, "--no-background-music"]).no_background_music)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                parser.parse_args([*base, "--no-bgm"])
+            self.assertEqual(result.exception.code, 2)
+        imported = parser.parse_args(["import", "job", "--background-music", "track.mp3"])
+        self.assertEqual(imported.background_music, Path("track.mp3"))
+
+    def test_skip_video_check_uses_the_same_name_across_commands(self) -> None:
+        parser = build_parser()
+        for command in ("run", "resume", "edit", "import"):
+            with self.subTest(command=command):
+                self.assertTrue(parser.parse_args([command, "job", "--skip-video-check"]).skip_video_check)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    parser.parse_args([command, "job", "--no-qa"])
+                self.assertEqual(result.exception.code, 2)
+
+    def test_video_check_studio_and_prepare_post_options(self) -> None:
+        parser = build_parser()
+        self.assertTrue(parser.parse_args(["studio", "--open"]).open)
+        self.assertEqual(parser.parse_args(["prepare-post", "job"]).workdir, Path("job"))
+        self.assertTrue(parser.parse_args(["run", "video.mp4", "--prepare-post"]).prepare_post)
+        for command in ("check-video", "run", "resume", "edit", "import"):
+            with self.subTest(command=command):
+                self.assertTrue(parser.parse_args([command, "job", "--fail-on-warning"]).fail_on_warning)
+        for argv in (
+            ["qa", "job"],
+            ["serve"],
+            ["package", "job"],
+            ["check-video", "job", "--strict"],
+            ["run", "video.mp4", "--package"],
+            ["run", "video.mp4", "--qa-strict"],
+        ):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                parser.parse_args(argv)
+            self.assertEqual(result.exception.code, 2)
+
+    def test_edit_and_import_only_offer_interface_language(self) -> None:
+        for command in ("edit", "import"):
+            with self.subTest(command=command):
+                output = io.StringIO()
+                with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+                    main([command, "--ui-language", "en", "--help"])
+                self.assertEqual(result.exception.code, 0)
+                self.assertIn("--ui-language", output.getvalue())
+                for option, value in (
+                    ("--language", "en"),
+                    ("--content-language", "en"),
+                    ("--voice-language", "en-US"),
+                ):
+                    self.assertNotIn(option, output.getvalue())
+                    for argv in ([option, value, command, "job"], [command, "job", option, value]):
+                        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                            main(argv)
+                        self.assertEqual(result.exception.code, 2)
+
+    def test_shared_language_restores_voiceover_following_content(self) -> None:
+        parser = build_parser()
+        for tag, ui, voice in (("en", "en", "en-US"), ("zh", "zh-CN", "zh-CN")):
+            with self.subTest(tag=tag):
+                args = parser.parse_args(["run", "video.mp4", "--language", tag])
+                settings = Settings.load(
+                    overrides=_overrides(args),
+                    inherited={"content_language": "en", "tts_language": "en-GB"},
+                )
+                self.assertEqual((settings.ui_language, settings.content_language, settings.tts_language),
+                                 (ui, tag, ""))
+                self.assertEqual(resolve_tts_language(content_language=settings.content_language).tag, voice)
+
+    def test_individual_language_flags_override_the_shared_value_independently(self) -> None:
+        parser = build_parser()
+        for options, expected in (
+            (["--ui-language", "zh"], ("zh-CN", "en", "")),
+            (["--content-language", "zh"], ("en", "zh", "")),
+            (["--voice-language", "en-GB"], ("en", "en", "en-GB")),
+        ):
+            with self.subTest(options=options):
+                args = parser.parse_args([*options, "run", "video.mp4", "--language=en"])
+                settings = Settings.load(overrides=_overrides(args))
+                self.assertEqual((settings.ui_language, settings.content_language, settings.tts_language),
+                                 expected)
+
+    def test_language_changes_reset_only_incompatible_lower_priority_kokoro_voices(self) -> None:
+        parser = build_parser()
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / "settings.toml"
+            config.write_text('voice = "zf_xiaoxiao"\n', encoding="utf-8")
+            args = parser.parse_args(["run", "video.mp4", "--language", "en"])
+            settings = Settings.load(config, _overrides(args))
+            self.assertEqual(settings.voice, "")
+            self.assertEqual(settings.resolved_voice(), "af_heart")
+
+        inherited = {"content_language": "en", "voice": "af_heart,af_bella"}
+        self.assertEqual(Settings.load(overrides={"content_language": "en"}, inherited=inherited).voice,
+                         "af_heart,af_bella")
+        self.assertEqual(Settings.load(overrides={"tts_language": "en-GB"}, inherited=inherited).voice, "")
+        self.assertEqual(Settings.load(overrides={"content_language": "zh", "voice": "af_bella"},
+                                       inherited=inherited).voice, "af_bella")
+        self.assertEqual(Settings.load(overrides={"content_language": "zh"},
+                                       inherited={**inherited, "tts_language": "en-US"}).voice,
+                         "af_heart,af_bella")
+        default_content = Settings.load(overrides={"content_language": "en-GB"},
+                                        inherited={"content_language": "zh", "voice": "zf_xiaoni"})
+        self.assertEqual((default_content.content_language, default_content.voice), ("zh", "zf_xiaoni"))
+
+    def test_stage_options_match_the_work_the_command_can_do(self) -> None:
+        parser = build_parser()
+        global_args = describe_cli(parser)["global_arguments"]
+        global_flags = {flag for argument in global_args for flag in argument["flags"]}
+        self.assertIn("--ui-language", global_flags)
+        self.assertTrue({"--language", "--content-language", "--voice-language"}.isdisjoint(global_flags))
+        for command, expected, excluded in (
+            ("analyze", {"--vlm-model", "--content-language"}, {"--llm-model", "--voice", "--whisper-model"}),
+            ("script", {"--llm-model", "--vlm-model", "--content-language"}, {"--voice", "--whisper-model"}),
+            ("voiceover", {"--voice", "--voice-engine", "--voice-language"}, {"--vlm-model", "--whisper-model"}),
+            ("subtitle", {"--whisper-model", "--content-language"}, {"--ollama-url", "--voice", "--voice-language"}),
+            ("check-video", {"--ui-language"}, {"--language", "--content-language", "--voice-language"}),
+        ):
+            with self.subTest(command=command):
+                arguments = describe_cli(parser, command)["commands"][command]["arguments"]
+                options = {flag for argument in arguments for flag in argument["flags"]}
+                self.assertLessEqual(expected, options)
+                self.assertTrue(excluded.isdisjoint(options), excluded & options)
+
+        for invocation in (["status", "job"], ["check-video", "job"], ["cache", "info"], ["contract"]):
+            with self.subTest(invocation=invocation), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(["--content-language", "en", *invocation])
+
+    def test_edit_and_import_short_options_use_the_same_destinations(self) -> None:
+        parser = build_parser()
+        edit = parser.parse_args(["edit", "job", "-s", "3", "-u"])
+        self.assertEqual(edit.narration_segment, 3)
+        self.assertTrue(edit.update_video)
+        self.assertTrue(parser.parse_args(["import", "job", "-u"]).update_video)
+
+    def test_language_flags_localize_help_before_argparse_exits(self) -> None:
+        for argv, expected in (
+            (["--language=zh", "run", "--help"], "zh-CN"),
+            (["run", "--language", "en", "--ui-language=zh-CN", "--help"], "zh-CN"),
+            (["--ui-language", "zh", "run", "--ui-language", "en", "--help"], "en"),
+        ):
+            with self.subTest(argv=argv), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as result:
+                main(argv)
+            self.assertEqual(result.exception.code, 0)
+            self.assertEqual(current_language(), expected)
+
+    def test_retired_language_flags_are_rejected(self) -> None:
+        parser = build_parser()
+        for argv in (
+            ["--lang", "en", "doctor"],
+            ["doctor", "--lang=en"],
+            ["cache", "info", "--lang", "en"],
+            ["doctor", "--tts-language", "en-GB"],
+            ["run", "video.mp4", "--language", "en-GB"],
+        ):
+            with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                parser.parse_args(argv)
+            self.assertEqual(result.exception.code, 2)
+
     def test_contract_lists_current_commands_and_parseable_workflow(self) -> None:
         report = io.StringIO()
         with redirect_stdout(report), patch.object(Pipeline, "__init__", side_effect=AssertionError("Opened a job")):
@@ -129,7 +325,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
         data = json.loads(report.getvalue())
         self.assertEqual(data["schema_version"], 1)
         self.assertEqual(data["commands"]["analyze"]["json_flag"], "--json")
-        self.assertIsNone(data["commands"]["serve"]["json_flag"])
+        self.assertIsNone(data["commands"]["studio"]["json_flag"])
         self.assertIn("cache info", data["commands"])
         self.assertEqual(data["commands"]["cache"]["subcommands"], ["info", "clean"])
         self.assertTrue(data["commands"]["cache"]["subcommand_required"])
@@ -141,14 +337,16 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             with self.subTest(step=step):
                 self.assertTrue(parser.parse_args([args.get(token, token) for token in step["argv"]]).json)
         self.assertFalse(steps["suggest_cuts"]["writes_workdir"])
+        self.assertEqual(steps["measure_narration"]["argv"][0], "voiceover")
         self.assertFalse(steps["preview_selection"]["writes_workdir"])
         self.assertTrue(steps["accept_selection"]["writes_workdir"])
         self.assertTrue(steps["qa"]["writes_workdir"])
+        self.assertEqual(steps["qa"]["argv"], ["check-video", "<workdir>", "--fail-on-warning", "--json"])
 
         focused = io.StringIO()
         with redirect_stdout(focused):
-            self.assertEqual(main(["contract", "--command", "tune", "--json"]), 0)
-        options = json.loads(focused.getvalue())["commands"]["tune"]["arguments"]
+            self.assertEqual(main(["contract", "--command", "edit", "--json"]), 0)
+        options = json.loads(focused.getvalue())["commands"]["edit"]["arguments"]
         by_name = {option["name"]: option for option in options}
         self.assertEqual(by_name["accept_cut"]["flags"], ["--accept-cut"])
         self.assertEqual(by_name["accept_cut"]["value_count"], 1)
@@ -158,11 +356,11 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
     def test_global_flags_accepted_after_subcommand(self) -> None:
         parser = build_parser()
         args = parser.parse_args([
-            "run", "/tmp/video.mp4", "--lang", "zh-CN", "--no-cache",
+            "run", "/tmp/video.mp4", "--ui-language", "zh-CN", "--no-cache",
             "--cache-dir", "/tmp/rr", "--verbose", "--crf", "20",
-            "--bgm-volume", "0.25", "--target-lufs", "-16",
+            "--background-music-volume", "0.25", "--target-lufs", "-16",
         ])
-        self.assertEqual(args.lang, "zh-CN")
+        self.assertEqual(args.ui_language, "zh-CN")
         self.assertTrue(args.no_cache)
         self.assertEqual(args.cache_dir, "/tmp/rr")
         self.assertTrue(args.verbose)
@@ -173,24 +371,249 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_stage_specific_new_flags(self) -> None:
         parser = build_parser()
-        tts_args = parser.parse_args(["tts", "/tmp/job", "--max-speedup", "1.4", "--json"])
+        tts_args = parser.parse_args(["voiceover", "/tmp/job", "--max-speedup", "1.4", "--json"])
         self.assertEqual(tts_args.max_speedup, 1.4)
         self.assertTrue(tts_args.json)
 
         mix_args = parser.parse_args([
-            "mix", "/tmp/job", "--bgm-volume", "0.15", "--bgm-duck-db", "-18",
-            "--ambient-volume", "0.1", "--ambient-duck-db", "-12", "--target-lufs", "-15", "--json",
+            "mix", "/tmp/job", "--background-music-volume", "0.15", "--background-music-reduction", "-18",
+            "--original-audio-volume", "0.1", "--original-audio-reduction", "-12", "--target-lufs", "-15", "--json",
         ])
-        self.assertEqual(mix_args.bgm_duck_db, -18.0)
+        self.assertEqual(mix_args.background_music_reduction, -18.0)
         self.assertTrue(mix_args.json)
 
-        exp_args = parser.parse_args(["export", "/tmp/job", "--force", "--json"])
-        self.assertTrue(exp_args.force)
+        exp_args = parser.parse_args(["export", "/tmp/job", "--overwrite", "--json"])
+        self.assertTrue(exp_args.overwrite)
         self.assertTrue(exp_args.json)
+
+    def test_voice_engine_option_updates_settings_and_replaces_tts_flag(self) -> None:
+        parser = build_parser()
+        for invocation in (
+            ["run", "video.mp4"],
+            ["voiceover", "output/job"],
+            ["doctor"],
+            ["voices"],
+        ):
+            with self.subTest(command=invocation[0]):
+                arguments = describe_cli(parser, invocation[0])["commands"][invocation[0]]["arguments"]
+                options = {flag for argument in arguments for flag in argument["flags"]}
+                self.assertIn("--voice-engine", options)
+                self.assertNotIn("--tts", options)
+                args = parser.parse_args([*invocation, "--voice-engine", "qwen3"])
+                self.assertEqual(_overrides(args)["tts_engine"], "qwen3")
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    parser.parse_args([*invocation, "--tts", "qwen3"])
+                self.assertEqual(result.exception.code, 2)
+
+    def test_voice_controls_apply_to_run_voiceover_and_preview(self) -> None:
+        parser = build_parser()
+        for invocation in (["run", "video.mp4"], ["voiceover", "output/job"], ["voices", "--preview", "Serena"]):
+            with self.subTest(invocation=invocation):
+                args = parser.parse_args([*invocation, "--voice-speed", "0.9", "--voice-instructions", "Warm tone"])
+                settings = Settings.load(overrides=_overrides(args))
+                self.assertEqual(settings.tts_speed, 0.9)
+                self.assertEqual(settings.tts_instruct, "Warm tone")
+                for retired in ("--tts-speed=0.9", "--tts-instruct=Warm tone"):
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        parser.parse_args([*invocation, retired])
+                    self.assertEqual(result.exception.code, 2)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+            parser.parse_args(["tts", "output/job"])
+        self.assertEqual(result.exception.code, 2)
+
+    def test_advanced_voice_options_map_to_existing_settings_and_replace_old_flags(self) -> None:
+        parser = build_parser()
+        reference_audio = ("--voice-reference-audio", "--tts-ref-audio", "tts_ref_audio", "voice sample.wav")
+        advanced = (
+            ("--voice-pitch", "--tts-pitch", "tts_pitch", -1.5),
+            ("--voice-volume", "--tts-volume", "tts_volume", 1.15),
+            reference_audio,
+            ("--voice-reference-text", "--tts-ref-text", "tts_ref_text", "A recorded line."),
+        )
+        for invocation, options in (
+            (["run", "video.mp4"], advanced),
+            (["voiceover", "output/job"], advanced),
+            (["doctor"], (reference_audio,)),
+        ):
+            arguments = describe_cli(parser, invocation[0])["commands"][invocation[0]]["arguments"]
+            flags = {flag for argument in arguments for flag in argument["flags"]}
+            for new, old, key, value in options:
+                with self.subTest(command=invocation[0], option=new):
+                    self.assertIn(new, flags)
+                    args = parser.parse_args([*invocation, new, str(value)])
+                    settings = Settings.load(overrides=_overrides(args))
+                    self.assertEqual(getattr(settings, key), value)
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        parser.parse_args([*invocation, f"{old}={value}"])
+                    self.assertEqual(result.exception.code, 2)
+
+    def test_scan_and_export_only_accept_the_new_flag_names(self) -> None:
+        parser = build_parser()
+        for command, option, retired_options, dest in (
+            ("scan", "--basic", ("--tier0-only", "--technical-only"), "basic"),
+            ("export", "--overwrite", ("--force",), "overwrite"),
+            ("export", "--split-narration", ("--narration-mode=track", "--narration-mode=segments"), "split_narration"),
+        ):
+            with self.subTest(command=command):
+                arguments = describe_cli(parser, command)["commands"][command]["arguments"]
+                options = {flag for argument in arguments for flag in argument["flags"]}
+                self.assertIn(option, options)
+                self.assertTrue(getattr(parser.parse_args([command, "/tmp/job", option]), dest))
+                self.assertFalse(getattr(parser.parse_args([command, "/tmp/job"]), dest))
+                for spelling in retired_options:
+                    self.assertNotIn(spelling, options)
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        parser.parse_args([command, "/tmp/job", spelling])
+                    self.assertEqual(result.exception.code, 2)
+
+    def test_edit_and_import_only_accept_the_new_public_names(self) -> None:
+        parser = build_parser()
+        commands = describe_cli(parser)["commands"]
+        self.assertIn("edit", commands)
+        self.assertNotIn("tune", commands)
+        for command, option_pairs in (
+            ("edit", (
+                ("--narration-segment", "--segment"),
+                ("--segment-start", "--start"),
+                ("--voice-speed", "--speed"),
+                ("--voice-instructions", "--instruct"),
+                ("--voice-volume-db", "--gain-db"),
+                ("--remove-ranges", "--cut"),
+                ("--keep-ranges", "--keep"),
+                ("--update-video", "--apply"),
+            )),
+            ("import", (("--narration-audio", "--narration"), ("--update-video", "--resume"))),
+        ):
+            args = describe_cli(parser, command)["commands"][command]["arguments"]
+            flags = {flag for argument in args for flag in argument["flags"]}
+            self.assertFalse(parser.parse_args([command, "output/job"]).update_video)
+            self.assertTrue(parser.parse_args([command, "output/job", "--update-video"]).update_video)
+            for new, old in option_pairs:
+                with self.subTest(command=command, flag=new):
+                    self.assertIn(new, flags)
+                    self.assertNotIn(old, flags)
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        parser.parse_args([command, "output/job", old])
+                    self.assertEqual(result.exception.code, 2)
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+            parser.parse_args(["tune", "output/job"])
+        self.assertEqual(result.exception.code, 2)
+
+    def test_cut_and_narration_commands_reject_retired_option_names(self) -> None:
+        parser = build_parser()
+        for command, new, old, extra in (
+            ("edit", "--cut-suggestions-file=cuts.json", "--cut-preview=cuts.json", ["--accept-cut", "head"]),
+            ("evidence", "--cut-suggestions-file=cuts.json", "--cut-preview=cuts.json", ["--cut-id", "head"]),
+            ("edit", "--trim-black-edges", "--trim-black", []),
+            ("import", "--narration-segment-audio=3=line 3.wav", "--segment-audio=3=line 3.wav", []),
+            ("edit", "--skip-segment", "--disable", ["--narration-segment", "3"]),
+            ("edit", "--restore-segment", "--enable", ["--narration-segment", "3"]),
+            ("edit", "--use-generated-voiceover", "--clear-audio-override", ["--narration-segment", "3"]),
+            ("import", "--cut-list=cuts.json", "--cuts=cuts.json", []),
+        ):
+            with self.subTest(command=command, option=new):
+                arguments = describe_cli(parser, command)["commands"][command]["arguments"]
+                flags = {flag for argument in arguments for flag in argument["flags"]}
+                self.assertIn(new.split("=", 1)[0], flags)
+                self.assertEqual(parser.parse_args([command, "output/job", new, *extra]).command, command)
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                    parser.parse_args([command, "output/job", old, *extra])
+                self.assertEqual(result.exception.code, 2)
+
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+            parser.parse_args(["edit", "output/job", "--narration-segment", "3", "--skip-segment", "--restore-segment"])
+        self.assertEqual(result.exception.code, 2)
+
+    def test_subtitle_mode_and_style_override_saved_preferences(self) -> None:
+        parser = build_parser()
+        for command in ("run", "resume", "render"):
+            with self.subTest(command=command):
+                base = [command, "/tmp/job"]
+                inherited = {"burn_subtitles": False, "subtitle_render": "box"}
+                initial = Settings.load(overrides=_overrides(parser.parse_args(base)), inherited=inherited)
+                self.assertFalse(initial.burn_subtitles)
+                self.assertEqual(initial.subtitle_render, "box")
+                for mode, style, burned, stored_style in (
+                    ("always-on", "plain", True, "none"),
+                    ("selectable", "background", False, "box"),
+                ):
+                    settings = Settings.load(overrides=_overrides(parser.parse_args([
+                        *base, "--subtitle-mode", mode, "--subtitle-style", style,
+                    ])), inherited={"burn_subtitles": not burned, "subtitle_render": "outline"})
+                    self.assertIs(settings.burn_subtitles, burned)
+                    self.assertEqual(settings.subtitle_render, stored_style)
+
+        args = parser.parse_args(["subtitle", "/tmp/job", "--subtitle-style", "outline"])
+        self.assertEqual(Settings.load(overrides=_overrides(args)).subtitle_render, "outline")
+
+    def test_new_run_options_use_the_existing_settings(self) -> None:
+        parser = build_parser()
+        arguments = describe_cli(parser, "run")["commands"]["run"]["arguments"]
+        flags = {flag for argument in arguments for flag in argument["flags"]}
+        self.assertIn("--video-context", flags)
+
+        args = parser.parse_args([
+            "run", "clip.mp4", "--video-context", "A trip to the lake", "--narration-style", "Conversational",
+            "--narration-preset", "casual", "--narration-amount", "0.4", "--subtitle-timing", "segments",
+            "--subtitle-chars-per-line", "14", "--subtitle-margin-bottom", "220",
+            "--subtitle-background-padding", "8", "--rebuild", "--redo-scenes-and-script",
+        ])
+        overrides = _overrides(args)
+        self.assertEqual(overrides["brief"], "A trip to the lake")
+        self.assertEqual(overrides["style"], "Conversational")
+        self.assertEqual(overrides["style_preset"], "casual")
+        self.assertEqual(overrides["narration_density"], 0.4)
+        self.assertEqual(overrides["subtitle_max_chars"], 14)
+        self.assertEqual(overrides["subtitle_margin_v"], 220)
+        self.assertEqual(overrides["subtitle_box_padding"], 8.0)
+        self.assertEqual(args.subtitle_timing, "segments")
+        self.assertTrue(args.rebuild)
+        self.assertTrue(args.redo_scenes_and_script)
+
+    def test_first_batch_rejects_retired_flags(self) -> None:
+        parser = build_parser()
+        for command, options in (
+            ("run", ("--brief=trip", "--style=casual", "--style-preset=oral", "--density=0.5",
+                     "--force", "--no-resume", "--asr=none")),
+            ("analyze", ("--force",)),
+            ("scan", ("--force",)),
+            ("prepare-post", ("--brief=trip",)),
+            ("subtitle", ("--subtitle-chars=14", "--asr=none")),
+            ("resume", ("--subtitle-chars=14", "--asr=none")),
+            ("render", ("--subtitle-margin-v=36", "--subtitle-box-padding=0")),
+            ("import", ("--asr=none",)),
+            ("edit", ("--asr=none",)),
+        ):
+            for option in options:
+                with (
+                    self.subTest(command=command, option=option),
+                    redirect_stderr(io.StringIO()),
+                    self.assertRaises(SystemExit) as result,
+                ):
+                    parser.parse_args([command, "clip.mp4", option])
+                self.assertEqual(result.exception.code, 2)
+
+    def test_subtitle_contract_uses_only_the_new_option_names(self) -> None:
+        parser = build_parser()
+        for command in ("run", "resume", "render", "subtitle"):
+            with self.subTest(command=command):
+                arguments = describe_cli(parser, command)["commands"][command]["arguments"]
+                options = {flag: argument for argument in arguments for flag in argument["flags"]}
+                self.assertIn("--subtitle-style", options)
+                self.assertEqual(options["--subtitle-style"]["choices"], ["outline", "background", "plain"])
+                if command != "subtitle":
+                    self.assertEqual(options["--subtitle-mode"]["choices"], ["always-on", "selectable"])
+                retired_flags = ["--subtitle-render=box"]
+                if command != "subtitle":
+                    retired_flags.append("--no-burn")
+                for retired in retired_flags:
+                    with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
+                        parser.parse_args([command, "/tmp/job", retired])
+                    self.assertEqual(result.exception.code, 2)
 
     def test_run_json_guards_stdout_against_third_party_prints(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            video, workdir = _seed_post_script_workdir(Path(tmp))
+            _, workdir = _seed_post_script_workdir(Path(tmp))
 
             def noisy_run(self: Pipeline, **kwargs):
                 print("Creating new KokoroPipeline for language: z")
@@ -204,8 +627,8 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(video), "--workdir", str(workdir),
-                    "--only", "tts,subtitles,mix,render,qa", "--json",
+                    "run", str(workdir),
+                    "--only", "voiceover,subtitles,mix,render,qa", "--json",
                 ])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
@@ -238,6 +661,13 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
 
 class ResumeAndPortabilityTests(unittest.TestCase):
+    def test_media_filenames_keep_the_source_label_within_portable_limits(self) -> None:
+        self.assertEqual(media_filename("Scene: 1", prefix="0001_", suffix=".mp4"), "0001_Scene_ 1.mp4")
+        long_name = media_filename("\u754c" * 100, suffix="_narrated.mp4")
+        self.assertLessEqual(len(long_name.encode("utf-8")), 255)
+        self.assertTrue(long_name.startswith("\u754c"))
+        self.assertTrue(long_name.endswith("_narrated.mp4"))
+
     def test_status_exposes_pending_stages_and_resume_command(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             _, workdir = _seed_post_script_workdir(Path(tmp))
@@ -282,7 +712,7 @@ class ResumeAndPortabilityTests(unittest.TestCase):
                 patch.object(Pipeline, "stage_tts", fake_stage_tts),
                 redirect_stdout(buf),
             ):
-                rc = main(["tts", str(workdir), "--json"])
+                rc = main(["voiceover", str(workdir), "--json"])
             self.assertEqual(rc, 0)
             self.assertEqual(ran, [True])
             payload = json.loads(buf.getvalue())
@@ -340,6 +770,13 @@ class ResumeAndPortabilityTests(unittest.TestCase):
 
 
 class VoicesDryRunAndExportTests(unittest.TestCase):
+    def test_voices_output_file_requires_preview(self) -> None:
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as result:
+            main(["voices", "--ui-language", "en", "--output-file", "sample.wav"])
+        self.assertEqual(result.exception.code, 2)
+        self.assertIn("--output-file requires --preview", error.getvalue())
+
     def test_voices_json_includes_details_and_preview_works(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -349,10 +786,17 @@ class VoicesDryRunAndExportTests(unittest.TestCase):
         self.assertIn("details", payload)
         self.assertEqual(payload["details"]["zf_xiaoxiao"]["gender"], "female")
 
+        filtered = io.StringIO()
+        with redirect_stdout(filtered):
+            self.assertEqual(main(["voices", "--voice-engine", "qwen3", "--json"]), 0)
+        self.assertEqual(set(json.loads(filtered.getvalue())["voices"]), {"qwen3"})
+
         with tempfile.TemporaryDirectory() as tmp:
             out_wav = Path(tmp) / "sample.wav"
 
             def fake_preview(voice, settings, *, text=None, out_wav: Path, explicit_engine: bool = False):
+                self.assertEqual(settings.tts_engine, "kokoro")
+                self.assertTrue(explicit_engine)
                 _write_silence_wav(out_wav, duration_s=1.2)
                 return 1.2
 
@@ -362,7 +806,7 @@ class VoicesDryRunAndExportTests(unittest.TestCase):
                 redirect_stdout(pbuf),
             ):
                 prc = main([
-                    "voices", "--preview", "zf_xiaoxiao", "--out", str(out_wav),
+                    "voices", "--preview", "zf_xiaoxiao", "--voice-engine", "kokoro", "--output-file", str(out_wav),
                     "--no-play", "--json",
                 ])
             self.assertEqual(prc, 0)
@@ -426,14 +870,18 @@ class VoicesDryRunAndExportTests(unittest.TestCase):
             video.write_bytes(b"v")
             info = VideoInfo(str(video), 10.0, 1080, 1920, 30.0, True)
             pipeline = Pipeline(video, Settings(subtitle_preset="douyin"), workdir=Path(tmp) / "job", create_dir=False)
+            printed = io.StringIO()
             with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info):
                 plan = pipeline.dry_run_plan(None, asr_engine="none", no_bgm=True)
+                with redirect_stdout(printed):
+                    pipeline.print_dry_run(["tts"])
+            self.assertIn("[run ] voiceover", printed.getvalue())
             self.assertEqual(plan["language"]["content"], "zh")
             self.assertEqual(plan["subtitles"]["preset"], "douyin")
             self.assertEqual(plan["models"]["asr"], "none")
             self.assertFalse(plan["bgm"]["enabled"])
             sub_stage = next(s for s in plan["stages"] if s["stage"] == "subtitles")
-            self.assertIn("none", sub_stage["note"].lower())
+            self.assertIn("--subtitle-timing segments", sub_stage["note"])
 
     def test_export_xml_includes_bgm_ambient_stems_and_scene_markers(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

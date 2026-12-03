@@ -250,8 +250,8 @@ Usage:
   ./install.sh [options]
 
 Options:
-  --lang en|zh-CN            Installer & default CLI language (auto-detected)
-  --content-lang zh|en       Default narration & subtitle language (default: zh)
+  --ui-language zh|en        Installer & default CLI language (auto-detected)
+  --content-language zh|en   Default narration & subtitle language (default: zh)
   --dir PATH                 Install directory when running outside a git checkout (default: ~/ReachReel)
   --models standard|light|skip
                              Ollama model tier to download:
@@ -271,19 +271,19 @@ EOF
 parse_args() {
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --lang)
+      --ui-language)
         shift
         case "${1:-}" in
           zh|zh-CN|zh_CN) UI_LANG="zh-CN" ;;
           en|en-US|en_US) UI_LANG="en" ;;
-          *) fail "Unsupported --lang value: ${1:-}" ;;
+          *) fail "Unsupported --ui-language value: ${1:-}" ;;
         esac
         ;;
-      --content-lang)
+      --content-language)
         shift
         case "${1:-}" in
           zh|en) CONTENT_LANG="$1" ;;
-          *) fail "Unsupported --content-lang value: ${1:-}" ;;
+          *) fail "Unsupported --content-language value: ${1:-}" ;;
         esac
         ;;
       --dir)
@@ -626,7 +626,7 @@ main() {
   if (( DRY_RUN )); then
     info "[dry-run] mkdir -p inputs/bgm"
     info "[dry-run] Write starter config.toml (if absent)"
-    info "[dry-run] .venv/bin/reachreel --lang ${UI_LANG} doctor"
+    info "[dry-run] .venv/bin/reachreel --ui-language ${UI_LANG} doctor"
   else
     mkdir -p inputs/bgm
     ok "$(msg 'BGM folder ready: inputs/bgm/ (drop royalty-free .mp3/.wav files here)' 'BGM 目录已就绪：inputs/bgm/（可将无版权 .mp3/.wav 音乐放入此处）')"
@@ -660,7 +660,7 @@ EOF
     fi
 
     printf "\n"
-    if .venv/bin/reachreel --lang "${UI_LANG}" doctor --config config.toml; then
+    if .venv/bin/reachreel --ui-language "${UI_LANG}" doctor --config config.toml; then
       printf "\n"
       ok "$(msg 'All checks passed! ReachReel is ready.' '全部环境自检通过！ReachReel 已准备就绪。')"
     else
@@ -677,13 +677,10 @@ EOF
   local cmd_prefix=".venv/bin/reachreel"
   [[ "$LINK_GLOBAL" == "yes" ]] && cmd_prefix="reachreel"
   printf "  %s%s%s\n" "${C_BOLD}" "$(msg 'Next steps:' '快速上手：')" "${C_RESET}"
-  printf "    1. %s\n" "$(msg 'Explore & audition built-in voices:' '查看并试听内置音色：')"
-  printf "       %s%s voices%s\n" "${C_CYAN}" "${cmd_prefix}" "${C_RESET}"
-  printf "       %s%s voices --preview %s%s\n" "${C_CYAN}" "${cmd_prefix}" "$( [[ "$CONTENT_LANG" == "en" ]] && echo 'af_heart' || echo 'zf_xiaoxiao' )" "${C_RESET}"
-  printf "    2. %s\n" "$(msg 'Generate a script to review before voiceover:' '先生成旁白审稿，满意后再一键出片：')"
-  printf "       %s%s run /path/to/video.mp4 --config config.toml --review-script --brief \"...\"%s\n" "${C_CYAN}" "${cmd_prefix}" "${C_RESET}"
-  printf "    3. %s\n" "$(msg 'After editing script.json, finish everything in one command:' '审校完 script.json 后，一条命令完成配音、字幕、混音与渲染：')"
-  printf "       %s%s resume output/<job-dir>%s\n\n" "${C_CYAN}" "${cmd_prefix}" "${C_RESET}"
+  printf "    1. %s\n" "$(msg 'Make your first video. Replace the example path with your own.' '制作第一条视频。把命令里的示例路径换成你的原片路径。')"
+  printf '       %s%s run "$HOME/Movies/Trip.mp4" --config config.toml%s\n' "${C_CYAN}" "${cmd_prefix}" "${C_RESET}"
+  printf "    2. %s\n" "$(msg 'Open the finished video using the path printed at the end.' '运行结束后，按终端打印的路径打开成片。')"
+  printf "    3. %s\n" "$(msg 'To review the narration first, add --review-script. See README.md for the full steps.' '想先审旁白时，加上 --review-script。具体步骤见 README.zh-CN.md。')"
 }
 
 main "$@"

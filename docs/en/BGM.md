@@ -17,11 +17,11 @@ Only `inputs/bgm/` is consumed today. `fonts/` and `models/` are reserved conven
 
 ## What it is for
 
-`reachreel run` scans `inputs/bgm/` for audio files, picks one at random (or uses `--bgm FILE`), loops it to the video length, and ducks it under narration and ambient sound.
+`reachreel run` picks an audio file from `inputs/bgm/` at random, loops it to fit the video, and lowers its volume while the narration plays.
 
 - If `inputs/bgm/` is missing or empty, the pipeline runs without BGM.
-- `--bgm FILE` selects a specific track.
-- `--no-bgm` disables BGM for that run.
+- `--background-music FILE` selects a specific track. `--background-music-dir DIR` selects a folder to choose from.
+- `--no-background-music` leaves background music out of the video.
 - The directory is created automatically on first run.
 
 ## Supported formats
@@ -40,7 +40,7 @@ inputs/bgm/
 ```
 
 ```bash
-reachreel run video.mp4 --bgm inputs/bgm/calm-morning.mp3
+reachreel run video.mp4 --background-music inputs/bgm/calm-morning.mp3
 ```
 
 ## No bundled tracks
@@ -69,9 +69,20 @@ No BGM is bundled with the repository. Put your own tracks in `inputs/bgm/`; all
 
 `mix` copies the matching entry into `manifest.json` as `bgm_metadata`, and `reachreel licenses <workdir>` renders it as `licenses.md`.
 
-## Fade-out
+## Volume and fade-out
 
-The BGM fades out over the final `bgm_fade_seconds` (default 2 seconds) before the side-chain ducking stage. Set it to `0` in config or pass `--bgm-fade 0` to disable the fade.
+To change only the sound of an existing job, use `mix` and then `resume` to update the finished video.
+
+```bash
+reachreel mix output/my-job --background-music-volume 0.15 --original-audio-volume 0.25
+reachreel resume output/my-job
+```
+
+Both volume options are multipliers. For example, `0.25` uses a quarter of the input level before mixing. The defaults are `0.20` for background music and `0.16` for the original sound.
+
+Use `--background-music-fade-out SECONDS` to set how long the music fades at the end. The default is `2.0` seconds. Use `0` to turn off the fade.
+
+Use `--background-music-reduction` and `--original-audio-reduction` to control how much music and original audio drop while the narrator speaks. Try values from `-48` to `0` dB. For example, `-20` lowers the sound more than `-10`. The music default is `-16.0` and the original audio default is `-10.0`. [How the mixer uses these values](CONFIGURATION.md#audio-mixing)
 
 ## Licensing
 

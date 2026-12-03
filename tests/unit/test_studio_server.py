@@ -203,7 +203,7 @@ class StudioServerTest(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers), exc.read()
 
-    def test_expand_stage_dependencies_and_cli_serve_parser(self) -> None:
+    def test_expand_stage_dependencies_and_cli_studio_parser(self) -> None:
         self.assertEqual(
             expand_stage_dependencies(["tts"]),
             ["tts", "subtitles", "mix", "render", "qa"],
@@ -212,8 +212,8 @@ class StudioServerTest(unittest.TestCase):
             expand_stage_dependencies(["subtitles"], include_qa=False),
             ["subtitles", "render"],
         )
-        args = build_parser().parse_args(["serve", "output/my-job", "--port", "9000", "--open"])
-        self.assertEqual(args.command, "serve")
+        args = build_parser().parse_args(["studio", "output/my-job", "--port", "9000", "--open"])
+        self.assertEqual(args.command, "studio")
         self.assertEqual(args.port, 9000)
         self.assertTrue(args.open)
 
@@ -263,6 +263,26 @@ class StudioServerTest(unittest.TestCase):
         self.assertEqual(code_rng, 206)
         self.assertEqual(body, b"456789")
         self.assertEqual(hdrs.get("Content-Range"), "bytes 4-9/16")
+
+    def test_final_preview_follows_the_recorded_render_after_relocation(self) -> None:
+        manifest_path = self.workdir / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        named_output = self.workdir / "source clip_narrated.mp4"
+        named_output.write_bytes(b"named render")
+        manifest["output"] = str(Path("/old/location") / named_output.name)
+        atomic_write_json(manifest_path, manifest)
+
+        code, _, raw = self._req("GET", "/api/jobs/demo_job", token=self.token)
+        self.assertEqual(code, 200)
+        detail = json.loads(raw)
+        self.assertTrue(detail["has_final"])
+        self.assertEqual(detail["status"]["artifacts"]["output"], str(named_output))
+        code, _, body = self._req("GET", detail["final_url"], token=self.token)
+        self.assertEqual((code, body), (200, b"named render"))
+
+        named_output.unlink()
+        code, _, _ = self._req("GET", detail["final_url"], token=self.token)
+        self.assertEqual(code, 404)
 
     def test_fine_tuning_endpoints_segment_cuts_subtitles_settings_import_audition_undo(self) -> None:
         # List jobs & inspect detail.
@@ -356,9 +376,20 @@ class StudioServerTest(unittest.TestCase):
             "PUT",
             "/api/jobs/demo_job/settings",
             token=self.token,
-            body={"subtitle_size": -10, "subtitle_render": "invalid"},
+            body={"subtitle_render": "invalid"},
         )
         self.assertEqual(code_bad_set, 400)
+
+        for public, saved in (("background", "box"), ("plain", "none"), ("box", "box"), ("none", "none")):
+            with self.subTest(subtitle_render=public):
+                code, _, raw = self._req(
+                    "PUT", "/api/jobs/demo_job/settings", token=self.token, body={"subtitle_render": public},
+                )
+                self.assertEqual(code, 200, raw)
+                result = json.loads(raw)
+                self.assertEqual(result["job"]["settings"]["subtitle_render"], saved)
+                manifest = json.loads((self.workdir / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["settings_snapshot"]["subtitle_render"], saved)
 
         # POST import with crafted traversal filename ".." is safely sanitized inside temp dir.
         srt_b64 = base64.b64encode(b"1\n00:00:00,200 --> 00:00:01,500\nUploaded SRT\n").decode("ascii")
@@ -378,10 +409,30 @@ class StudioServerTest(unittest.TestCase):
         self.assertTrue(imp_res["dry_run"])
         self.assertEqual(imp_res["affected_stages"], ["render", "qa"])
 
-    def test_runner_uses_exact_output_option_for_analysis(self) -> None:
+    def test_runner_uses_existing_job_directory_for_analysis(self) -> None:
         item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
         args = self.state.runner._build_stage_command(item, "vlm")
-        self.assertEqual(args[-2:], ["--out", str(self.workdir)])
+        self.assertEqual(args[-2:], ["analyze", str(self.workdir)])
+
+    def test_runner_uses_voiceover_for_the_saved_tts_stage(self) -> None:
+        item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["tts"])
+        args = self.state.runner._build_stage_command(item, "tts")
+        self.assertEqual(args[-2:], ["voiceover", str(self.workdir)])
+
+    def test_runner_uses_check_video_for_the_saved_qa_stage(self) -> None:
+        item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["qa"], qa_strict=True)
+        argv = self.state.runner._build_stage_command(item, "qa")
+        args = build_parser().parse_args(argv[3:])
+        self.assertEqual(args.command, "check-video")
+        self.assertEqual(args.workdir, self.workdir)
+        self.assertTrue(args.fail_on_warning)
+
+    def test_runner_maps_the_saved_subtitle_engine_to_the_cli_flag(self) -> None:
+        for engine, timing in (("none", "segments"), ("mlx-whisper", "speech")):
+            with self.subTest(engine=engine):
+                item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["subtitles"], asr_engine=engine)
+                args = self.state.runner._build_stage_command(item, "subtitles")
+                self.assertEqual(args[-4:], ["subtitle", str(self.workdir), "--subtitle-timing", timing])
 
     def test_runner_cancel_queued_job_does_not_deadlock(self) -> None:
         # Hold the worker by pre-marking a queued job canceled before it runs.

@@ -1,4 +1,4 @@
-"""End-to-end FFmpeg integration tests for reachreel tune, import, CutList, and XML round-trip."""
+"""End-to-end FFmpeg integration tests for reachreel edit, import, CutList, and XML round-trip."""
 from __future__ import annotations
 
 import json
@@ -74,7 +74,7 @@ def _make_wav(path: Path, duration: float = 1.0, freq: int = 440) -> None:
 
 
 def _cli(*args: str | Path) -> list[str | Path]:
-    return [sys.executable, "-m", "reachreel", "--lang", "en", *args]
+    return [sys.executable, "-m", "reachreel", "--ui-language", "en", *args]
 
 
 @unittest.skipUnless(os.environ.get("REACHREEL_INTEGRATION") == "1", "set REACHREEL_INTEGRATION=1")
@@ -150,16 +150,16 @@ class FineTuningIntegrationTest(unittest.TestCase):
                 },
             },
         )
-        # Build full job without any external model (audio_override + --asr none + --no-burn).
+        # Build full job without any external model (audio_override + --subtitle-timing segments + selectable subtitles).
         run(
             _cli(
                 "resume",
                 workdir,
-                "--asr",
-                "none",
-                "--no-bgm",
-                "--no-burn",
-                "--no-qa",
+                "--subtitle-timing",
+                "segments",
+                "--no-background-music",
+                "--subtitle-mode", "selectable",
+                "--skip-video-check",
             ),
             timeout=120,
         )
@@ -168,21 +168,40 @@ class FineTuningIntegrationTest(unittest.TestCase):
     def test_import_subtitles_and_segment_audio_and_cut_and_nle_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory(prefix="reachreel-finetune-") as tmp:
             root = Path(tmp).resolve()
-            _, workdir = self._seed_job(root)
+            video, workdir = self._seed_job(root)
 
-            self.assertAlmostEqual(ffprobe_duration(workdir / "final.mp4"), 6.0, delta=0.3)
+            movie = workdir / f"{video.stem}_narrated.mp4"
+            self.assertAlmostEqual(ffprobe_duration(movie), 6.0, delta=0.3)
+            movie_hash = sha1_file(movie)
             nar_hash = sha1_file(workdir / "narration.wav")
             mix_hash = sha1_file(workdir / "mix.wav")
 
-            # 1. Import edited subtitles -> only render + qa run; narration & mix stay untouched.
+            # 1. Preview, save, and render the edited subtitles.
             edited_srt = root / "edited.srt"
             edited_srt.write_text(
                 "1\n00:00:00,400 --> 00:00:01,400\nImported line one.\n\n"
                 "2\n00:00:03,000 --> 00:00:04,000\nImported line two.\n",
                 encoding="utf-8",
             )
+            original_srt = (workdir / "subtitles.srt").read_bytes()
+            preview = run(
+                _cli("import", workdir, "--subtitles", edited_srt, "--dry-run", "--update-video", "--json"),
+                timeout=120,
+            )
+            preview_payload = json.loads(preview.stdout)
+            self.assertTrue(preview_payload["dry_run"])
+            self.assertNotIn("resume", preview_payload)
+            self.assertEqual((workdir / "subtitles.srt").read_bytes(), original_srt)
+            self.assertEqual(sha1_file(movie), movie_hash)
+            saved = run(_cli("import", workdir, "--subtitles", edited_srt, "--json"), timeout=120)
+            saved_payload = json.loads(saved.stdout)
+            self.assertTrue(saved_payload["ok"])
+            self.assertNotIn("resume", saved_payload)
+            self.assertIn("Imported line one.", (workdir / "subtitles.srt").read_text(encoding="utf-8"))
+            self.assertEqual(sha1_file(movie), movie_hash)
+
             proc = run(
-                _cli("import", workdir, "--subtitles", edited_srt, "--resume", "--asr", "none", "--no-qa", "--json"),
+                _cli("import", workdir, "--subtitles", edited_srt, "--update-video", "--subtitle-timing", "segments", "--skip-video-check", "--json"),
                 timeout=120,
             )
             payload = json.loads(proc.stdout)
@@ -198,12 +217,12 @@ class FineTuningIntegrationTest(unittest.TestCase):
                 _cli(
                     "import",
                     workdir,
-                    "--segment-audio",
+                    "--narration-segment-audio",
                     f"1={custom_seg1}",
-                    "--resume",
-                    "--asr",
-                    "none",
-                    "--no-qa",
+                    "--update-video",
+                    "--subtitle-timing",
+                    "segments",
+                    "--skip-video-check",
                     "--json",
                 ),
                 timeout=120,
@@ -212,28 +231,41 @@ class FineTuningIntegrationTest(unittest.TestCase):
             self.assertTrue(payload2["ok"])
             self.assertNotEqual(sha1_file(workdir / "narration.wav"), nar_hash)
 
-            # 3. Cut 1.0-3.0s (remove 2.0s) via reachreel tune --cut --apply -> output becomes ~4.0s.
+            # 3. Save a cut, then update the video.
+            movie_hash_before_cut = sha1_file(movie)
+            saved_cut = run(_cli("edit", workdir, "--remove-ranges", "1.0-3.0", "--json"), timeout=120)
+            cut_payload = json.loads(saved_cut.stdout)
+            self.assertTrue(cut_payload["ok"])
+            self.assertNotIn("apply", cut_payload)
+            self.assertTrue((workdir / "cuts.json").is_file())
+            self.assertEqual(sha1_file(movie), movie_hash_before_cut)
+
             proc3 = run(
-                _cli("tune", workdir, "--cut", "1.0-3.0", "--apply", "--asr", "none", "--json"),
+                _cli("edit", workdir, "--remove-ranges", "1.0-3.0", "--update-video", "--subtitle-timing", "segments", "--json"),
                 timeout=120,
             )
             payload3 = json.loads(proc3.stdout)
             self.assertTrue(payload3["ok"])
-            self.assertAlmostEqual(ffprobe_duration(workdir / "final.mp4"), 4.0, delta=0.35)
+            self.assertAlmostEqual(ffprobe_duration(movie), 4.0, delta=0.35)
             qa_data = read_json(workdir / "qa.json")
             dur_check = next(c for c in qa_data["checks"] if c["id"] == "duration_match")
             self.assertEqual(dur_check["status"], "pass")
             self.assertTrue(dur_check["details"]["cuts_applied"])
 
-            # 4. Export with --narration-mode segments, move segment 2 in XML, import back!
+            # 4. Export separate clips, move segment 2 in XML, and import it back.
             edit_dir = root / "edit-segs"
-            run(
-                _cli("export", workdir, "--narration-mode", "segments", "--out", edit_dir),
+            exported = run(
+                _cli("export", workdir, "--split-narration", "--output-dir", edit_dir, "--json"),
                 timeout=120,
             )
+            self.assertEqual(json.loads(exported.stdout)["narration_mode"], "segments")
+            self.assertEqual(read_json(edit_dir / "manifest.json")["narration_mode"], "segments")
             xml_path = edit_dir / "timeline.xml"
             self.assertTrue((edit_dir / "segments" / "seg_001.wav").is_file())
             self.assertTrue((edit_dir / "segments" / "seg_002.wav").is_file())
+            self.assertEqual(sha1_file(edit_dir / "narration.wav"), sha1_file(workdir / "narration.wav"))
+            fcp = ET.parse(edit_dir / "timeline.fcpxml")
+            self.assertIsNotNone(fcp.find(".//spine//asset-clip[@name='seg_002.wav']"))
 
             # Shift segment 2 start in timeline.xml to frame 60 (2.0s at 30fps).
             tree = ET.parse(xml_path)
@@ -252,10 +284,10 @@ class FineTuningIntegrationTest(unittest.TestCase):
                     workdir,
                     "--timeline",
                     edited_xml,
-                    "--resume",
-                    "--asr",
-                    "none",
-                    "--no-qa",
+                    "--update-video",
+                    "--subtitle-timing",
+                    "segments",
+                    "--skip-video-check",
                     "--json",
                 ),
                 timeout=120,

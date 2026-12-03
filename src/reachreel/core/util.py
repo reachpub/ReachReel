@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from contextlib import nullcontext
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from tempfile import mkstemp
 from typing import Any
 
@@ -248,6 +249,16 @@ def read_json(path: Path, default: Any = None) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return default
+
+
+def media_filename(stem: str, *, suffix: str, prefix: str = "") -> str:
+    """Build a portable filename while reserving space for its prefix and suffix."""
+    label = re.sub(r'[<>:"/\\|?*\x00-\x1f\ud800-\udfff]', "_", stem).rstrip(" .") or "video"
+    if PureWindowsPath(f"{prefix}{label}{suffix}").is_reserved():
+        label = f"_{label}"
+    limit = 255 - len(prefix.encode("utf-8")) - len(suffix.encode("utf-8"))
+    label = label.encode("utf-8")[:limit].decode("utf-8", errors="ignore")
+    return f"{prefix}{label}{suffix}"
 
 
 def sha1_text(text: str) -> str:

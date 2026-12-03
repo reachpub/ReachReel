@@ -4,7 +4,7 @@
 
 本文定义 ReachReel 从「命令行工具」走向「桌面面板 + CLI 双入口」的架构、契约和落地顺序。
 
-结论先放在前面：**面板不做成原生 GUI，而是把 ReachReel 变成一个本地服务（`reachreel serve`），面板是它的第一个客户端。**
+结论先放在前面：**面板不做成原生 GUI，而是把 ReachReel 变成一个本地服务（`reachreel studio`），面板是它的第一个客户端。**
 CLI、浏览器面板、未来的 Tauri 桌面壳、局域网里的 iPad，全部走同一套契约。
 
 相关文档：[开发文档](DEVELOPMENT.md)、[路线图](ROADMAP.md)、[配置参考](CONFIGURATION.md)。
@@ -63,7 +63,7 @@ iPad / 笔记本浏览器（在沙发上审文案、改一句、点重跑）
 3. **单 worker 串行队列。** MLX/Ollama 吃满内存，任务级并发只会 OOM。并发只发生在任务内部（`vlm_workers`）。
 4. **本地优先，引擎可插拔。** MLX 是「arm64 上的加速后端之一」，不是唯一实现；远程模型是可选兜底，不是主路径。
 5. **隐私边界靠近素材，交互边界远离机器。** 画面帧留在本机；只有文字摘要/旁白允许走远程。
-6. **阶段级动作必须一一对应。** `reachreel tts <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`。
+6. **阶段级动作必须一一对应。** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`。
 
 ---
 
@@ -78,7 +78,7 @@ flowchart TB
         API["外部 HTTP 客户端<br/>脚本 / CI / Webhook（v3）"]
     end
 
-    subgraph server["本地服务 reachreel serve"]
+    subgraph server["本地服务 reachreel studio"]
         FAST["FastAPI<br/>127.0.0.1 + token"]
         SSE["SSE 事件流<br/>/api/jobs/{id}/events"]
         JOBS["JobRunner<br/>SQLite 队列，单 worker"]
@@ -91,7 +91,7 @@ flowchart TB
     end
 
     subgraph disk["磁盘（真相）"]
-        WD["output/{job_id}/<br/>manifest.json · events.jsonl<br/>scenes.json · script.json · final.mp4"]
+        WD["output/{job_id}/<br/>manifest.json · events.jsonl<br/>scenes.json · script.json · video_narrated.mp4"]
     end
 
     WEB --> FAST
@@ -114,7 +114,7 @@ flowchart TB
 ### 3.1 进程模型
 
 ```text
-reachreel serve            # 一个 uvicorn 进程；默认只绑定 127.0.0.1
+reachreel studio            # 一个 uvicorn 进程；默认只绑定 127.0.0.1
   └── worker thread/coroutine
         └── subprocess: python -m reachreel __run_job <job_id>
               └── Pipeline（MLX / Ollama / FFmpeg）
@@ -138,7 +138,7 @@ output/
     tts/*.wav    narration.wav
     subtitles.srt  subtitles.ass
     bgm_loop.wav  mix.wav
-    final.mp4    qa.json    review.md
+    video_narrated.mp4    qa.json    review.md
 ```
 
 `job_id` 直接复用 `Pipeline.__init__` 现有的 `f"{video.stem}_{stamp}"` 规则，**不引入第二套 ID 体系**。
@@ -208,10 +208,10 @@ stateDiagram-v2
 | `tts` | 配音 + 时间轴 | `timeline.json`, `narration.wav` | ✅ |
 | `subtitles` | 字幕 | `subtitles.srt`, `.ass` | ✅ |
 | `mix` | 混音 | `mix.wav` | ✅ |
-| `render` | 渲染成片 | `final.mp4` | ✅ |
+| `render` | 渲染成片 | `<source_stem>_narrated.mp4` | ✅ |
 | `qa` | 质量检查 | `qa.json` | ✅ |
 
-别名沿用 `STAGE_ALIASES`（`analyze→vlm`、`timeline→tts`、`subtitle→subtitles`、`scenes→probe`）。
+别名沿用 `STAGE_ALIASES`（`analyze→vlm`、`voiceover→tts`、`subtitle→subtitles`、`check-video→qa`、`scenes→probe`）。
 
 ---
 
@@ -251,7 +251,7 @@ stateDiagram-v2
 {"seq":15,"t":...,"type":"paused","stage":"script","reason":"pause_after"}
 
 // 终止
-{"seq":21,"t":...,"type":"job_end","status":"done","output":"output/xxx/final.mp4","qa_status":"warn","elapsed":1934.5}
+{"seq":21,"t":...,"type":"job_end","status":"done","output":"output/xxx/video_narrated.mp4","qa_status":"warn","elapsed":1934.5}
 {"seq":21,"t":...,"type":"job_end","status":"failed","exit_code":1,"error":{"code":"llm_unreachable","params":{"url":"http://localhost:11434"},"message":"Cannot reach Ollama","hint":"Run `ollama serve`"}}
 ```
 
@@ -284,10 +284,10 @@ def setup_logging(verbose: bool = False, sink: Callable[[dict], None] | None = N
 | GET | `/api/jobs/{id}` | — | 详情：manifest 摘要 + 阶段状态 + QA |
 | GET | `/api/jobs/{id}/events` | `run --emit-events` | SSE，支持 `?since=` |
 | POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` 子进程树 |
-| POST | `/api/jobs/{id}/retry` | `run --out` | 从缓存继续，保留已知阶段 |
+| POST | `/api/jobs/{id}/retry` | `resume <workdir>` | 从缓存继续，保留已知阶段 |
 | POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`，**局部重跑的唯一入口** |
 | GET/PUT | `/api/jobs/{id}/script` | 手改 `script.json` | 审校页读写；PUT 后建议自动触发 `tts→…→qa` |
-| GET | `/api/jobs/{id}/preview/{name}` | — | 白名单文件回放：`final.mp4`、`narration.wav`、`tts/seg_007.wav` |
+| GET | `/api/jobs/{id}/preview/{name}` | — | 回放白名单产物。请求 `final.mp4` 时返回当前成片 |
 | POST | `/api/jobs/{id}/reveal` | — | 在访达/资源管理器里显示（`open -R` / `explorer /select,` / `xdg-open`） |
 | GET/PUT | `/api/settings` | `config.toml` | 面板设置；密钥单独走 Keychain，不回显明文 |
 
@@ -308,7 +308,7 @@ def setup_logging(verbose: bool = False, sink: Callable[[dict], None] | None = N
   → PUT /api/jobs/{id}/script
   → POST /api/jobs/{id}/stages {"stages":["tts","render","qa"]}
       （服务端自动补齐依赖：tts 之后必须 subtitles、mix，然后才能 render）
-  → SSE 推 stage_start(tts) ... artifact(final.mp4) ... qa
+  → SSE 推 stage_start(tts) ... artifact(video_narrated.mp4) ... qa
   → 面板只刷新第 7 段的时间与试听，不整页重载
 ```
 
@@ -462,10 +462,10 @@ reachreel doctor --json
 面板是本机工具，不是公网服务。硬性约束：
 
 1. **默认绑定 `127.0.0.1`**，端口随机或 8760 起。
-2. **启动时生成一次性 token**，写入 `~/.reachreel/token`（权限 0600），前端由 `serve --open` 通过 URL fragment 注入；所有 `/api/*` 校验 `X-ReachReel-Token`（`/api/health` 除外）。
+2. **启动时生成一次性 token**，写入 `~/.reachreel/token`（权限 0600），前端由 `studio --open` 通过 URL fragment 注入；所有 `/api/*` 校验 `X-ReachReel-Token`（`/api/health` 除外）。
 3. **不做 CORS**，静态资源与 API 同源；校验 `Origin`/`Host` 头，拒绝跨站请求（`Sec-Fetch-Site` 检查）。
-4. **文件接口白名单**：`/preview/{name}` 只允许 `final.mp4`、`narration.wav`、`mix.wav`、`subtitles.srt`、`tts/*.wav`，禁止任意路径拼接。
-5. **远程访问需显式开启**：`serve --host 0.0.0.0 --password ...`，并在设置页显著提示「这不是公网服务」。文档里写清楚不要做端口映射。
+4. `/preview/{name}` 只提供工作目录内的白名单产物。固定的 `final.mp4` 预览路径通过任务清单找到当前成片。
+5. **远程访问的规划。** 要求用户主动开启并设置密码，并在设置页提示仅在局域网使用。文档中应说明需关闭端口映射。
 6. `POST /api/jobs` 的 `video` 只接受本机存在的路径；上传走单独的临时目录，不写入 `output/`。
 
 ---
@@ -556,7 +556,7 @@ v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素�
 8. `src/reachreel/events.py`：`EventSink` + `events.jsonl` + `pipeline._run_stages` 埋点
 9. `src/reachreel/jobs.py`：SQLite 任务表、单 worker 队列、启动扫描恢复
 10. `src/reachreel/server/app.py`：REST + SSE + token
-11. `src/reachreel/cli/main.py` 加 `serve`、`run --emit-events`
+11. `src/reachreel/cli/main.py` 加 `studio`、`run --emit-events`
 12. 前端四页（先手写 200 行 HTML 验证，再上框架）
 
 **P2 · 引擎与远程（约 2 周）**
@@ -572,7 +572,7 @@ v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素�
 
 ## 16. v1 验收标准
 
-- [ ] `reachreel serve --open` 一条命令打开面板，浏览器里能看到已有 `output/` 任务
+- [ ] `reachreel studio --open` 一条命令打开面板，浏览器里能看到已有 `output/` 任务
 - [ ] 浏览器里新建任务 → 跑完 → 队列状态、ETA、日志、QA 全可见
 - [ ] 关掉浏览器 10 分钟再打开，进度与日志不丢（SSE 回放）
 - [ ] `Ctrl-C` / 取消 → 子进程被清理，不留孤儿 FFmpeg/Ollama 请求

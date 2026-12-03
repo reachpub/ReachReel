@@ -4,7 +4,7 @@
 
 This document defines the architecture, contracts, and implementation order for ReachReel's move from a command-line tool to a "desktop panel + CLI dual entry points".
 
-The conclusion first: **the panel is not a native GUI. Instead, ReachReel becomes a local service (`reachreel serve`), and the panel is its first client.**
+The conclusion first: **the panel is not a native GUI. Instead, ReachReel becomes a local service (`reachreel studio`), and the panel is its first client.**
 The CLI, browser panel, future Tauri desktop shell, and an iPad on the LAN all go through the same contract.
 
 Related docs: [Development](DEVELOPMENT.md), [Roadmap](ROADMAP.md), [Configuration](CONFIGURATION.md).
@@ -63,7 +63,7 @@ The only benefits of a native GUI (system integration, drag-and-drop, notificati
 3. **Single-worker serial queue.** MLX/Ollama saturate memory; job-level concurrency only leads to OOM. Concurrency happens only inside a job (`vlm_workers`).
 4. **Local-first, pluggable engines.** MLX is "one of the acceleration backends on arm64", not the only implementation; remote models are an optional fallback, not the main path.
 5. **The privacy boundary stays near the footage; the interaction boundary stays away from the machine.** Visual frames stay on the local machine; only text summaries/narration may go remote.
-6. **Stage-level actions must correspond one-to-one.** `reachreel tts <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`.
+6. **Stage-level actions must correspond one-to-one.** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`.
 
 ---
 
@@ -78,7 +78,7 @@ flowchart TB
         API["External HTTP clients<br/>scripts / CI / Webhook (v3)"]
     end
 
-    subgraph server["Local service reachreel serve"]
+    subgraph server["Local service reachreel studio"]
         FAST["FastAPI<br/>127.0.0.1 + token"]
         SSE["SSE event stream<br/>/api/jobs/{id}/events"]
         JOBS["JobRunner<br/>SQLite queue, single worker"]
@@ -91,7 +91,7 @@ flowchart TB
     end
 
     subgraph disk["Disk (truth)"]
-        WD["output/{job_id}/<br/>manifest.json · events.jsonl<br/>scenes.json · script.json · final.mp4"]
+        WD["output/{job_id}/<br/>manifest.json · events.jsonl<br/>scenes.json · script.json · video_narrated.mp4"]
     end
 
     WEB --> FAST
@@ -114,7 +114,7 @@ The only difference between the two is "who owns the queue" — the CLI is its o
 ### 3.1 Process model
 
 ```text
-reachreel serve            # a single uvicorn process; binds 127.0.0.1 only by default
+reachreel studio            # a single uvicorn process; binds 127.0.0.1 only by default
   └── worker thread/coroutine
         └── subprocess: python -m reachreel __run_job <job_id>
               └── Pipeline (MLX / Ollama / FFmpeg)
@@ -138,7 +138,7 @@ output/
     tts/*.wav    narration.wav
     subtitles.srt  subtitles.ass
     bgm_loop.wav  mix.wav
-    final.mp4    qa.json    review.md
+    video_narrated.mp4    qa.json    review.md
 ```
 
 `job_id` directly reuses the existing `Pipeline.__init__` rule `f"{video.stem}_{stamp}"`, **without introducing a second ID scheme**.
@@ -208,10 +208,10 @@ Do not decide based on "is this job in memory"; depend only on disk.
 | `tts` | Voiceover + timeline | `timeline.json`, `narration.wav` | ✅ |
 | `subtitles` | Subtitles | `subtitles.srt`, `.ass` | ✅ |
 | `mix` | Mix | `mix.wav` | ✅ |
-| `render` | Render final cut | `final.mp4` | ✅ |
+| `render` | Render final cut | `<source_stem>_narrated.mp4` | ✅ |
 | `qa` | Quality check | `qa.json` | ✅ |
 
-Aliases continue to use `STAGE_ALIASES` (`analyze→vlm`, `timeline→tts`, `subtitle→subtitles`, `scenes→probe`).
+Aliases follow `STAGE_ALIASES` (`analyze→vlm`, `voiceover→tts`, `subtitle→subtitles`, `check-video→qa`, `scenes→probe`).
 
 ---
 
@@ -251,7 +251,7 @@ Aliases continue to use `STAGE_ALIASES` (`analyze→vlm`, `timeline→tts`, `sub
 {"seq":15,"t":...,"type":"paused","stage":"script","reason":"pause_after"}
 
 // End
-{"seq":21,"t":...,"type":"job_end","status":"done","output":"output/xxx/final.mp4","qa_status":"warn","elapsed":1934.5}
+{"seq":21,"t":...,"type":"job_end","status":"done","output":"output/xxx/video_narrated.mp4","qa_status":"warn","elapsed":1934.5}
 {"seq":21,"t":...,"type":"job_end","status":"failed","exit_code":1,"error":{"code":"llm_unreachable","params":{"url":"http://localhost:11434"},"message":"Cannot reach Ollama","hint":"Run `ollama serve`"}}
 ```
 
@@ -284,10 +284,10 @@ All endpoints require `X-ReachReel-Token` (see §10). By default it listens only
 | GET | `/api/jobs/{id}` | — | Details: manifest summary + stage status + QA |
 | GET | `/api/jobs/{id}/events` | `run --emit-events` | SSE, supports `?since=` |
 | POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` the subprocess tree |
-| POST | `/api/jobs/{id}/retry` | `run --out` | Continue from cache, keeping known stages |
+| POST | `/api/jobs/{id}/retry` | `resume <workdir>` | Continue from cache, keeping known stages |
 | POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`, **the only entry point for local reruns** |
 | GET/PUT | `/api/jobs/{id}/script` | Edit `script.json` by hand | Review page read/write; after PUT it is recommended to automatically trigger `tts→…→qa` |
-| GET | `/api/jobs/{id}/preview/{name}` | — | Allowlisted file playback: `final.mp4`, `narration.wav`, `tts/seg_007.wav` |
+| GET | `/api/jobs/{id}/preview/{name}` | — | Play allowlisted artifacts. Request `final.mp4` to play the current render |
 | POST | `/api/jobs/{id}/reveal` | — | Show in Finder/Explorer (`open -R` / `explorer /select,` / `xdg-open`) |
 | GET/PUT | `/api/settings` | `config.toml` | Panel settings; secrets go through the Keychain separately and are never echoed in plaintext |
 
@@ -308,7 +308,7 @@ User edits the narration of segment 7 on the review page
   → PUT /api/jobs/{id}/script
   → POST /api/jobs/{id}/stages {"stages":["tts","render","qa"]}
       (the server fills in dependencies automatically: after tts it must run subtitles and mix before render)
-  → SSE pushes stage_start(tts) ... artifact(final.mp4) ... qa
+  → SSE pushes stage_start(tts) ... artifact(video_narrated.mp4) ... qa
   → the panel refreshes only segment 7's timing and audio preview, not the whole page
 ```
 
@@ -462,10 +462,10 @@ Other platform details: Windows long paths (workdir uses a short ID, don't expan
 The panel is a local tool, not a public service. Hard constraints:
 
 1. **Bind to `127.0.0.1` by default**, with a random port or starting at 8760.
-2. **Generate a one-time token at startup**, write it to `~/.reachreel/token` (permissions 0600); the frontend is injected via the URL fragment by `serve --open`; every `/api/*` validates `X-ReachReel-Token` (except `/api/health`).
+2. **Generate a one-time token at startup**, write it to `~/.reachreel/token` (permissions 0600); the frontend is injected via the URL fragment by `studio --open`; every `/api/*` validates `X-ReachReel-Token` (except `/api/health`).
 3. **No CORS**; static assets and API are same-origin; validate `Origin`/`Host` headers and reject cross-site requests (`Sec-Fetch-Site` check).
-4. **File endpoint allowlist**: `/preview/{name}` only permits `final.mp4`, `narration.wav`, `mix.wav`, `subtitles.srt`, `tts/*.wav`; arbitrary path concatenation is forbidden.
-5. **Remote access requires explicit opt-in**: `serve --host 0.0.0.0 --password ...`, with a prominent notice on the settings page that "this is not a public service". Document clearly that port forwarding must not be set up.
+4. `/preview/{name}` serves allowlisted artifacts from the work directory. The stable `final.mp4` preview name resolves to the current render recorded in the manifest.
+5. **Proposed remote access controls.** Require explicit opt-in and password protection, and show a local-network notice on the settings page. Document that port forwarding should stay off.
 6. `video` in `POST /api/jobs` accepts only paths that exist on the local machine; uploads go to a separate temporary directory and are never written into `output/`.
 
 ---
@@ -556,7 +556,7 @@ v3 is not "going cloud" but "local node + remote interface": compute and footage
 8. `src/reachreel/events.py`: `EventSink` + `events.jsonl` + `pipeline._run_stages` instrumentation
 9. `src/reachreel/jobs.py`: SQLite job table, single-worker queue, startup scan recovery
 10. `src/reachreel/server/app.py`: REST + SSE + token
-11. `src/reachreel/cli/main.py` add `serve`, `run --emit-events`
+11. `src/reachreel/cli/main.py` add `studio`, `run --emit-events`
 12. frontend four pages (first validate with a hand-written 200-line HTML page, then move to a framework)
 
 **P2 · Engines and remote (~2 weeks)**
@@ -572,7 +572,7 @@ v3 is not "going cloud" but "local node + remote interface": compute and footage
 
 ## 16. v1 acceptance criteria
 
-- [ ] `reachreel serve --open` opens the panel with one command; existing `output/` jobs are visible in the browser
+- [ ] `reachreel studio --open` opens the panel with one command; existing `output/` jobs are visible in the browser
 - [ ] Create a job in the browser → run to completion → queue status, ETA, logs, and QA are all visible
 - [ ] Close the browser for 10 minutes and reopen it; progress and logs are not lost (SSE replay)
 - [ ] `Ctrl-C` / cancel → the subprocess is cleaned up, leaving no orphaned FFmpeg/Ollama requests

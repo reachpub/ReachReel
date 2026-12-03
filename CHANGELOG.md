@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking CLI change.** Replace `export --out` with `export --output-dir`. Replace `--out` on `voices --preview` and `licenses` with `--output-file`. Use `pick --export-for-editing` in place of `pick --export-edit`.
+- **Breaking CLI change.** Replace `--bgm`, `--bgm-dir`, `--bgm-fade`, and `--no-bgm` with `--background-music`, `--background-music-dir`, `--background-music-fade-out`, and `--no-background-music`. For mixing, use `--background-music-volume`, `--background-music-reduction`, `--original-audio-volume`, and `--original-audio-reduction` in place of `--bgm-volume`, `--bgm-duck-db`, `--ambient-volume`, and `--ambient-duck-db`. The new options take the same values.
+- **Breaking CLI change.** Use `--skip-video-check` in place of `--no-qa` on `run`, `resume`, `edit`, and `import`.
+- **Breaking CLI change.** On `edit`, replace `--disable` with `--skip-segment`, `--enable` with `--restore-segment`, and `--clear-audio-override` with `--use-generated-voiceover`. On `import`, replace `--cuts` with `--cut-list` to reuse a `cuts.json` file.
+- **Breaking CLI change.** Use `reachreel check-video` to check a finished video, `reachreel studio --open` to open the editing panel, and `reachreel prepare-post` to draft a cover, titles, and description. These replace the `qa`, `serve`, and `package` commands. Replace `run --package` with `run --prepare-post`, and use `--fail-on-warning` in place of `qa --strict` and `--qa-strict`. The former command and option names have been removed.
+- `edit` and `import` use the job's saved narration and voice languages by default. Remove `--language`, `--content-language`, and `--voice-language` from these commands and use `--ui-language` to change the terminal messages. Both commands now honor `--cache-dir` and `--no-cache` when updating the video.
+- **Breaking CLI change.** Replace `--cut-preview` with `--cut-suggestions-file` on `edit` and `evidence`, `edit --trim-black` with `edit --trim-black-edges`, and `import --segment-audio` with `import --narration-segment-audio`.
+- **Breaking CLI change.** Replace `reachreel tune` with `reachreel edit`. Use `--narration-segment`, `--segment-start`, `--voice-speed`, `--voice-instructions`, and `--voice-volume-db` in place of `--segment`, `--start`, `--speed`, `--instruct`, and `--gain-db`. Use `--remove-ranges` and `--keep-ranges` instead of `--cut` and `--keep`.
+- **Breaking CLI change.** Replace `tune --apply` with `edit --update-video` and `import --resume` with `import --update-video`. By default, both commands save changes to the job. Add `--update-video` to generate the updated video. Replace `import --narration` with `import --narration-audio`.
+- **Breaking CLI change.** Replace `--tts-pitch` and `--tts-volume` with `--voice-pitch` and `--voice-volume`. Use `--voice-reference-audio` and `--voice-reference-text` in place of `--tts-ref-audio` and `--tts-ref-text`.
+- **Breaking CLI change.** Replace `reachreel tts` with `reachreel voiceover`. In a `run --only` stage list, use `voiceover` in place of `tts` or `timeline`. Replace `--tts-speed` with `--voice-speed` and `--tts-instruct` with `--voice-instructions`.
+- **Breaking CLI change.** Replace `--tts` with `--voice-engine`. For editing exports, replace `--narration-mode segments` with `--split-narration` to put separate narration clips on the timeline. Omit `--narration-mode track` to use the default single narration clip.
+- **Breaking CLI change.** Use `--language zh` or `--language en` to set the interface and content together and have voiceover follow the content. Replace `--lang` with `--ui-language` and `--tts-language` with `--voice-language`. In the installer, replace `--lang` with `--ui-language` and `--content-lang` with `--content-language`.
+- Stage help lists the options each command uses. Set voice options with `run` or `voiceover`, and subtitle recognition options with `run` or `subtitle`. For terminal messages on tools such as `status`, use `--ui-language`.
+- Use `run --only check-video` for the finished video check. Terminal stage lists use command names such as `voiceover` and `check-video`. Use `edit -s` to select a segment and `edit -u` or `import -u` to update the video.
+- Changing the voiceover language selects the matching default if a lower-priority Kokoro voice is incompatible. Studio accepts `background` and `plain` subtitle styles.
+- **Breaking CLI change.** Use `--video-context`, `--narration-style`, `--narration-preset`, and `--narration-amount` in place of `--brief`, `--style`, `--style-preset`, and `--density`.
+- **Breaking CLI change.** Use `--subtitle-timing speech` or `--subtitle-timing segments` in place of `--asr mlx-whisper` or `--asr none`. Use `--subtitle-chars-per-line`, `--subtitle-margin-bottom`, and `--subtitle-background-padding` in place of `--subtitle-chars`, `--subtitle-margin-v`, and `--subtitle-box-padding`.
+- **Breaking CLI change.** Use `run --rebuild`, `analyze --refresh`, or `scan --refresh` in place of each command's `--force`. Use `run --redo-scenes-and-script` in place of `run --no-resume`.
+- **Breaking CLI change for subtitles.** Use `--subtitle-mode selectable` in place of `--no-burn`, or choose `always-on` to put subtitles on the video. Use `--subtitle-style` in place of `--subtitle-render`. The old `box` and `none` values become `background` and `plain`.
+- **Breaking CLI change.** Replace `scan --tier0-only` with `scan --basic` for the basic scan. Replace `export --force` with `export --overwrite` to replace an existing editing bundle.
+- Name rendered videos `<source_stem>_narrated.mp4` and batch editing clips `<sequence>_<source_stem>.<format>`. Read the actual output paths from the job or editing bundle manifest. Existing jobs can still read `final.mp4`.
+- **Breaking** for `run`, `analyze`, and `scan`. Use `--work-root` to create a job or catalog at its automatically named path. Use an existing work directory as the argument to `run` or `analyze`. This replaces their `--out` and `--workdir` flags. Scripts can read `workdir` or `catalog_dir` from `--json`.
+- **Breaking** for `scan --in-place`. Use `--work-root` to store the catalog on the source drive, under `catalogs/<source_name>/`. Move a legacy `.reachreel/` catalog to that path before rescanning to preserve curation.
+
 ## [0.7.0] - 2026-12-02
 
 ### Added

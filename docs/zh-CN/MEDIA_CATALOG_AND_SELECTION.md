@@ -132,7 +132,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
   Create output directory and start scan? [Y/n]
   ```
 
-- **可选随盘携带模式（`--in-place`）**：显式将索引写入 `<source_dir>/.reachreel/`，方便移动硬盘跨电脑携带（仅显式开启，永不作为默认，且自动排除出递归扫描）。
+- **索引随盘携带**时，把 `--work-root` 指向素材盘上的目录。如果直接选择素材目录，索引写入 `<source_dir>/catalogs/<source_name>/`，递归扫描会排除该索引目录。
 
 ---
 
@@ -211,7 +211,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
    - `tier0_technical` 与缩略图只绑定 `video_key` 和 `analyzer_version`——切换 VLM 模型或切换 `content_language` 时不重新解码原片。
    - `tier1_semantic` 绑定 `(video_key, vlm_model, prompt_version, content_language)`，并直接复用已缓存的缩略图。
    - 两层结果均可对接本机共享缓存（`core.cache.cache_root()`），跨目录复用。
-3. **人工标注独立保护**：`user_curation`（人工留用/排除、自定义标题、标签和备注）与 `tier1_semantic` 分离存储。后续升级更强 VLM 执行 `scan --force` 刷新语义结果时，绝不覆盖用户手工编辑内容。
+3. **人工标注独立保护**：`user_curation`（人工留用/排除、自定义标题、标签和备注）与 `tier1_semantic` 分离存储。后续升级更强 VLM 执行 `scan --refresh` 刷新语义结果时，绝不覆盖用户手工编辑内容。
 4. **缩略图体积控制**：每条素材保留 1–3 张 640px 宽 JPEG/WebP（单张约 20–40 KB；300 条素材总计约 15–30 MB），换取离线秒开审片页与免重解码精排。
 5. **隐私与安全**：
    - 所有路径校验防止路径穿越与符号链接越界逃逸。
@@ -227,23 +227,23 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
 ```bash
 reachreel scan <source_dir> \
   [--config <file>] \
-  [--out <dir> | --work-root <dir> | --in-place] \
-  [--tier0-only] \
+  [--work-root <dir>] \
+  [--basic] \
   [--include-live-photos] \
   [--long-clip-split-seconds 30] \
   [--content-language zh|en] \
   [--vlm-model <model>] \
-  [--force] \
+  [--refresh] \
   [-y | --yes] \
   [-q | --quiet] \
   [--json]
 ```
 
 行为说明：
-- 输出路径选项遵循 [开发文档 §5.12](DEVELOPMENT.md)：`--out <dir>` 直接写入精确目录 `<dir>`，`--work-root <dir>` 写入 `<dir>/catalogs/<source_name>/`，`--in-place` 写入 `<source_dir>/.reachreel/`（三者互斥）。
+- `--work-root <dir>` 将索引写入 `<dir>/catalogs/<source_name>/`。根目录的取值优先级见[开发文档 §5.12](DEVELOPMENT.md)。
 - 递归发现 `<source_dir>` 下的视频文件（自动跳过隐藏/系统目录和自身输出目录，统计跳过的图片与实况伴生视频）。
 - 执行 Tier 0 技术体检、代表帧缩略图抽取与重复镜头分组。
-- 除非传入 `--tier0-only`，对通过基础读取的素材执行 Tier 1 轻量 VLM 索引（默认增量复用缓存，`--force` 强制刷新）。
+- 除非传入 `--basic`，对通过基础读取的素材执行 Tier 1 轻量 VLM 索引（默认增量复用缓存，`--refresh` 强制刷新）。
 - 原子写入 `catalog.json` 并生成零依赖的本地静态审片页 `review.html`（展示缩略图、硬伤标签、重复组对比、标题、描述与标签）。
 
 ### 7.2 `reachreel pick`
@@ -264,7 +264,7 @@ reachreel pick <catalog_dir> \
   [--name sunset_broll] \
   [--source-root <dir>] \
   [--symlink-to <dir> | --copy-to <dir>] \
-  [--export-edit <dir> [--format mp4|mov]] \
+  [--export-for-editing <dir> [--format mp4|mov]] \
   [-q | --quiet] \
   [--json]
 ```
@@ -277,7 +277,7 @@ reachreel pick <catalog_dir> \
 - 支持四种下游交接：
   1. **离线审片**：浏览器直接打开 `review.html` 核对结果。
   2. **目录交接**：`--symlink-to <dir>`（本机零额外占空间）或 `--copy-to <dir>`（只把挑中的正片从外置盘拷回本机；支持外置盘重新挂载后通过 `--source-root <dir>` 自动重连）。
-  3. **剪辑软件交接**：`--export-edit <dir>` 复用 `media/edit_export.py` 导出统一剪辑素材包（同时包含 Premiere Pro / DaVinci Resolve XML、FCPXML 以及剪映/CapCut 素材，可选 `--format mp4|mov`）。
+  3. **剪辑软件交接**：`--export-for-editing <dir>` 复用 `media/edit_export.py` 导出统一剪辑素材包（同时包含 Premiere Pro / DaVinci Resolve XML、FCPXML 以及剪映/CapCut 素材，可选 `--format mp4|mov`）。 素材文件按选片顺序编号并保留原片名，例如 `clips/0001_Dunes.mp4`。时间线和交接清单引用实际文件路径。
   4. **成片制作交接**：直接将入选素材送入 `reachreel analyze` 或 `reachreel run`（Tier 2）。
 
 具名选片在 `selections/` 下记录素材身份、原片区间、筛选条件和理由。更新索引时使用建议锁，扫描覆盖 JSON 前也会检查分析过程中是否有人编辑了索引。
@@ -303,16 +303,16 @@ reachreel pick <catalog_dir> \
 
 ### 阶段 A —— 统一 CLI 输出路径与确认机制（[开发文档 §5.12](DEVELOPMENT.md)）
 
-- 将 `analyze` 与 `run` 统一迁移到共享输出目录解析（`--out <精确目录>` | `--work-root <父根目录>` > `config.toml` 显式 `work_root` > `<CWD>/output/...` 配合交互终端 `Y/n` 确认及源目录内 `[y/N]` 警告），并在 `CHANGELOG.zh-CN.md`、`USER_GUIDE.md`、`CONFIGURATION.md` 中同步记录旧 `--workdir` / 父目录 `--out` 的迁移说明。
+- 将 `analyze` 与 `run` 统一迁移到共享输出目录解析（`--work-root <父根目录>` > `config.toml` 显式 `work_root` > `<CWD>/output/...` 配合交互终端 `Y/n` 确认及源目录内 `[y/N]` 警告）。已有工作目录直接传给 `run` 或 `analyze`。在 `CHANGELOG.zh-CN.md`、`USER_GUIDE.md`、`CONFIGURATION.md` 中同步记录旧 `--workdir` 与 `--out` 的迁移说明。
 - 补齐 `-y/--yes` 与全局 `-q/--quiet`。
-- **验收**：单元测试覆盖交互 TTY 确认、非 TTY 不阻塞行为、`--json`、`--out`/`--work-root` 免确认与互斥校验、`config.toml` 显式配置免确认、输出落在源目录内警告，以及父目录不可写报错。
+- **验收测试**覆盖交互终端确认、非交互场景不阻塞、`--json`、显式根目录覆盖、默认输出落在源目录内的提醒，以及父目录不可写报错。`--work-root` 指向素材目录时，素材发现会排除索引目录。
 
 ### 阶段 B —— MVP 1：`reachreel scan`（Tier 0 + Tier 1 + `review.html`）
 
 - 实现 `domain/catalog.py`、`media/inspect.py`、轻量 VLM `skim_clip()` 及双语提示词包、`pipeline/catalog.py` 与 `reachreel scan`。
 - 完整支持图片/视频混合目录、实况伴生视频过滤、重复镜头分组、按 `video_key` 复用共享缓存，以及静态审片页 `review.html`。
 - **验收**：
-  - 合成素材单元测试覆盖模糊/清晰区分、黑场/静止检测、极短误触过滤、实况配对识别、重复组排名、路径穿越拦截、改名后缓存命中，以及 `--force` 保留 `user_curation`。
+  - 合成素材单元测试覆盖模糊/清晰区分、黑场/静止检测、极短误触过滤、实况配对识别、重复组排名、路径穿越拦截、改名后缓存命中，以及 `--refresh` 保留 `user_curation`。
   - 真实混合素材目录验收：验证原目录零改动、单条平均耗时达标、混合照片视频不报错。
 
 ### 阶段 C —— MVP 2：`reachreel pick` 与下游交付闭环
@@ -324,4 +324,4 @@ reachreel pick <catalog_dir> \
 
 - 扩展照片/图片整理（`media_type: "image"`），支持封面与图集挑选。
 - 面向 1,000+ 条超大规模素材库接入可选本地多模态向量索引（CLIP/SigLIP），加速海量语义召回。
-- 在 `reachreel serve` Web 面板中直接提供交互式素材库浏览、星标与一键送入制作（见 [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md)）。
+- 在 `reachreel studio` Web 面板中直接提供交互式素材库浏览、星标与一键送入制作（见 [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md)）。

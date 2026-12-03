@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .. import __version__
 from ..core.cache import tts_cache_dir
-from ..core.config import STYLE_PRESETS, Settings
+from ..core.config import STYLE_PRESETS, Settings, normalize_subtitle_render
 from ..core.util import atomic_write_json, host_platform, read_json
 from ..domain.cuts import load_cuts, parse_ranges, parse_timestamp
 from ..domain.models import Cue
@@ -45,13 +45,14 @@ from ..pipeline.orchestrator import (
     doctor_report,
     workdir_status,
 )
+from ..pipeline.stage_inputs import LEGACY_RENDER_NAME, resolve_rendered_output
 from .runner import JobRunner, expand_stage_dependencies
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_JSON_BODY_BYTES = 128 * 1024 * 1024  # 128 MB cap for uploaded audio/XML payloads.
 
 _PREVIEW_ROOT_FILES = {
-    "final.mp4",
+    LEGACY_RENDER_NAME,
     "narration.wav",
     "mix.wav",
     "subtitles.srt",
@@ -84,7 +85,6 @@ _EDITABLE_GLOBAL_SETTINGS: dict[str, tuple[type, str]] = {
 }
 
 
-_VALID_SUBTITLE_RENDERS = {"outline", "box", "none"}
 _VALID_SUBTITLE_PRESETS = {"", "douyin", "reels", "shorts", "landscape"}
 
 
@@ -110,9 +110,7 @@ def _validate_global_setting(key: str, val: Any) -> Any:
         if val not in _VALID_SUBTITLE_PRESETS:
             raise ValueError(f"Unsupported subtitle_preset: {val!r}")
     if key == "subtitle_render":
-        val = val.strip().lower()
-        if val not in _VALID_SUBTITLE_RENDERS:
-            raise ValueError(f"Unsupported subtitle_render: {val!r}")
+        val = normalize_subtitle_render(val, strict=True)
     if key in {"subtitle_outline", "subtitle_box_padding"} and not (0.0 <= val <= 50.0):
         raise ValueError(f"{key} must be between 0 and 50.")
     if key in {"subtitle_margin_v", "subtitle_margin_left", "subtitle_margin_right"} and not (0 <= val <= 800):
@@ -155,7 +153,11 @@ def _is_allowed_preview_path(workdir: Path, relpath: str) -> Path | None:
     if not allowed:
         return None
     resolved_workdir = workdir.resolve()
-    candidate = (resolved_workdir / cleaned).resolve()
+    if cleaned == LEGACY_RENDER_NAME:
+        manifest = _read_dict(resolved_workdir / "manifest.json")
+        candidate = resolve_rendered_output(resolved_workdir, manifest).resolve()
+    else:
+        candidate = (resolved_workdir / cleaned).resolve()
     if not candidate.is_relative_to(resolved_workdir) or not candidate.is_file():
         return None
     return candidate
@@ -270,7 +272,7 @@ class StudioState:
             "pending_stages": status["pending_stages"],
             "runtime_state": self.runner.job_state(job_id),
             "thumbnail": thumb,
-            "has_final": (workdir / "final.mp4").is_file(),
+            "has_final": "output" in status["artifacts"],
         }
 
     def job_detail(self, job_id: str, workdir: Path) -> dict[str, Any]:
@@ -361,6 +363,7 @@ class StudioState:
         snapshot = manifest.get("settings_snapshot") or {}
         render_settings = manifest.get("render_settings") or {}
         merged_settings = {**render_settings, **snapshot}
+        has_final = "output" in status["artifacts"]
 
         return {
             "id": job_id,
@@ -368,11 +371,9 @@ class StudioState:
             "status": status,
             "runtime_state": self.runner.job_state(job_id),
             "video": status["video"],
-            "has_final": (workdir / "final.mp4").is_file(),
+            "has_final": has_final,
             "has_source": bool(status["video"].get("exists")),
-            "final_url": f"/api/jobs/{job_id}/preview/final.mp4"
-            if (workdir / "final.mp4").is_file()
-            else None,
+            "final_url": f"/api/jobs/{job_id}/preview/{LEGACY_RENDER_NAME}" if has_final else None,
             "source_url": f"/api/jobs/{job_id}/source-video"
             if status["video"].get("exists")
             else None,
@@ -1066,7 +1067,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 if shutil.which("open"):
                     import subprocess
 
-                    target = workdir / "final.mp4" if (workdir / "final.mp4").is_file() else workdir
+                    target = _is_allowed_preview_path(workdir, LEGACY_RENDER_NAME) or workdir
                     subprocess.Popen(["open", "-R", str(target)])
                 self._send_json(HTTPStatus.OK, {"ok": True, "workdir": str(workdir)})
                 return

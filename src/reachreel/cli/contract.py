@@ -68,7 +68,7 @@ def describe_cli(parser: argparse.ArgumentParser, command: str | None = None) ->
 
 
 def _analysis_workflow() -> dict[str, Any]:
-    selection = ["tune", "<workdir>", "--cut-preview", "<preview_file>", "--accept-cut", "<cut_id>"]
+    selection = ["edit", "<workdir>", "--cut-suggestions-file", "<preview_file>", "--accept-cut", "<cut_id>"]
     return {
         "sequence": [
             "analyze", "evidence", "script", "measure_narration", "suggest_cuts",
@@ -76,8 +76,9 @@ def _analysis_workflow() -> dict[str, Any]:
         ],
         "steps": {
             "analyze": {
-                "argv": ["analyze", "<video>", "--out", "<workdir>", "--json"],
+                "argv": ["analyze", "<video>", "--work-root", "<work_root>", "--json"],
                 "writes_workdir": True,
+                "workdir_field": "workdir",
                 "json_fields": ["workdir", "output", "quality_flags"],
             },
             "evidence": {
@@ -93,19 +94,21 @@ def _analysis_workflow() -> dict[str, Any]:
                 "optional_json_fields": ["narration_status"],
             },
             "measure_narration": {
-                "argv": ["tts", "<workdir>", "--json"],
+                "argv": ["voiceover", "<workdir>", "--json"],
                 "optional": True,
                 "writes_workdir": True,
                 "json_fields": ["workdir", "output"],
             },
             "suggest_cuts": {
-                "argv": ["tune", "<workdir>", "--suggest-cuts", "--json"],
+                "argv": ["edit", "<workdir>", "--suggest-cuts", "--json"],
                 "writes_workdir": False,
                 "save_stdout_as": "<preview_file>",
                 "json_fields": ["dry_run", "cut_suggestions", "cut_preview_version", "seconds_saved", "narration_timing"],
             },
             "review_cut": {
-                "argv": ["evidence", "<workdir>", "--cut-preview", "<preview_file>", "--cut-id", "<cut_id>", "--json"],
+                "argv": [
+                    "evidence", "<workdir>", "--cut-suggestions-file", "<preview_file>", "--cut-id", "<cut_id>", "--json",
+                ],
                 "optional": True,
                 "selection_required": True,
                 "writes_workdir": True,
@@ -124,12 +127,12 @@ def _analysis_workflow() -> dict[str, Any]:
                 "json_fields": ["accepted_cut_ids", "cuts", "next_stage", "can_apply", "narration_timing"],
             },
             "resume": {
-                "argv": ["resume", "<workdir>", "--asr", "none", "--no-qa", "--json"],
+                "argv": ["resume", "<workdir>", "--subtitle-timing", "segments", "--skip-video-check", "--json"],
                 "writes_workdir": True,
                 "json_fields": ["output", "stages_executed"],
             },
             "qa": {
-                "argv": ["qa", "<workdir>", "--strict", "--json"],
+                "argv": ["check-video", "<workdir>", "--fail-on-warning", "--json"],
                 "writes_workdir": True,
                 "json_fields": ["output", "summary", "checks"],
                 "exit_code_field": "summary.exit_code",

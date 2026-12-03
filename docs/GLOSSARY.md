@@ -31,9 +31,9 @@
 | manifest | manifest | 不译「清单」（`manifest.json` 是文件名） |
 | artifact | 中间产物 | — |
 | resume | 复用 / 续跑 | 视语境：缓存复用→「复用」；任务恢复→「续跑」 |
-| force | 强制重做 | CLI 的 `--force` |
+| force | 强制重做 | 实现中的 `force`，对应 `run --rebuild`、`analyze --refresh`、`scan --refresh` |
 | dry run | dry run | 不译「空跑」「试运行」 |
-| stage command | 阶段命令 | `reachreel script/tts/...` |
+| stage command | 阶段命令 | 例如 `reachreel script`、`reachreel voiceover` |
 | local-only / fully local | 全本地 | 卖点用语，不要译「本地化」 |
 | out of the box | 开箱可用 | — |
 | media catalog | 素材索引 | `catalog.json`；与 i18n 语言包（`locales/*.toml`）区分 |
@@ -55,7 +55,7 @@
 | script | 解说词 / 文案 | `script.json`；界面里可用「文案」 |
 | segment | 段落 / 段 | `NarrationSegment`；字幕语境下用「条目」 |
 | cue | 字幕条目 | SRT 的 cue |
-| brief | 背景信息 | CLI 的 `--brief`；不译「简介」「摘要」 |
+| brief | 背景信息 | CLI 的 `--video-context`；不译「简介」「摘要」 |
 | style | 风格 | — |
 | density | 旁白密度 | `narration_density` |
 | voice | 音色 | 不译「声音」「嗓音」 |
@@ -74,7 +74,7 @@
 | English | 中文 | 说明 / 不要译成 |
 |---|---|---|
 | BGM | BGM | 不译「背景音乐」以外的说法；首次出现可注「背景音乐」 |
-| ducking | 闪避 | 不译「压低」「闪避处理」 |
+| ducking | 闪避 / 压低 | 工程文档用「闪避」。面向用户时可写「旁白播放时压低背景音乐或原声」 |
 | sidechain compress | 侧链压缩 | 技术描述用；用户文档用「闪避」 |
 | ambient | 原声 | 原片环境声；不译「氛围声」 |
 | cut list | 裁剪列表 | `cuts.json` 中按播放顺序保存的原片保留区间 |
@@ -96,7 +96,7 @@
 | QA gate | QA 闸门 | 不译「质量关卡」 |
 | pass / warn / fail | 通过 / 警告 / 失败 | — |
 | threshold | 阈值 | 不译「门限」 |
-| strict mode | 严格模式 | `--strict` |
+| fail on warning | 将警告视为失败 | `--fail-on-warning` |
 | review | 审校 | `review.md`；不译「审核」 |
 | render | 渲染 | — |
 | master | 母版 | 多平台导出时的成片版本 |
@@ -135,7 +135,7 @@
 
 | 代码 | 中文文档写法 | 备注 |
 |---|---|---|
-| `content.language` | 成片语言 | `zh` / `en` |
+| `content_language` | 成片语言 | `zh` / `en` |
 | `ui_language` | 界面语言 | 与成片语言独立 |
 | `speech_chars_per_second` | 字/秒（中文） | 英文见语言档案的 `words per second` |
 | `subtitle_max_chars` | 每行字数 | 中文按字；英文按词换行后按字符校验 |

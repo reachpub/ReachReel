@@ -36,11 +36,15 @@ adapter's job, not the user's.
 
 Rules:
 
-1. An explicit setting always wins; otherwise `tts_language` and `asr_language`
-   follow the primary subtag of `content_language`.
-2. `tts_language` must match the language of the selected voice. A mismatch is a
-   hard error, because the audio is still produced and passes QA while sounding
-   wrong.
+1. `--language zh` and `--language en` set `ui_language` and `content_language`
+   and clear the fixed `tts_language` so it follows the content. The individual
+   CLI options `--ui-language`, `--content-language`, and `--voice-language` take
+   priority. An empty `asr_language` also follows `content_language`. Run the
+   command with `--help` to see which language options it accepts.
+2. A Kokoro voice must match the effective voiceover language. When that
+   language changes, an incompatible voice from a lower-priority settings layer
+   is cleared so the matching default can be picked. A voice selected explicitly
+   in the same layer is checked during synthesis.
 3. `asr_language` is a *transcription* hint, not an output language: it only
    improves timing, so it may differ from `tts_language` when the voice speaks a
    different language than the script.

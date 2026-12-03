@@ -17,11 +17,11 @@ inputs/
 
 ## 用途
 
-`reachreel run` 会扫描 `inputs/bgm/` 里的音频，随机选一首（或用 `--bgm FILE` 指定），循环到视频长度，并在旁白和环境声出现时自动闪避。
+`reachreel run` 默认从 `inputs/bgm/` 随机选一首音频，循环播放到视频结束，并在旁白播放时自动压低音乐。
 
 - `inputs/bgm/` 不存在或为空时，管线不混 BGM，正常出片。
-- `--bgm FILE` 指定某一首。
-- `--no-bgm` 本次不混 BGM。
+- `--background-music FILE` 指定某一首。用 `--background-music-dir DIR` 指定选曲目录。
+- `--no-background-music` 让成片不加背景音乐。
 - 目录会在首次运行时自动创建。
 
 ## 支持格式
@@ -40,7 +40,7 @@ inputs/bgm/
 ```
 
 ```bash
-reachreel run video.mp4 --bgm inputs/bgm/calm-morning.mp3
+reachreel run video.mp4 --background-music inputs/bgm/calm-morning.mp3
 ```
 
 ## 仓库不附带曲目
@@ -69,9 +69,20 @@ reachreel run video.mp4 --bgm inputs/bgm/calm-morning.mp3
 
 `mix` 会把匹配的记录写进 `manifest.json` 的 `bgm_metadata`，`reachreel licenses <workdir>` 再把它渲染成 `licenses.md`。
 
-## 结尾淡出
+## 音量与结尾淡出
 
-BGM 在侧链闪避之前按 `bgm_fade_seconds`（默认 2 秒）淡出。配置里设为 `0`，或命令行 `--bgm-fade 0` 可关闭。
+如果只想调整已有任务的声音，先用 `mix` 重做混音，再用 `resume` 更新成片。
+
+```bash
+reachreel mix output/my-job --background-music-volume 0.15 --original-audio-volume 0.25
+reachreel resume output/my-job
+```
+
+两个音量参数都按倍率设置。例如 `0.25` 表示混音前把该音轨调到输入音量的四分之一。背景音乐默认是 `0.20`，原声默认是 `0.16`。
+
+用 `--background-music-fade-out SECONDS` 设置音乐在结尾逐渐减小的时长。默认是 `2.0` 秒，设为 `0` 可关闭淡出。
+
+用 `--background-music-reduction` 和 `--original-audio-reduction` 调整旁白播放时压低背景音乐和原声的程度。可在 `-48` 到 `0` dB 之间尝试，例如 `-20` 比 `-10` 压得更低。背景音乐默认为 `-16.0`，原声默认为 `-10.0`。[混音器怎样使用这两个值](CONFIGURATION.md#audio-mixing)
 
 ## 授权
 
