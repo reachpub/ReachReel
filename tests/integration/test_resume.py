@@ -133,6 +133,21 @@ class ResumeTest(unittest.TestCase):
     def _recorded_output(self) -> Path:
         return Path(read_json(self.job / "manifest.json")["output"])
 
+    def test_analyze_saves_elapsed_seconds_and_later_stages_preserve_it(self) -> None:
+        manifest = self.job / "manifest.json"
+        with patch("reachreel.pipeline.orchestrator.perf_counter",
+                   side_effect=[0, 7.25, 10, 10.125, 20, 23.5]):
+            first = json.loads(self.job_cli("analyze", self.source, self.job, "--json"))
+            self.assertEqual(first.get("elapsed_seconds"), 7.25)
+            self.assertEqual(read_json(manifest).get("analysis_elapsed_seconds"), 7.25)
+
+            repeated = json.loads(self.cli("analyze", self.job, "--json"))
+            self.assertEqual(repeated["elapsed_seconds"], 0.125)
+            self.assertEqual(read_json(manifest)["analysis_elapsed_seconds"], 0.125)
+
+            self.cli("run", self.job, "--only", "analyze,script")
+            self.assertEqual(read_json(manifest)["analysis_elapsed_seconds"], 3.5)
+
     def _render_job(self) -> Path:
         self.start_script("--only", "vlm,script")
         self.cli("voiceover", self.job)

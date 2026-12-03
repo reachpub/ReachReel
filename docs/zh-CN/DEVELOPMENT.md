@@ -294,6 +294,7 @@ qa
   "narration_seconds": 33.4,
   "timeline": [],
   "elapsed_seconds": 220.6,
+  "analysis_elapsed_seconds": 48.312,
   "qa": {
     "pass": 17,
     "warn": 0,
@@ -307,6 +308,8 @@ qa
 `settings_snapshot` 保存当前任务设置，供下次命令使用。从清单版本 2 起，`render_settings` 记录最近一次成功渲染的设置，供 QA 使用，仅在渲染成功时更新。旧版清单保存的设置仍可用于续跑。
 
 `artifact_inputs` 记录阶段输入指纹，成功渲染时也会记录已发布的成片和硬字幕侧文件。媒体身份使用采样指纹和修改时间。TTS 的镜头指纹只涵盖切点与时长，修改画面描述本身不会使旁白时间轴失效。独立 QA 和流水线通过 `StageInputs` 共用检查逻辑。旧工作目录在对应阶段重跑前会利用已有指纹与修改时间判断。
+
+`analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `vlm` 阶段的耗时，从记录输入指纹开始，涵盖镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --json` 以 `elapsed_seconds` 返回同一阶段的耗时。
 
 `quality_flags` 记录没有中断流程的降级情况。当前 code：
 

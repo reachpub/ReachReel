@@ -1254,7 +1254,7 @@ def main(argv: list[str] | None = None) -> int:
         suggestions = {}
         try:
             with _guard_json_stdout(args.json):
-                pipeline.stage_analyze()
+                elapsed_seconds = pipeline.stage_analyze()
                 if args.suggest_cuts:
                     suggestions = pipeline.suggest_cuts()
         except (OSError, RuntimeError, ValueError) as exc:
@@ -1269,6 +1269,7 @@ def main(argv: list[str] | None = None) -> int:
                     "stage": "vlm",
                     "workdir": str(pipeline.workdir),
                     "output": str(pipeline.scenes_path),
+                    "elapsed_seconds": elapsed_seconds,
                     "quality_flags": [flag.to_dict() for flag in pipeline.quality_flags],
                     **suggestions,
                 }

@@ -204,6 +204,8 @@ Every catalog file is written atomically via `core.util.atomic_write_json` and c
 
 Technical ratios summarize bounded sample windows recorded in `sample_windows`. `black_intervals` and `static_intervals` use source seconds. Thumbnail samples include the window start and exclude its end. `speech_present` is a speech-activity estimate and can be null when the samples are unavailable. Split entries share the source fingerprint and carry `source.start_sec` and `source.end_sec`.
 
+`summary.elapsed_seconds` records the latest scan's elapsed time, including discovery and shared work such as duplicate grouping, up to the catalog write. `summary.video_elapsed_seconds` maps each discovered video's relative path to the time spent fingerprinting it, inspecting it, and running or checking for semantic analysis across all its scenes. Failed attempts and cache checks count toward the time. Both fields use seconds measured by a monotonic clock and are optional when reading older catalogs. `scan --json` returns the same `summary`.
+
 ### 6.2 Persistence and cache invariants
 
 1. **Identity by content fingerprint (`video_key`)**: reuses `core.cache.video_key()` (file size + first/last 1 MiB SHA-1). Renaming `IMG_4821.MOV` or moving it into a subfolder still hits both Tier 0 and Tier 1 caches.

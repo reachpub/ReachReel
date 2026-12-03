@@ -434,6 +434,8 @@ reachreel run video.mp4 --language en --height 1080 --fps 30
 reachreel analyze video.mp4 --work-root output
 ```
 
+工作目录下的 `manifest.json` 会在 `analysis_elapsed_seconds` 中保存最近一次成功分析的耗时，单位为秒。加上 `--json` 也会返回相同的 `elapsed_seconds`。耗时包含检查和复用缓存的时间，`--suggest-cuts` 生成裁剪建议是单独的一步。
+
 用 `scenes.json` 所在的工作目录和文件里的镜头编号，导出分析所依据的原片帧。把下面的 `output/analysis` 换成实际目录。
 
 ```bash
@@ -654,7 +656,9 @@ reachreel scan ~/Footage/Trip --work-root ~/Editing --content-language en
 | `--long-clip-split-seconds N` | 对超过 `N` 秒的视频按场景建索引。默认每个视频对应一条记录 |
 | `--content-language zh\|en`、`--vlm-model MODEL` | 设置语义描述语言和 Ollama 模型 |
 | `--refresh` | 刷新分析缓存，保留 `catalog.json` 中的 `user_curation` |
-| `-y`、`-q`、`--json` | 分别跳过确认、隐藏常规日志和以 JSON 返回路径和扫描计数 |
+| `-y`、`-q`、`--json` | 分别跳过确认、隐藏常规日志和以 JSON 返回路径、计数及耗时 |
+
+打开索引目录中的 `catalog.json`，可在 `summary` 里查看本次扫描的耗时，单位为秒。`video_elapsed_seconds` 按相对路径记录每个原视频的处理耗时，`elapsed_seconds` 记录整批总耗时。总耗时包含查找素材和整批共用的处理，计时截至写入 `catalog.json` 和 `review.html` 之前，并扣除等待确认的时间。每次复扫都记录当次的实际耗时，包含检查缓存的用时。
 
 扫描脚本可从 `--json` 返回中读取 `catalog_dir`。旧版自定义目录可以继续传给 `pick`。如果要复扫并保留已有标注，请先把整个索引目录移到 `DIR/catalogs/<source_name>/`，再用 `scan --work-root DIR`。
 

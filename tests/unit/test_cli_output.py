@@ -26,7 +26,7 @@ class OutputDirectoryTests(unittest.TestCase):
         self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
         self.tty = self.enterContext(patch("sys.stdin.isatty", return_value=True))
         self.answer = self.enterContext(patch("builtins.input", return_value=""))
-        self.analyze = self.enterContext(patch("reachreel.cli.main.Pipeline.stage_analyze"))
+        self.analyze = self.enterContext(patch("reachreel.cli.main.Pipeline.stage_analyze", return_value=0.1))
 
     def cli(self, *options: str) -> int:
         return main(["--ui-language", "en", "analyze", str(self.video), *options])

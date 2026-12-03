@@ -16,6 +16,7 @@ from functools import partial, wraps
 from itertools import pairwise
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 from typing import Any, TypeVar
 
 from ..core.cache import cache_root, tts_cache_dir, video_key, vlm_cache_path
@@ -1772,14 +1773,18 @@ class Pipeline:
         raise self._missing_input(self.timeline_path, STAGE_COMMANDS["tts"], str(self.workdir))
 
     @_serialize_workdir_write
-    def stage_analyze(self) -> None:
+    def stage_analyze(self) -> float:
         started = time.time()
+        analysis_started = perf_counter()
         inputs = self.stage_inputs.capture("vlm")
         self.prepare_scenes()
         self.understand()
+        elapsed_seconds = round(perf_counter() - analysis_started, 6)
         self.write_manifest(
-            started=started, burned=None, announce=False, artifact_inputs={"vlm": inputs}
+            started=started, burned=None, announce=False, artifact_inputs={"vlm": inputs},
+            analysis_elapsed_seconds=elapsed_seconds,
         )
+        return elapsed_seconds
 
     @_serialize_workdir_write
     def export_evidence(self, scene_id: int) -> dict[str, Any]:
@@ -2081,6 +2086,7 @@ class Pipeline:
         force_stage = self.force or (explicit and force_selected)
         for stage in stages:
             LOG.info("=== Stage: %s ===", stage_label(stage))
+            analysis_started = perf_counter() if stage == "vlm" else None
             inputs = self.stage_inputs.capture(stage)
             if stage == "probe":
                 self.load_video()
@@ -2118,6 +2124,8 @@ class Pipeline:
                 burned=self.burned_subtitles,
                 announce=False,
                 artifact_inputs={stage: inputs} if inputs else None,
+                analysis_elapsed_seconds=(round(perf_counter() - analysis_started, 6)
+                                          if analysis_started is not None else None),
             )
 
     @_serialize_workdir_write
@@ -2668,6 +2676,7 @@ class Pipeline:
         burned: bool | None,
         announce: bool = True,
         artifact_inputs: dict[str, dict[str, str]] | None = None,
+        analysis_elapsed_seconds: float | None = None,
     ) -> None:
         info = self.load_video()
         segments = self._segments or []
@@ -2795,6 +2804,8 @@ class Pipeline:
                     data[key] = existing[key]
         if "qa" in invalidated:
             data.pop("qa", None)
+        if analysis_elapsed_seconds is not None:
+            data["analysis_elapsed_seconds"] = analysis_elapsed_seconds
         atomic_write_json(self.manifest_path, data)
         if announce:
             LOG.info("Done: %s (%.1fs)", self.output_path, time.time() - started)

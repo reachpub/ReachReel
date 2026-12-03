@@ -294,6 +294,7 @@ Key fields:
   "narration_seconds": 33.4,
   "timeline": [],
   "elapsed_seconds": 220.6,
+  "analysis_elapsed_seconds": 48.312,
   "qa": {
     "pass": 17,
     "warn": 0,
@@ -307,6 +308,8 @@ Key fields:
 `settings_snapshot` holds the latest job settings for the next command. In schema version 2, `render_settings` records the settings of the last successful render for QA. Only a successful render updates it. Legacy manifests still supply their saved settings when a stage resumes.
 
 `artifact_inputs` records stage input fingerprints, plus the published movie and hard-subtitle sidecar for a successful render. Media identities use the sampled video fingerprint and modification time. The TTS scene fingerprint covers timing and duration, so a change to a scene description alone does not invalidate narration timing. Standalone QA and the pipeline share these checks through `StageInputs`; legacy work directories use available fingerprints and modification times until their stages run again.
+
+`analysis_elapsed_seconds` measures the latest successful `vlm` stage, from capturing inputs through technical scene preparation and visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --json` returns this stage measurement as `elapsed_seconds`.
 
 `quality_flags` records degradations that did not stop the run. Current codes:
 

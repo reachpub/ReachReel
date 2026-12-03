@@ -16,6 +16,7 @@ from urllib.error import HTTPError, URLError
 import numpy as np
 
 from reachreel.cli.main import main
+from reachreel.core.cache import video_key
 from reachreel.core.util import ffmpeg_bin, run
 from reachreel.domain.models import VideoInfo
 from reachreel.media.inspect import inspect_clip
@@ -46,7 +47,55 @@ class CatalogScanTests(unittest.TestCase):
         payload = json.loads(stdout.getvalue())
         self.assertTrue(payload["ok"])
         self.assertEqual(Path(payload["catalog_dir"]), self.catalog)
-        return json.loads((self.catalog / "catalog.json").read_text(encoding="utf-8"))
+        catalog = json.loads((self.catalog / "catalog.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["summary"], catalog["summary"])
+        return catalog
+
+    def test_scan_saves_current_elapsed_seconds_for_each_video_and_batch(self) -> None:
+        (self.source / "day1").mkdir()
+        self.clip("day1/clip.mp4", "testsrc2=size=160x120:rate=24")
+        (self.source / "broken.mp4").write_bytes(b"invalid video")
+        elapsed = 0.0
+
+        def identify(path):
+            nonlocal elapsed
+            elapsed += 1
+            if path.name == "broken.mp4":
+                raise OSError("Could not read video")
+            return video_key(path)
+
+        def inspect(*args):
+            nonlocal elapsed
+            elapsed += 2
+            return inspect_clip(*args)
+
+        def summarize(*args, **kwargs):
+            nonlocal elapsed
+            elapsed += 4
+            return json.dumps({"title": "Shore", "description": "Beach", "quality_tier": "pick"})
+
+        def tool_versions(*args):
+            nonlocal elapsed
+            elapsed += 8
+            return "test-tool-versions"
+
+        with (
+            patch("reachreel.pipeline.catalog.perf_counter", side_effect=lambda: elapsed),
+            patch("reachreel.pipeline.catalog.video_key", side_effect=identify),
+            patch("reachreel.pipeline.catalog.inspect_clip", side_effect=inspect),
+            patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=summarize),
+            patch("reachreel.pipeline.catalog.CatalogPipeline._tier0_settings", side_effect=tool_versions),
+        ):
+            first = self.scan(tier0_only=False)["summary"]
+            cached = self.scan(tier0_only=False)["summary"]
+
+        self.assertEqual(first.get("video_elapsed_seconds"), {"day1/clip.mp4": 7, "broken.mp4": 1})
+        self.assertEqual(first.get("elapsed_seconds"), 16)
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(cached["video_elapsed_seconds"], {"day1/clip.mp4": 1, "broken.mp4": 1})
+        self.assertEqual(cached["elapsed_seconds"], 10)
+        self.assertEqual(cached["tier0_cache_hits"], 1)
+        self.assertEqual(cached["tier1_cache_hits"], 1)
 
     def test_mixed_footage_measures_defects_and_creates_local_gallery(self) -> None:
         pattern = "testsrc2=size=320x240:rate=24"
@@ -205,8 +254,10 @@ class CatalogScanTests(unittest.TestCase):
 
     def test_opt_in_splits_long_clips_on_the_source_clock(self) -> None:
         self.clip("clip.mp4", "testsrc2=size=160x120:rate=24", 4)
-        items = self.scan("--long-clip-split-seconds", "2")["items"]
+        catalog = self.scan("--long-clip-split-seconds", "2")
+        items = catalog["items"]
         self.assertGreaterEqual(len(items), 2)
+        self.assertEqual(set(catalog["summary"].get("video_elapsed_seconds", {})), {"clip.mp4"})
         self.assertEqual(items[0]["source"]["start_sec"], 0)
         self.assertEqual(items[-1]["source"]["end_sec"], 4)
         for item in items:

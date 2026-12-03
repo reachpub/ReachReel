@@ -432,6 +432,8 @@ Runs scene detection, frame extraction, and VLM analysis. It prints `scenes.json
 reachreel analyze video.mp4 --work-root output
 ```
 
+The work directory's `manifest.json` saves the latest successful analysis time in `analysis_elapsed_seconds`. With `--json`, the command also returns that value as `elapsed_seconds`. It includes time spent checking or reusing cached results. Generating `--suggest-cuts` suggestions is a separate step.
+
 Use the directory containing `scenes.json` and a scene ID to export the original frames behind the analysis. Replace `output/analysis` with the directory reported by `analyze`.
 
 ```bash
@@ -652,7 +654,9 @@ Open `review.html` in the catalog directory to compare timed thumbnails, defect 
 | `--long-clip-split-seconds N` | Optionally index scenes inside clips longer than `N` seconds. The default is one entry per video |
 | `--content-language zh\|en`, `--vlm-model MODEL` | Choose the semantic description language and Ollama model |
 | `--refresh` | Refresh cached analysis while preserving `user_curation` in `catalog.json` |
-| `-y`, `-q`, `--json` | Skip confirmation, hide routine logs, or return paths and scan counts as JSON, respectively |
+| `-y`, `-q`, `--json` | Skip confirmation, hide routine logs, or return paths, counts, and timings as JSON, respectively |
+
+Open the catalog's `catalog.json` to see the latest scan timings in seconds. In `summary`, `video_elapsed_seconds` lists the time spent on each source video by its relative path, and `elapsed_seconds` gives the batch total. The total includes directory discovery and shared scan work. It ends before ReachReel saves `catalog.json` and `review.html` and excludes time spent waiting for confirmation. Each rescan records the actual time for that run, including cache lookups.
 
 Read `catalog_dir` from the `--json` result in scan scripts. Existing custom catalogs still work with `pick`. To rescan and preserve curation, move the whole catalog into `DIR/catalogs/<source_name>/` and rescan with `scan --work-root DIR`.
 

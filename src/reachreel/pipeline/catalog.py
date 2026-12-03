@@ -19,6 +19,7 @@ from html import escape
 from math import isfinite
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+from time import perf_counter
 from urllib.parse import quote
 
 import cv2
@@ -107,6 +108,7 @@ class Inventory:
     images_skipped: int = 0
     other_files_skipped: int = 0
     unsafe_paths_skipped: int = 0
+    discovery_seconds: float = 0.0
 
     def summary(self) -> str:
         return t("catalog.discovery", videos=len(self.videos), images=self.images_skipped)
@@ -130,6 +132,7 @@ class CatalogPipeline:
 
     @staticmethod
     def discover(source: Path, destination: Path) -> Inventory:
+        started = perf_counter()
         if not source.is_dir():
             raise ValueError(f"Source directory does not exist: {source}")
         if source == destination:
@@ -174,6 +177,7 @@ class CatalogPipeline:
                 else:
                     inventory.other_files_skipped += 1
         inventory.videos.sort()
+        inventory.discovery_seconds = perf_counter() - started
         return inventory
 
     def load(self) -> Catalog:
@@ -260,6 +264,7 @@ class CatalogPipeline:
         self, source: Path, inventory: Inventory, *, tier0_only: bool, include_live_photos: bool,
         split_seconds: float | None, force: bool,
     ) -> Catalog:
+        started = perf_counter()
         catalog_path = _catalog_path(self.directory, "catalog.json")
         _catalog_path(self.directory, "review.html")
         original_revision = sha1_file(catalog_path) if catalog_path.is_file() else None
@@ -285,6 +290,16 @@ class CatalogPipeline:
             "live_photo_companions": 0, "failed": 0, "tier1_failures": 0,
             "tier0_cache_hits": 0, "tier1_cache_hits": 0,
         }
+        video_elapsed: dict[str, float] = defaultdict(float)
+
+        @contextmanager
+        def time_video(relative_path: str) -> Iterator[None]:
+            start = perf_counter()
+            try:
+                yield
+            finally:
+                video_elapsed[relative_path] += perf_counter() - start
+
         items = []
         observed: dict[str, list[CatalogItem]] = {}
         # Serial probing/decoding keeps external storage I/O bounded.
@@ -292,18 +307,19 @@ class CatalogPipeline:
         sources = []
         for path in inventory.videos:
             relative = path.relative_to(source).as_posix()
-            try:
-                if path.is_symlink() or not path.resolve(strict=True).is_relative_to(source):
-                    raise ValueError("Source path escapes the catalog source directory.")
-                identity = video_key(path)
-                stat = path.stat()
-            except (OSError, ValueError) as exc:
-                summary["failed"] += 1
-                LOG.warning("Could not read %s: %s", relative, exc)
-                items.extend(item for (_, old_path), rows in previous.items() if old_path == relative for item in rows)
-                continue
-            identities[identity] += 1
-            sources.append((path, identity, CatalogSource(path.name, relative, stat.st_size, stat.st_mtime_ns)))
+            with time_video(relative):
+                try:
+                    if path.is_symlink() or not path.resolve(strict=True).is_relative_to(source):
+                        raise ValueError("Source path escapes the catalog source directory.")
+                    identity = video_key(path)
+                    stat = path.stat()
+                except (OSError, ValueError) as exc:
+                    summary["failed"] += 1
+                    LOG.warning("Could not read %s: %s", relative, exc)
+                    items.extend(item for (_, old_path), rows in previous.items() if old_path == relative for item in rows)
+                    continue
+                identities[identity] += 1
+                sources.append((path, identity, CatalogSource(path.name, relative, stat.st_size, stat.st_mtime_ns)))
         by_key: dict[str, list[list[CatalogItem]]] = defaultdict(list)
         for key, rows in previous.items():
             by_key[key[0]].append(rows)
@@ -311,47 +327,48 @@ class CatalogPipeline:
         live_count = 0
         for path, key, metadata in sources:
             relative = metadata.relative_path
-            paired = (path.parent, path.stem.casefold()) in inventory.live_stems
-            matches = by_key.get(key, [])
-            saved = previous.get((key, relative)) or (matches[0] if matches else [])
-            renamed = (len(matches) == 1 and identities[key] == 1 and
-                       matches[0][0].source.relative_path != relative)
-            reusable = observed.get(key)
-            if (reusable is None and not force and saved
-                    and all(item.tier0_technical.analyzer_version == ANALYZER_VERSION and item.keyframes
-                            and item.tier0_technical.cache_key == tier0_settings
-                            and all(self._thumbnail_path(frame).is_file() for frame in item.keyframes)
-                            for item in saved)):
-                reusable = saved
-            try:
-                if reusable is None:
-                    rows = self._inspect_source(path, metadata, key, split_seconds, tier0_settings, paired)
-                    observed[key] = rows
-                else:
-                    summary["tier0_cache_hits"] += 1
-                    rows = reusable
-            except (OSError, RuntimeError, ValueError) as exc:
-                summary["failed"] += 1
-                LOG.warning("Could not inspect %s: %s", relative, exc)
-                rows = saved
-            if not rows:
-                continue
-            full_duration = rows[-1].source.end_sec or rows[0].tier0_technical.duration
-            live = paired and full_duration <= LIVE_PHOTO_MAX_SECONDS
-            live_count += int(live)
-            saved_spans = {item.span: item for item in saved}
-            for row in rows:
-                new_source = replace(metadata, captured_at=row.source.captured_at,
-                                     start_sec=row.source.start_sec, end_sec=row.source.end_sec)
-                technical = replace(row.tier0_technical, flags=["live_photo_companion"] if live else [])
-                technical.flags = defect_flags(technical)
-                prior = saved_spans.get(row.span)
-                if prior is not None and (renamed or prior.source.relative_path == relative):
-                    edits = prior.user_curation
-                else:
-                    edits = curation.get((relative, row.span), UserCuration())
-                items.append(replace(row, source=new_source, tier0_technical=technical, user_curation=edits,
-                                     tier1_semantic=prior.tier1_semantic if prior else None))
+            with time_video(relative):
+                paired = (path.parent, path.stem.casefold()) in inventory.live_stems
+                matches = by_key.get(key, [])
+                saved = previous.get((key, relative)) or (matches[0] if matches else [])
+                renamed = (len(matches) == 1 and identities[key] == 1 and
+                           matches[0][0].source.relative_path != relative)
+                reusable = observed.get(key)
+                if (reusable is None and not force and saved
+                        and all(item.tier0_technical.analyzer_version == ANALYZER_VERSION and item.keyframes
+                                and item.tier0_technical.cache_key == tier0_settings
+                                and all(self._thumbnail_path(frame).is_file() for frame in item.keyframes)
+                                for item in saved)):
+                    reusable = saved
+                try:
+                    if reusable is None:
+                        rows = self._inspect_source(path, metadata, key, split_seconds, tier0_settings, paired)
+                        observed[key] = rows
+                    else:
+                        summary["tier0_cache_hits"] += 1
+                        rows = reusable
+                except (OSError, RuntimeError, ValueError) as exc:
+                    summary["failed"] += 1
+                    LOG.warning("Could not inspect %s: %s", relative, exc)
+                    rows = saved
+                if not rows:
+                    continue
+                full_duration = rows[-1].source.end_sec or rows[0].tier0_technical.duration
+                live = paired and full_duration <= LIVE_PHOTO_MAX_SECONDS
+                live_count += int(live)
+                saved_spans = {item.span: item for item in saved}
+                for row in rows:
+                    new_source = replace(metadata, captured_at=row.source.captured_at,
+                                         start_sec=row.source.start_sec, end_sec=row.source.end_sec)
+                    technical = replace(row.tier0_technical, flags=["live_photo_companion"] if live else [])
+                    technical.flags = defect_flags(technical)
+                    prior = saved_spans.get(row.span)
+                    if prior is not None and (renamed or prior.source.relative_path == relative):
+                        edits = prior.user_curation
+                    else:
+                        edits = curation.get((relative, row.span), UserCuration())
+                    items.append(replace(row, source=new_source, tier0_technical=technical, user_curation=edits,
+                                         tier1_semantic=prior.tier1_semantic if prior else None))
 
         rank_duplicate_groups(items)
         if not tier0_only:
@@ -359,33 +376,34 @@ class CatalogPipeline:
             attempted: dict[str, SemanticSummary] = {}
             unavailable = False
             for item in items:
-                flags = set(item.tier0_technical.flags)
-                if flags & {"too_short", "black_or_covered"} or ("live_photo_companion" in flags and not include_live_photos):
-                    continue
-                if not all(self._thumbnail_path(frame).is_file() for frame in item.keyframes):
-                    summary["tier1_failures"] += 1
-                    continue
-                key = self._semantic_key(item)
-                prior = semantics.get(key)
-                cached = attempted.get(key) or (prior if not force else None)
-                item.tier1_semantic = cached or prior
-                if cached is not None:
-                    summary["tier1_cache_hits"] += 1
-                    continue
-                if unavailable:
-                    summary["tier1_failures"] += 1
-                    continue
-                try:
-                    skim = skim_clip(client, [self._thumbnail_path(frame) for frame in item.keyframes],
-                                     language=self.settings.content_language)
-                except (OllamaError, ValueError, OSError) as exc:
-                    summary["tier1_failures"] += 1
-                    unavailable = isinstance(exc, OllamaEndpointError)
-                    LOG.warning("Catalog skim unavailable for %s (%s).",
-                                item.source.relative_path, type(exc).__name__)
-                    continue
-                skim.cache_key = key
-                attempted[key] = item.tier1_semantic = skim
+                with time_video(item.source.relative_path):
+                    flags = set(item.tier0_technical.flags)
+                    if flags & {"too_short", "black_or_covered"} or ("live_photo_companion" in flags and not include_live_photos):
+                        continue
+                    if not all(self._thumbnail_path(frame).is_file() for frame in item.keyframes):
+                        summary["tier1_failures"] += 1
+                        continue
+                    key = self._semantic_key(item)
+                    prior = semantics.get(key)
+                    cached = attempted.get(key) or (prior if not force else None)
+                    item.tier1_semantic = cached or prior
+                    if cached is not None:
+                        summary["tier1_cache_hits"] += 1
+                        continue
+                    if unavailable:
+                        summary["tier1_failures"] += 1
+                        continue
+                    try:
+                        skim = skim_clip(client, [self._thumbnail_path(frame) for frame in item.keyframes],
+                                         language=self.settings.content_language)
+                    except (OllamaError, ValueError, OSError) as exc:
+                        summary["tier1_failures"] += 1
+                        unavailable = isinstance(exc, OllamaEndpointError)
+                        LOG.warning("Catalog skim unavailable for %s (%s).",
+                                    item.source.relative_path, type(exc).__name__)
+                        continue
+                    skim.cache_key = key
+                    attempted[key] = item.tier1_semantic = skim
         summary["live_photo_companions"] = live_count
         summary["items"] = len(items)
         summary["tier1_indexed"] = sum(item.tier1_semantic is not None for item in items)
@@ -397,6 +415,10 @@ class CatalogPipeline:
         current_revision = sha1_file(catalog_path) if catalog_path.is_file() else None
         if current_revision != original_revision:
             raise RuntimeError("The catalog changed during the scan. Rerun it to keep the latest curation.")
+        catalog.summary["video_elapsed_seconds"] = {
+            path: round(seconds, 6) for path, seconds in video_elapsed.items()
+        }
+        catalog.summary["elapsed_seconds"] = round(inventory.discovery_seconds + (perf_counter() - started), 6)
         atomic_write_json(catalog_path, asdict(catalog))
         self.write_review(catalog)
         return catalog

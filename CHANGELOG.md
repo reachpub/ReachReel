@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `scan` saves the latest elapsed time for each source video and the whole batch in `catalog.json` and returns both with `--json`.
+- `analyze` saves the latest analysis time in `manifest.json`, where it stays available after running later stages, and returns it with `--json`.
+
 ### Changed
 
 - **Breaking CLI change.** Replace `export --out` with `export --output-dir`. Replace `--out` on `voices --preview` and `licenses` with `--output-file`. Use `pick --export-for-editing` in place of `pick --export-edit`.

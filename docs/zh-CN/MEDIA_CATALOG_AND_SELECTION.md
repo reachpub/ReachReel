@@ -204,6 +204,8 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
 
 技术指标来自有限的抽样窗口，窗口记录在 `sample_windows` 中。`black_intervals` 和 `static_intervals` 使用原片秒数。缩略图采样包含窗口起点，排除终点。`speech_present` 是语音活动估计，采样不可用时可为 null。分段条目共享原片指纹，并记录 `source.start_sec` 和 `source.end_sec`。
 
+`summary.elapsed_seconds` 记录最近一次扫描截至写入索引前的总耗时，包含查找素材和重复镜头分组等全局处理。`summary.video_elapsed_seconds` 以发现的视频相对路径为键，记录计算指纹、技术体检以及对该视频所有场景进行语义速览或检查速览缓存的累计耗时。失败的尝试和缓存检查均计入耗时。两个字段都使用单调时钟按秒计量，旧索引可以缺少这些字段。`scan --json` 返回相同的 `summary`。
+
 ### 6.2 持久化与缓存不变量
 
 1. **按内容指纹识别（`video_key`）**：复用 `core.cache.video_key()`（文件大小 + 首尾各 1 MiB SHA-1）。用户给原片改名或移动到子目录后，Tier 0 与 Tier 1 缓存依然命中，无需重跑。

@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `scan` 将本次每个原视频和整批扫描的耗时写入 `catalog.json`，并通过 `--json` 返回。
+- `analyze` 将最近一次分析耗时写入 `manifest.json`，后续阶段更新清单时会保留该值，也可通过 `--json` 获取。
+
 ### 变更
 
 - CLI 破坏性变更。将 `export --out` 改为 `export --output-dir`。在 `voices --preview` 和 `licenses` 中，将 `--out` 改为 `--output-file`。将 `pick --export-edit` 改为 `pick --export-for-editing`。
