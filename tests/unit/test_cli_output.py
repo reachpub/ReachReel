@@ -26,7 +26,9 @@ class OutputDirectoryTests(unittest.TestCase):
         self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
         self.tty = self.enterContext(patch("sys.stdin.isatty", return_value=True))
         self.answer = self.enterContext(patch("builtins.input", return_value=""))
-        self.analyze = self.enterContext(patch("reachreel.cli.main.Pipeline.stage_analyze", return_value=0.1))
+        self.analyze = self.enterContext(patch("reachreel.cli.main.Pipeline.prepare_scenes"))
+        self.enterContext(patch("reachreel.cli.main.Pipeline.understand"))
+        self.enterContext(patch("reachreel.cli.main.Pipeline.write_manifest"))
 
     def cli(self, *options: str) -> int:
         return main(["--ui-language", "en", "analyze", str(self.video), *options])
@@ -101,6 +103,12 @@ class OutputDirectoryTests(unittest.TestCase):
         self.assertIn("[Y/n]", self.stderr.getvalue())
         self.answer.assert_called_once()
         self.assertTrue(Path(self.stdout.getvalue().strip()).parent.is_dir())
+
+    def test_analyze_logs_source_path_and_leaves_stdout_for_the_result(self) -> None:
+        with self.assertLogs("reachreel", level="INFO") as logs:
+            self.assertEqual(self.cli("--yes"), 0)
+        self.assertIn(f"Scene detection + VLM analysis · {self.video}", "\n".join(logs.output))
+        self.assertEqual(Path(self.stdout.getvalue().strip()).name, "scenes.json")
 
     def test_inside_source_prompts_with_default_no(self) -> None:
         with chdir(self.video.parent), self.assertRaises(SystemExit) as result:

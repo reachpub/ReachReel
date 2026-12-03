@@ -9,7 +9,7 @@ import shlex
 import shutil
 import time
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from dataclasses import asdict, replace
 from datetime import datetime
 from functools import partial, wraps
@@ -21,6 +21,7 @@ from typing import Any, TypeVar
 
 from ..core.cache import cache_root, tts_cache_dir, video_key, vlm_cache_path
 from ..core.config import Settings, public_ollama_url, settings_to_dict
+from ..core.progress import progress
 from ..core.util import (
     LOG,
     atomic_write_json,
@@ -369,7 +370,7 @@ class Pipeline:
             self._video_key = video_key(self.video)
         return self._video_key
 
-    def understand(self, *, force: bool | None = None) -> None:
+    def understand(self, *, force: bool | None = None, report: Callable[[str], None] | None = None) -> None:
         assert self._scenes is not None
         self.refreshed_stages.add("vlm")
         force = self.force if force is None else force
@@ -399,6 +400,7 @@ class Pipeline:
                 cut_completion=self.settings.cut_completion,
                 entity_analysis=True,
                 refinement_source=f"{self.video_cache_key()}:{self.video.stat().st_mtime_ns}",
+                report=report,
             )
         )
         info = self.load_video()
@@ -543,7 +545,7 @@ class Pipeline:
         if not segments:
             LOG.info(t("status.narration_omitted"))
 
-    def make_voice(self) -> None:
+    def make_voice(self, *, report: Callable[[str], None] | None = None) -> None:
         assert self._segments is not None
         self.refreshed_stages.add("tts")
         if not self._segments:
@@ -561,6 +563,7 @@ class Pipeline:
                     else None
                 ),
                 workdir=self.workdir,
+                report=report,
             )
         )
 
@@ -653,7 +656,9 @@ class Pipeline:
         )
 
     def render_final(self, *, burn: bool) -> bool:
-        self._require_render_inputs()
+        with progress(t("progress.render_validating"), path=self.video):
+            self._require_render_inputs()
+            cuts = self.load_cuts()
         self.burned_subtitles = render(
             video=self.video,
             audio=self.mix_path,
@@ -661,7 +666,7 @@ class Pipeline:
             out=self._render_destination,
             settings=self.settings,
             burn=burn,
-            cuts=self.load_cuts(),
+            cuts=cuts,
         )
         return self.burned_subtitles
 
@@ -1775,15 +1780,17 @@ class Pipeline:
     @_serialize_workdir_write
     def stage_analyze(self) -> float:
         started = time.time()
-        analysis_started = perf_counter()
-        inputs = self.stage_inputs.capture("vlm")
-        self.prepare_scenes()
-        self.understand()
-        elapsed_seconds = round(perf_counter() - analysis_started, 6)
-        self.write_manifest(
-            started=started, burned=None, announce=False, artifact_inputs={"vlm": inputs},
-            analysis_elapsed_seconds=elapsed_seconds,
-        )
+        label = stage_label("vlm")
+        with progress(label, path=self.video, completion=label) as report:
+            analysis_started = perf_counter()
+            inputs = self.stage_inputs.capture("vlm")
+            self.prepare_scenes()
+            self.understand(report=report)
+            elapsed_seconds = round(perf_counter() - analysis_started, 6)
+            self.write_manifest(
+                started=started, burned=None, announce=False, artifact_inputs={"vlm": inputs},
+                analysis_elapsed_seconds=elapsed_seconds,
+            )
         return elapsed_seconds
 
     @_serialize_workdir_write
@@ -2085,48 +2092,57 @@ class Pipeline:
     ) -> None:
         force_stage = self.force or (explicit and force_selected)
         for stage in stages:
-            LOG.info("=== Stage: %s ===", stage_label(stage))
-            analysis_started = perf_counter() if stage == "vlm" else None
-            inputs = self.stage_inputs.capture(stage)
-            if stage == "probe":
-                self.load_video()
-            elif stage == "vlm":
-                self.prepare_scenes()
-                self.understand(force=force_stage)
-            elif stage == "script":
-                self.load_scenes_data()
-                if self._analysis_settings_changed():
-                    raise RuntimeError(t("error.analysis_options_changed", command=shlex.join((
-                        "reachreel", "run", str(self.workdir),
-                        "--only", "vlm,script",
-                    ))))
-                self.write_script(reuse=not force_stage)
-            elif stage == "tts":
-                self.load_script()
-                self.load_scenes_data()
-                self.make_voice()
-                self.make_timeline()
-            elif stage == "subtitles":
-                self._load_narration_inputs()
-                self.make_subtitles(asr_engine=asr_engine)
-            elif stage == "mix":
-                self._load_narration_inputs()
-                self.make_mix(bgm_file=bgm_file, no_bgm=no_bgm)
-            elif stage == "render":
-                self.render_final(burn=burn)
-                if output_key := self.stage_inputs.rendered_key(self._render_destination):
-                    inputs["output"] = output_key
-                if self.burned_subtitles and (ass_key := self.stage_inputs.rendered_subtitles_key()):
-                    inputs["subtitles.ass"] = ass_key
-            self.refreshed_stages.add(stage)
-            self.write_manifest(
-                started=started,
-                burned=self.burned_subtitles,
-                announce=False,
-                artifact_inputs={stage: inputs} if inputs else None,
-                analysis_elapsed_seconds=(round(perf_counter() - analysis_started, 6)
-                                          if analysis_started is not None else None),
-            )
+            label = stage_label(stage)
+            # The renderer reports its own encoding and publication progress.
+            scope = nullcontext() if stage == "render" else progress(label, path=self.video, completion=label)
+            with scope as report:
+                analysis_started = perf_counter() if stage == "vlm" else None
+                if stage == "render":
+                    with progress(t("progress.render_preparing"), path=self.video):
+                        inputs = self.stage_inputs.capture(stage)
+                else:
+                    inputs = self.stage_inputs.capture(stage)
+                if stage == "probe":
+                    self.load_video()
+                elif stage == "vlm":
+                    self.prepare_scenes()
+                    self.understand(force=force_stage, report=report)
+                elif stage == "script":
+                    self.load_scenes_data()
+                    if self._analysis_settings_changed():
+                        raise RuntimeError(t("error.analysis_options_changed", command=shlex.join((
+                            "reachreel", "run", str(self.workdir),
+                            "--only", "vlm,script",
+                        ))))
+                    self.write_script(reuse=not force_stage)
+                elif stage == "tts":
+                    self.load_script()
+                    self.load_scenes_data()
+                    self.make_voice(report=report)
+                    if report is not None:
+                        report(t("progress.voiceover_timeline"))
+                    self.make_timeline()
+                elif stage == "subtitles":
+                    self._load_narration_inputs()
+                    self.make_subtitles(asr_engine=asr_engine)
+                elif stage == "mix":
+                    self._load_narration_inputs()
+                    self.make_mix(bgm_file=bgm_file, no_bgm=no_bgm)
+                elif stage == "render":
+                    self.render_final(burn=burn)
+                    if output_key := self.stage_inputs.rendered_key(self._render_destination):
+                        inputs["output"] = output_key
+                    if self.burned_subtitles and (ass_key := self.stage_inputs.rendered_subtitles_key()):
+                        inputs["subtitles.ass"] = ass_key
+                self.refreshed_stages.add(stage)
+                self.write_manifest(
+                    started=started,
+                    burned=self.burned_subtitles,
+                    announce=False,
+                    artifact_inputs={stage: inputs} if inputs else None,
+                    analysis_elapsed_seconds=(round(perf_counter() - analysis_started, 6)
+                                              if analysis_started is not None else None),
+                )
 
     @_serialize_workdir_write
     def run(
@@ -2193,13 +2209,14 @@ class Pipeline:
         if (explicit and "qa" in stages) or (not explicit and qa and not review_script):
             from .qa import attach_to_manifest, print_report, run_qa
 
-            self.qa_report = run_qa(
-                self.workdir, strict=qa_strict, settings_override=self.settings.qa_values()
-            )
-            self.executed_stages.append("qa")
-            if print_qa:
-                print_report(self.qa_report)
-            attach_to_manifest(self.workdir, self.qa_report)
+            with progress(stage_label("qa"), path=self.video):
+                self.qa_report = run_qa(
+                    self.workdir, strict=qa_strict, settings_override=self.settings.qa_values()
+                )
+                self.executed_stages.append("qa")
+                if print_qa:
+                    print_report(self.qa_report)
+                attach_to_manifest(self.workdir, self.qa_report)
         if package:
             self.publishing_package = self._export_publishing_package()
             LOG.info("Publishing package ready: %s", self.publishing_package["metadata"])

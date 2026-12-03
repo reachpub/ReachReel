@@ -54,7 +54,7 @@ from reachreel.generation.script import (
     _normalise_segments,
     generate_script,
 )
-from reachreel.i18n import set_language
+from reachreel.i18n import current_language, set_language
 from reachreel.media.audio import (
     _bgm_filter,
     _loudnorm_filter,
@@ -420,6 +420,9 @@ class UnitTests(unittest.TestCase):
         sleep.assert_called()
 
     def test_tts_isolates_failed_segment(self):
+        self.addCleanup(set_language, current_language())
+        set_language("en")
+
         class SelectiveEngine:
             def synthesize(self, text, out, *, speed=1.0):
                 if text == "bad":
@@ -431,8 +434,10 @@ class UnitTests(unittest.TestCase):
             NarrationSegment(id=1, scene_ids=[1], text="bad"),
             NarrationSegment(id=2, scene_ids=[1], text="good"),
         ]
-        with tempfile.TemporaryDirectory() as tmp, patch(
-            "reachreel.engines.tts.make_engine", return_value=SelectiveEngine()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("reachreel.engines.tts.make_engine", return_value=SelectiveEngine()),
+            self.assertLogs("reachreel.engines.tts", level="INFO") as logs,
         ):
             flags = synthesize_segments(
                 segments,
@@ -444,6 +449,7 @@ class UnitTests(unittest.TestCase):
         self.assertTrue(segments[1].audio_path)
         self.assertEqual([flag.code for flag in flags], ["tts.segment_failed"])
         self.assertEqual(flags[0].params["id"], 1)
+        self.assertIn("Prepare voiceover segments 2/2 (100%) · failed 1", "\n".join(logs.output))
 
     def test_tts_all_segments_failing_raises(self):
         class FailingEngine:
@@ -951,6 +957,8 @@ class UnitTests(unittest.TestCase):
         self.assertEqual([Path(frame).name for frame in scene.frames], ["scene_0001_00.jpg", "scene_0001_02.jpg"])
 
     def test_vlm_shared_cache_reuse(self):
+        self.addCleanup(set_language, current_language())
+        set_language("en")
         scene_settings = {
             "base_url": "http://127.0.0.1:1",
             "content_language": "zh",
@@ -965,10 +973,10 @@ class UnitTests(unittest.TestCase):
             frame.write_bytes(b"frame")
             source = Scene(id=1, start=0.0, end=2.0, frames=[str(frame)])
             scenes = [Scene(id=1, start=0.0, end=2.0, frames=[str(frame)])]
-            with patch(
-                "reachreel.engines.vlm.analyze_scene",
-                return_value={"summary": "cached summary"},
-            ) as analyze:
+            with (
+                patch("reachreel.engines.vlm.analyze_scene", return_value={"summary": "cached summary"}) as analyze,
+                self.assertLogs("reachreel.engines.vlm", level="INFO") as logs,
+            ):
                 analyze_scenes([source], shared_cache_path=root / "shared.json", **scene_settings)
                 flags = analyze_scenes(
                     scenes,
@@ -979,6 +987,27 @@ class UnitTests(unittest.TestCase):
                 analyze.assert_called_once()
         self.assertEqual(scenes[0].summary, "cached summary")
         self.assertEqual(flags, [])
+        self.assertIn("Analyze scenes 1/1 (100%) · reused 1", "\n".join(logs.output))
+
+    def test_vlm_progress_distinguishes_partial_scenes_from_failures(self):
+        self.addCleanup(set_language, current_language())
+        set_language("en")
+        scenes = [Scene(1, 0, 1), Scene(2, 1, 2)]
+
+        def analyze(_client, scene, **kwargs):
+            if scene.id == 2:
+                raise RuntimeError("Analysis failed")
+            return {"summary": "A usable scene", "quality": {
+                "code": "vlm.partial_shots", "params": {"scene": 1, "shots": 1}, "severity": "warning",
+            }}
+
+        with (
+            self.assertLogs("reachreel.engines.vlm", level="INFO") as logs,
+            patch("reachreel.engines.vlm.analyze_scene", side_effect=analyze),
+        ):
+            analyze_scenes(scenes, base_url="http://127.0.0.1:1", model="fake", content_language="en")
+        self.assertEqual(scenes[0].summary, "A usable scene")
+        self.assertIn("Analyze scenes 2/2 (100%) · failed 1 · partial 1", "\n".join(logs.output))
 
     def test_vlm_settings_key_includes_frame_selection_and_local_sampling(self):
         base = {

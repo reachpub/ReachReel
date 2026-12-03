@@ -743,6 +743,17 @@ class ImportAndTunePipelineTest(unittest.TestCase):
                     self.assertEqual(settings.cache_dir, str(cache))
                     self.assertFalse(settings.cache_enabled)
 
+    def test_cli_edit_preview_reports_the_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            video, workdir = _seed_workdir(Path(tmp).resolve())
+            with self.assertLogs("reachreel", level="INFO") as logs, contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(main([
+                    "--ui-language", "en", "edit", str(workdir), "--narration-segment", "1",
+                    "--text", "New opening", "--dry-run",
+                ]), 0)
+            self.assertIn(f"Preview edits · {video}", "\n".join(logs.output))
+            self.assertEqual(read_json(workdir / "script.json")["segments"][0]["text"], "Opening line.")
+
     def test_cli_skip_restore_and_use_generated_voiceover(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             _, workdir = _seed_workdir(Path(tmp))

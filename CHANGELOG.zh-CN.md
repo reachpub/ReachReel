@@ -2,44 +2,13 @@
 
 # 变更记录
 
-## [Unreleased]
+## [0.6.0] - 2026-12-03
 
 ### 新增
 
+- 文件夹扫描和单视频任务在终端实时显示进度，包括当前文件路径、镜头与配音片段计数、重复视频分组、合成准备状态和 FFmpeg 编码百分比。
 - `scan` 将本次每个原视频和整批扫描的耗时写入 `catalog.json`，并通过 `--json` 返回。
 - `analyze` 将最近一次分析耗时写入 `manifest.json`，后续阶段更新清单时会保留该值，也可通过 `--json` 获取。
-
-### 变更
-
-- CLI 破坏性变更。将 `export --out` 改为 `export --output-dir`。在 `voices --preview` 和 `licenses` 中，将 `--out` 改为 `--output-file`。将 `pick --export-edit` 改为 `pick --export-for-editing`。
-- CLI 破坏性变更。将 `--bgm`、`--bgm-dir`、`--bgm-fade` 和 `--no-bgm` 分别改为 `--background-music`、`--background-music-dir`、`--background-music-fade-out` 和 `--no-background-music`。混音时，将 `--bgm-volume`、`--bgm-duck-db`、`--ambient-volume` 和 `--ambient-duck-db` 分别改为 `--background-music-volume`、`--background-music-reduction`、`--original-audio-volume` 和 `--original-audio-reduction`。原有数值可以直接沿用。
-- CLI 破坏性变更。在 `run`、`resume`、`edit` 和 `import` 中，将 `--no-qa` 改为 `--skip-video-check`。
-- CLI 破坏性变更。将 `edit --disable` 改为 `edit --skip-segment`，将 `--enable` 改为 `--restore-segment`，将 `--clear-audio-override` 改为 `--use-generated-voiceover`，用于把该段导入的录音切回自动配音。复用 `cuts.json` 时，将 `import --cuts` 改为 `import --cut-list`。
-- CLI 破坏性变更。用 `reachreel check-video` 检查成片，用 `reachreel studio --open` 打开剪辑面板，用 `reachreel prepare-post` 生成封面、备选标题和简介，分别取代 `qa`、`serve` 和 `package`。将 `run --package` 改为 `run --prepare-post`，将 `qa --strict` 和其他命令的 `--qa-strict` 统一改用 `--fail-on-warning`。旧命令和参数已移除。
-- `edit` 和 `import` 默认使用任务已保存的旁白与配音语言。请移除这两条命令中的 `--language`、`--content-language` 和 `--voice-language`，用 `--ui-language` 切换终端提示语言。更新成片时，两条命令都会应用 `--cache-dir` 和 `--no-cache`。
-- CLI 破坏性变更。`edit` 和 `evidence` 中的 `--cut-preview` 改为 `--cut-suggestions-file`。`edit --trim-black` 改为 `edit --trim-black-edges`，`import --segment-audio` 改为 `import --narration-segment-audio`。
-- CLI 破坏性变更。用 `reachreel edit` 取代 `reachreel tune`。原来的 `--segment`、`--start`、`--speed`、`--instruct` 和 `--gain-db`，分别改用 `--narration-segment`、`--segment-start`、`--voice-speed`、`--voice-instructions` 和 `--voice-volume-db`。用 `--remove-ranges` 和 `--keep-ranges` 取代 `--cut` 和 `--keep`。
-- CLI 破坏性变更。原来用 `tune --apply` 或 `import --resume` 出片的命令，现在分别用 `edit --update-video` 和 `import --update-video`。两条命令默认把修改保存到任务，加上 `--update-video` 才生成更新后的成片。用 `import --narration-audio` 取代 `import --narration`。
-- CLI 破坏性变更。将 `--tts-pitch`、`--tts-volume` 改为 `--voice-pitch`、`--voice-volume`。将 `--tts-ref-audio`、`--tts-ref-text` 改为 `--voice-reference-audio`、`--voice-reference-text`。
-- CLI 破坏性变更。用 `reachreel voiceover` 取代 `reachreel tts`。`run --only` 的阶段列表用 `voiceover` 取代 `tts` 或 `timeline`。用 `--voice-speed` 取代 `--tts-speed`，用 `--voice-instructions` 取代 `--tts-instruct`。
-- CLI 破坏性变更。用 `--voice-engine` 取代 `--tts`。导出剪辑素材时，用 `--split-narration` 取代 `--narration-mode segments`，把旁白放成可独立移动的片段。旧命令中的 `--narration-mode track` 直接省略，默认使用整条旁白。
-- CLI 破坏性变更。用 `--language zh` 或 `--language en` 一起设置界面和成片语言，配音跟随成片语言。将 `--lang` 改为 `--ui-language`，将 `--tts-language` 改为 `--voice-language`。安装脚本中的 `--lang` 和 `--content-lang` 分别改为 `--ui-language` 和 `--content-language`。
-- 阶段命令的帮助只列出该命令实际使用的参数。配音参数改用 `run` 或 `voiceover`，字幕识别参数改用 `run` 或 `subtitle`。用 `--ui-language` 切换 `status` 等工具命令的终端提示语言。
-- 用 `run --only check-video` 检查成片。终端阶段列表使用 `voiceover`、`check-video` 等命令名。用 `edit -s` 选中旁白段落，用 `edit -u` 或 `import -u` 更新成片。
-- 切换配音语言时，若低优先级设置中的 Kokoro 音色不兼容，会改用匹配的默认音色。Studio 支持 `background` 和 `plain` 字幕样式。
-- CLI 破坏性变更。用 `--video-context`、`--narration-style`、`--narration-preset`、`--narration-amount` 分别取代 `--brief`、`--style`、`--style-preset`、`--density`。
-- CLI 破坏性变更。用 `--subtitle-timing speech` 或 `--subtitle-timing segments` 分别取代 `--asr mlx-whisper` 和 `--asr none`。用 `--subtitle-chars-per-line`、`--subtitle-margin-bottom`、`--subtitle-background-padding` 分别取代 `--subtitle-chars`、`--subtitle-margin-v`、`--subtitle-box-padding`。
-- CLI 破坏性变更。用 `run --rebuild`、`analyze --refresh`、`scan --refresh` 取代各命令的 `--force`。用 `run --redo-scenes-and-script` 取代 `run --no-resume`。
-- 字幕 CLI 破坏性变更。用 `--subtitle-mode selectable` 取代 `--no-burn`，让观众在播放器里开关字幕。选择 `always-on` 可将字幕固定在画面上。用 `--subtitle-style` 取代 `--subtitle-render`，原来的 `box` 和 `none` 分别改为 `background` 和 `plain`。
-- CLI 破坏性变更。用 `scan --basic` 取代 `scan --tier0-only`，执行基础扫描。用 `export --overwrite` 取代 `export --force`，替换已有剪辑素材包。
-- 成片自动命名为 `<源文件名>_narrated.mp4`，批量导出的剪辑素材自动命名为 `<序号>_<源文件名>.<格式>`。从任务或剪辑素材包的清单读取实际路径。已有任务可继续读取 `final.mp4`。
-- `run`、`analyze` 和 `scan` 的破坏性变更。新建任务或索引时，用 `--work-root` 指定父目录，由命令自动命名子目录。重跑任务时，把已有工作目录直接传给 `run` 或 `analyze`。移除这三个命令的 `--out` 和 `run`、`analyze` 的旧别名 `--workdir`。脚本可从 `--json` 返回中读取 `workdir` 或 `catalog_dir`。
-- `scan --in-place` 的破坏性变更。用 `--work-root` 在素材盘上的 `catalogs/<source_name>/` 保存索引。复扫前将旧版 `.reachreel/` 索引移到该路径即可保留已有标注。
-
-## [0.7.0] - 2026-12-02
-
-### 新增
-
 - 用 `reachreel pick` 按主题、画质和重复镜头条件离线挑片，可选用本地模型精排。按名称保存选片结果，重连入选原片以便复制、建立软链接，或导出已剥离位置元数据的 MP4 和 MOV 剪辑包。
 - 用 `reachreel scan` 为混合素材目录建索引。技术体检无需视觉模型，也可追加本地语义速览。复扫可复用缓存并保留人工标注，离线审片页可通过缩略图对比重复镜头。
 - `run`、`analyze` 和 `scan` 共用交互式输出目录确认。用 `-y/--yes` 跳过确认，用全局 `-q/--quiet` 隐藏常规进度。
@@ -87,7 +56,7 @@
 - 核实同一主体跨相邻分析窗口重新进入画面的时间，分别导出入画和身份确认帧。
 - 可用时保存可见性轨迹的初始主体框，支持可见性基准按主体在原片帧中的位置核对身份。
 - 相邻分析窗用不同名称描述主体时，可用连续原片轨迹确认后一窗主体就是已验证的重现对象。导出证据和复核裁剪时保留这张参考帧。
-- 通过 `reachreel package` 或 `run --package` 从保留的画面选取封面，并生成备选标题和可编辑的简介。
+- 通过 `reachreel prepare-post` 或 `run --prepare-post` 从保留的画面选取封面，并生成备选标题和可编辑的简介。
 - 从成片画面和混音中导出剪接点及片头片尾裁剪处的可播放片段，附上对应的原片和成片时间。
 - 导出动作证据时标记已确认或待复核，包括有细化时间戳但动作描述仍未确认的分组。
 - 采纳裁剪建议前预测旁白落点，拦截会引入或加重旁白时间冲突的选择。
@@ -118,7 +87,7 @@
 - 根据逐帧状态定位放下时的接触，并按原片时间在区间内重抽帧以补齐高帧率画面。
 - 核实物体被拿离可见支撑面并导出离面证据，自动旁白仅在有这类证据时描述拿起。
 - 镜头没有动作候选时，使用像素轨迹和局部背景拟合恢复带时间的主体移动动作。
-- 使用 `reachreel tune --trim-black` 预览或裁掉原片首尾黑场。JSON 输出建议的原片时段和原因。
+- 使用 `reachreel edit --trim-black-edges` 预览或裁掉原片首尾黑场。JSON 输出建议的原片时段和原因。
 - `script.md` 和 `review.md` 同时显示原片镜头时间码与成片旁白时间。
 - `scenes.json` 记录解码得到的原片帧时间和每个动作的两张证据帧，`script.md` 显示对应的原片区间。
 - 在主体局部裁图中复核跟丢、确认遮挡和同一主体重现。在采样帧支持主体连续可见时，沿同一次动作加密抽帧来核查起止边界。
@@ -127,10 +96,44 @@
 - 前景框能解释主体框过宽时，保留仍可见的后侧部分。加密抽取过刀起点附近的原片帧，复核刀刃首次接触。
 - 复核过刀起点时，优先测量刀刃与操作物轮廓的局部几何关系。
 - 使用基于亮度的操作物轮廓独立复核刀刃接触和第一片分离。可用 `--cut-completion` 选择终点核查方式。
+- 用 `reachreel studio --open` 打开本地浏览器剪辑面板。支持移动旁白片段、切分或删除裁剪片段、跳转镜头、实时预览字幕、单段试听和音频替换，以及撤销操作。
+- 用 `reachreel edit` 修改单段旁白的文本、音色、表达方式、播放时间或增益，也可将非破坏性裁剪保存到 `cuts.json`。用 `--undo` 恢复上一次保存的快照。`reachreel resume` 支持覆盖字幕布局。
+- 用 `reachreel import` 导入编辑后的脚本、字幕、配音音频、替换背景音乐、裁剪清单或 FCP7 XML 和 FCPXML 时间线。用 `reachreel export --split-narration` 按段导出旁白。
+- 新增交互式自动安装与初始化脚本 `install.sh`，包含 `ReachReel` ASCII 字符图形、步骤进度条、动态加载指示、按本机内存推荐 Ollama 模型档位、自动生成初始 `config.toml` 并执行 `reachreel doctor` 自检。
+- 新增 `reachreel resume <workdir>` 一键续跑命令，无需重复输入源视频路径即可自动补跑所有缺失或过期阶段；`status` 同步输出 `pending_stages` 与 `resume_command`。
+- 增强 `reachreel voices`，展示各内置音色的性别与风格特征，并新增 `--preview <音色名>` 一键生成并试听样音。
+- `reachreel export` 导出独立的 `bgm.wav` 与 `ambient.wav` 音轨，在 `timeline.xml` 和 `timeline.fcpxml` 中加入多音轨和镜头切点标记，并支持 `--overwrite` 和 `--json`。
+- `reachreel run --help` 按任务分组。扩展 JSON 输出，并在相关命令中提供合成画质、配音最大加速倍率和混音选项。
+- 新增 `reachreel status <workdir> [--json]` 命令，检查已有工作目录的各阶段状态（`ok` / `stale` / `missing`）、脚本是否手动修改、现有产物路径、QA 状态、`quality_flags` 以及下一步可执行命令。
+- 为 `reachreel run` 新增 `--json` 选项，支持以纯 JSON 输出执行计划（`--dry-run --json`）或执行摘要（含 `workdir`、产物清单、QA 报告与 `next_command`），避免人类可读的 QA 表格混入标准输出。
+- 新增位于 `skills/reachreel/` 的 Agent Skill 包（`SKILL.md` 及 `references/`），便于在 OpenAI Codex、Claude Code 等支持 Agent Skills 规范的 AI harness 中调用 ReachReel。
 
 ### 变更
 
-- `run` 和 `analyze` 的破坏性变更。原先用于指定父目录的 `--out DIR` 改为 `--work-root DIR`。`--out DIR` 现指向精确目录，`--workdir DIR` 保留为弃用别名。
+- CLI 破坏性变更。将 `export --out` 改为 `export --output-dir`。在 `voices --preview` 和 `licenses` 中，将 `--out` 改为 `--output-file`。将 `pick --export-edit` 改为 `pick --export-for-editing`。
+- CLI 破坏性变更。将 `--bgm`、`--bgm-dir`、`--bgm-fade` 和 `--no-bgm` 分别改为 `--background-music`、`--background-music-dir`、`--background-music-fade-out` 和 `--no-background-music`。混音时，将 `--bgm-volume`、`--bgm-duck-db`、`--ambient-volume` 和 `--ambient-duck-db` 分别改为 `--background-music-volume`、`--background-music-reduction`、`--original-audio-volume` 和 `--original-audio-reduction`。原有数值可以直接沿用。
+- CLI 破坏性变更。在 `run`、`resume`、`edit` 和 `import` 中，将 `--no-qa` 改为 `--skip-video-check`。
+- CLI 破坏性变更。将 `edit --disable` 改为 `edit --skip-segment`，将 `--enable` 改为 `--restore-segment`，将 `--clear-audio-override` 改为 `--use-generated-voiceover`，用于把该段导入的录音切回自动配音。复用 `cuts.json` 时，将 `import --cuts` 改为 `import --cut-list`。
+- CLI 破坏性变更。用 `reachreel check-video` 检查成片，用 `reachreel studio --open` 打开剪辑面板，用 `reachreel prepare-post` 生成封面、备选标题和简介，分别取代 `qa`、`serve` 和 `package`。将 `run --package` 改为 `run --prepare-post`，将 `qa --strict` 和其他命令的 `--qa-strict` 统一改用 `--fail-on-warning`。旧命令和参数已移除。
+- `edit` 和 `import` 默认使用任务已保存的旁白与配音语言。请移除这两条命令中的 `--language`、`--content-language` 和 `--voice-language`，用 `--ui-language` 切换终端提示语言。更新成片时，两条命令都会应用 `--cache-dir` 和 `--no-cache`。
+- CLI 破坏性变更。`edit` 和 `evidence` 中的 `--cut-preview` 改为 `--cut-suggestions-file`。`edit --trim-black` 改为 `edit --trim-black-edges`，`import --segment-audio` 改为 `import --narration-segment-audio`。
+- CLI 破坏性变更。用 `reachreel edit` 取代 `reachreel tune`。原来的 `--segment`、`--start`、`--speed`、`--instruct` 和 `--gain-db`，分别改用 `--narration-segment`、`--segment-start`、`--voice-speed`、`--voice-instructions` 和 `--voice-volume-db`。用 `--remove-ranges` 和 `--keep-ranges` 取代 `--cut` 和 `--keep`。
+- CLI 破坏性变更。原来用 `tune --apply` 或 `import --resume` 出片的命令，现在分别用 `edit --update-video` 和 `import --update-video`。两条命令默认把修改保存到任务，加上 `--update-video` 才生成更新后的成片。用 `import --narration-audio` 取代 `import --narration`。
+- CLI 破坏性变更。将 `--tts-pitch`、`--tts-volume` 改为 `--voice-pitch`、`--voice-volume`。将 `--tts-ref-audio`、`--tts-ref-text` 改为 `--voice-reference-audio`、`--voice-reference-text`。
+- CLI 破坏性变更。用 `reachreel voiceover` 取代 `reachreel tts`。`run --only` 的阶段列表用 `voiceover` 取代 `tts` 或 `timeline`。用 `--voice-speed` 取代 `--tts-speed`，用 `--voice-instructions` 取代 `--tts-instruct`。
+- CLI 破坏性变更。用 `--voice-engine` 取代 `--tts`。导出剪辑素材时，用 `--split-narration` 取代 `--narration-mode segments`，把旁白放成可独立移动的片段。旧命令中的 `--narration-mode track` 直接省略，默认使用整条旁白。
+- CLI 破坏性变更。用 `--language zh` 或 `--language en` 一起设置界面和成片语言，配音跟随成片语言。将 `--lang` 改为 `--ui-language`，将 `--tts-language` 改为 `--voice-language`。安装脚本中的 `--lang` 和 `--content-lang` 分别改为 `--ui-language` 和 `--content-language`。
+- 阶段命令的帮助只列出该命令实际使用的参数。配音参数改用 `run` 或 `voiceover`，字幕识别参数改用 `run` 或 `subtitle`。用 `--ui-language` 切换 `status` 等工具命令的终端提示语言。
+- 用 `run --only check-video` 检查成片。终端阶段列表使用 `voiceover`、`check-video` 等命令名。用 `edit -s` 选中旁白段落，用 `edit -u` 或 `import -u` 更新成片。
+- 切换配音语言时，若低优先级设置中的 Kokoro 音色不兼容，会改用匹配的默认音色。Studio 支持 `background` 和 `plain` 字幕样式。
+- CLI 破坏性变更。用 `--video-context`、`--narration-style`、`--narration-preset`、`--narration-amount` 分别取代 `--brief`、`--style`、`--style-preset`、`--density`。
+- CLI 破坏性变更。用 `--subtitle-timing speech` 或 `--subtitle-timing segments` 分别取代 `--asr mlx-whisper` 和 `--asr none`。用 `--subtitle-chars-per-line`、`--subtitle-margin-bottom`、`--subtitle-background-padding` 分别取代 `--subtitle-chars`、`--subtitle-margin-v`、`--subtitle-box-padding`。
+- CLI 破坏性变更。用 `run --rebuild`、`analyze --refresh`、`scan --refresh` 取代各命令的 `--force`。用 `run --redo-scenes-and-script` 取代 `run --no-resume`。
+- 字幕 CLI 破坏性变更。用 `--subtitle-mode selectable` 取代 `--no-burn`，让观众在播放器里开关字幕。选择 `always-on` 可将字幕固定在画面上。用 `--subtitle-style` 取代 `--subtitle-render`，原来的 `box` 和 `none` 分别改为 `background` 和 `plain`。
+- CLI 破坏性变更。用 `scan --basic` 取代 `scan --tier0-only`，执行基础扫描。用 `export --overwrite` 取代 `export --force`，替换已有剪辑素材包。
+- 成片自动命名为 `<源文件名>_narrated.mp4`，批量导出的剪辑素材自动命名为 `<序号>_<源文件名>.<格式>`。从任务或剪辑素材包的清单读取实际路径。已有任务可继续读取 `final.mp4`。
+- `run`、`analyze` 和 `scan` 的破坏性变更。新建任务或索引时，用 `--work-root` 指定父目录，由命令自动命名子目录。重跑任务时，把已有工作目录直接传给 `run` 或 `analyze`。移除这三个命令的 `--out` 和 `run`、`analyze` 的旧别名 `--workdir`。脚本可从 `--json` 返回中读取 `workdir` 或 `catalog_dir`。
+- `scan --in-place` 的破坏性变更。用 `--work-root` 在素材盘上的 `catalogs/<source_name>/` 保存索引。复扫前将旧版 `.reachreel/` 索引移到该路径即可保留已有标注。
 
 ### 修复
 
@@ -187,34 +190,13 @@
 - 逐帧核查可见间隙和相对主体的独立移动，定位第一片切片的分离时刻。
 - 排除将撤刀或跟踪刀具关联成切割动作的候选。
 - 对照镜头事实复核自动生成的旁白，拒绝超出关联镜头预计朗读时长的改写。
-- 微调成片或续跑时沿用任务中明确指定的 `--no-bgm`。
-
-## [0.6.0] - 2026-11-28
-
-### 新增
-
-- 新增本地可视化微调面板服务 `reachreel serve [workdir] [--port 8760] [--open]`，提供深色交互时间轴（旁白段横向拖动锁定入点、源片硬切切分与删除、镜头缩略图跳转）、视频实时字幕叠加预览、单段即点试听与音频上传替换、SRT/混音/导入/导出检视器、`.history/` 撤销、HTTP Range 拖动播放、会话 Token 鉴权以及 SSE 实时日志，底层 100% 复用 `Pipeline`。
-- 新增命令行精细微调命令 `reachreel tune <workdir>`，支持单段旁白微调（文本、音色、语速、语气指令、锁定出现时间 `start_override`、单段增益 `gain_db`、`--enable`/`--disable`、`--clear-audio-override`）、轻量非破坏性源片硬切裁剪 `cuts.json`（`--cut`/`--keep`/`--reset-cuts`）以及 `.history/` 快照撤销（`--undo`）；同步为 `reachreel resume` 补齐 `--subtitle-*` 全局字幕布局覆盖选项。
-- 新增 `reachreel import <workdir>`，支持校验并导回外部修改的脚本（`script.json`/`script.md`）、SRT 字幕、整轨或单段配音音频（`--narration`、`--segment-audio ID=PATH`）、替换 BGM、`cuts.json`，以及从 Premiere / DaVinci Resolve / Final Cut Pro 导回的 FCP7 XML / FCPXML 时间线（`--timeline`）；配套为 `reachreel export` 新增 `--narration-mode segments` 按段导出模式。
-- 新增交互式自动安装与初始化脚本 `install.sh`，包含 `ReachReel` ASCII 字符图形、步骤进度条、动态加载指示、按本机内存推荐 Ollama 模型档位、自动生成初始 `config.toml` 并执行 `reachreel doctor` 自检。
-- 新增 `reachreel resume <workdir>` 一键续跑命令，无需重复输入源视频路径即可自动补跑所有缺失或过期阶段；`status` 同步输出 `pending_stages` 与 `resume_command`。
-- 增强 `reachreel voices`，展示各内置音色的性别与风格特征，并新增 `--preview <音色名>` 一键生成并试听样音。
-- 升级 `reachreel export` 剪辑素材包，自动导出独立 `bgm.wav` 与 `ambient.wav` 音轨干声，在 `timeline.xml` / `timeline.fcpxml` 中加入多音轨与镜头切点标记（Markers），并新增 `--force` 覆盖与 `--json` 输出。
-- 为 `reachreel run --help` 按功能分组展示参数，为所有子命令补齐 `--json` 支持；为 `run` 补齐 `--crf`，为 `tts` 补齐 `--max-speedup`，为 `run` / `resume` / `mix` 补齐混音调参选项（`--bgm-volume`、`--bgm-duck-db`、`--ambient-volume`、`--ambient-duck-db`、`--target-lufs`）。
-- 新增 `reachreel status <workdir> [--json]` 命令，检查已有工作目录的各阶段状态（`ok` / `stale` / `missing`）、脚本是否手动修改、现有产物路径、QA 状态、`quality_flags` 以及下一步可执行命令。
-- 为 `reachreel run` 新增 `--json` 选项，支持以纯 JSON 输出执行计划（`--dry-run --json`）或执行摘要（含 `workdir`、产物清单、QA 报告与 `next_command`），避免人类可读的 QA 表格混入标准输出。
-- 新增位于 `skills/reachreel/` 的 Agent Skill 包（`SKILL.md` 及 `references/`），便于在 OpenAI Codex、Claude Code 等支持 Agent Skills 规范的 AI harness 中调用 ReachReel。
-
-### 修复
-
-- 在 `--json` 模式与本地模型调用期间隔离标准输出，防止 Kokoro 等第三方库打印污染 JSON；修复 `run --only ...,render,qa` 将 `output` 设为 `qa.json` 的问题，确保返回 `final.mp4`。
+- 微调成片或续跑时沿用任务中明确指定的 `--no-background-music`。
+- 将第三方模型日志与 JSON 输出分开。指定阶段的任务在合成并检查视频后，通过 `output` 返回成片路径。
 - 统一 `ffmpeg` 与 `ffprobe` 探测逻辑（`ffmpeg_bin()` / `ffprobe_bin()`），自动复用 Homebrew keg-only 的 `ffmpeg-full/bin`，并在 `reachreel doctor` 中增加可执行修复提示与中英文列宽对齐。
-- 修复工作目录移动或重命名后 `reachreel qa` 因旧绝对路径失败的问题；允许 `script`、`tts`、`subtitle` 在源视频已移走但元数据已保存时继续执行。
-- 允许 `--lang`、`--verbose`、`--cache-dir`、`--no-cache` 等全局选项放在子命令之后；优先加载本地已缓存的 HuggingFace 模型快照以实现真正离线运行；为 `licenses` 与 `qa` 补充工作目录存在性校验，并消除 `--review-script` 估算阶段的误导性加速日志。
+- 工作目录移动或重命名后，`reachreel check-video` 可在当前工作目录中查找清单里原本用绝对路径引用的文件。源视频移走后，`script`、`voiceover` 和 `subtitle` 可使用已保存的元数据继续运行。
+- 支持将 `--ui-language`、`--verbose`、`--cache-dir` 和 `--no-cache` 等全局选项放在子命令前后，离线运行时优先加载本地缓存的 Hugging Face 模型，为 `licenses` 和 `check-video` 检查工作目录，并移除 `--review-script` 估算阶段容易引起误解的加速日志。
 
 ## [0.5.0] - 2026-11-27
-
-> 尚未发布。
 
 ### 新增
 

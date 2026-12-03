@@ -6,8 +6,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..core.config import Settings
+from ..core.progress import path_progress, progress
 from ..core.util import ffmpeg_bin, ffmpeg_full, run
 from ..domain.cuts import CutList
+from ..i18n import t
 
 LOG = logging.getLogger("reachreel.media.render")
 
@@ -127,6 +129,7 @@ def render(
     cuts: CutList | None = None,
 ) -> bool:
     """Publish the render only after encoding succeeds."""
+    LOG.info("%s", path_progress(t("stage.render"), video.resolve()))
     out.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=out.parent, prefix=".reachreel-render-") as directory:
         staging = Path(directory)
@@ -136,10 +139,11 @@ def render(
             video=video, audio=audio, subtitles=subtitles, out=movie, settings=settings,
             burn=burn, generated_ass=generated_ass, cuts=cuts,
         )
+        LOG.info("%s", path_progress(t("progress.render_saving"), out))
         if generated_ass.is_file():
             generated_ass.replace(subtitles.with_suffix(".ass"))
         movie.replace(out)
-    LOG.info("Rendered output: %s", out.name)
+    LOG.info("%s", path_progress(t("progress.render_done"), out))
     return burned
 
 
@@ -307,8 +311,37 @@ def _render(
             str(out),
         ]
 
-    run(cmd, timeout=3600)
+    _encode(cmd, out.parent / "ffmpeg-progress.txt", duration)
     return burned
+
+
+def _encode(cmd: list[str], progress_path: Path, duration: float) -> None:
+    if not LOG.isEnabledFor(logging.INFO) or not duration > 0:
+        run(cmd, timeout=3600)
+        return
+
+    # FFmpeg writes to a private file so the normal subprocess timeout and error handling apply.
+    progress_path.touch()
+    with progress_path.open(encoding="utf-8", errors="replace") as stream:
+        percent = 0
+        pending = ""
+
+        def poll() -> str | None:
+            nonlocal pending, percent
+            data, _, pending = (pending + stream.read()).rpartition("\n")
+            latest = percent
+            for line in data.splitlines():
+                key, _, value = line.partition("=")
+                if key == "out_time_us" and value.isdecimal():
+                    latest = max(latest, min(99, int(100 * int(value) / (duration * 1_000_000))))
+            if latest == percent:
+                return None
+            percent = latest
+            return t("progress.encoding", percent=percent)
+
+        cmd = [cmd[0], "-nostats", "-progress", f"file:{progress_path}", *cmd[1:]]
+        with progress(t("progress.encoding", percent=percent), poll=poll):
+            run(cmd, timeout=3600)
 
 
 def _filters(ffmpeg: str) -> set[str]:

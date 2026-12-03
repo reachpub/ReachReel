@@ -745,7 +745,7 @@ class ResumeAndPortabilityTests(unittest.TestCase):
             pipeline = Pipeline(video, Settings(), workdir=workdir)
             seen_force: list[bool | None] = []
 
-            def fake_understand(self: Pipeline, *, force: bool | None = None) -> None:
+            def fake_understand(self: Pipeline, *, force: bool | None = None, report=None) -> None:
                 seen_force.append(force)
 
             with (

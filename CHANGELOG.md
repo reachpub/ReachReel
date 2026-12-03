@@ -2,44 +2,13 @@
 
 # Changelog
 
-## [Unreleased]
+## [0.6.0] - 2026-12-03
 
 ### Added
 
+- Show live CLI progress for folder scans and single-video work, including current paths, scene and segment counts, duplicate grouping, and FFmpeg render preparation and encoding.
 - `scan` saves the latest elapsed time for each source video and the whole batch in `catalog.json` and returns both with `--json`.
 - `analyze` saves the latest analysis time in `manifest.json`, where it stays available after running later stages, and returns it with `--json`.
-
-### Changed
-
-- **Breaking CLI change.** Replace `export --out` with `export --output-dir`. Replace `--out` on `voices --preview` and `licenses` with `--output-file`. Use `pick --export-for-editing` in place of `pick --export-edit`.
-- **Breaking CLI change.** Replace `--bgm`, `--bgm-dir`, `--bgm-fade`, and `--no-bgm` with `--background-music`, `--background-music-dir`, `--background-music-fade-out`, and `--no-background-music`. For mixing, use `--background-music-volume`, `--background-music-reduction`, `--original-audio-volume`, and `--original-audio-reduction` in place of `--bgm-volume`, `--bgm-duck-db`, `--ambient-volume`, and `--ambient-duck-db`. The new options take the same values.
-- **Breaking CLI change.** Use `--skip-video-check` in place of `--no-qa` on `run`, `resume`, `edit`, and `import`.
-- **Breaking CLI change.** On `edit`, replace `--disable` with `--skip-segment`, `--enable` with `--restore-segment`, and `--clear-audio-override` with `--use-generated-voiceover`. On `import`, replace `--cuts` with `--cut-list` to reuse a `cuts.json` file.
-- **Breaking CLI change.** Use `reachreel check-video` to check a finished video, `reachreel studio --open` to open the editing panel, and `reachreel prepare-post` to draft a cover, titles, and description. These replace the `qa`, `serve`, and `package` commands. Replace `run --package` with `run --prepare-post`, and use `--fail-on-warning` in place of `qa --strict` and `--qa-strict`. The former command and option names have been removed.
-- `edit` and `import` use the job's saved narration and voice languages by default. Remove `--language`, `--content-language`, and `--voice-language` from these commands and use `--ui-language` to change the terminal messages. Both commands now honor `--cache-dir` and `--no-cache` when updating the video.
-- **Breaking CLI change.** Replace `--cut-preview` with `--cut-suggestions-file` on `edit` and `evidence`, `edit --trim-black` with `edit --trim-black-edges`, and `import --segment-audio` with `import --narration-segment-audio`.
-- **Breaking CLI change.** Replace `reachreel tune` with `reachreel edit`. Use `--narration-segment`, `--segment-start`, `--voice-speed`, `--voice-instructions`, and `--voice-volume-db` in place of `--segment`, `--start`, `--speed`, `--instruct`, and `--gain-db`. Use `--remove-ranges` and `--keep-ranges` instead of `--cut` and `--keep`.
-- **Breaking CLI change.** Replace `tune --apply` with `edit --update-video` and `import --resume` with `import --update-video`. By default, both commands save changes to the job. Add `--update-video` to generate the updated video. Replace `import --narration` with `import --narration-audio`.
-- **Breaking CLI change.** Replace `--tts-pitch` and `--tts-volume` with `--voice-pitch` and `--voice-volume`. Use `--voice-reference-audio` and `--voice-reference-text` in place of `--tts-ref-audio` and `--tts-ref-text`.
-- **Breaking CLI change.** Replace `reachreel tts` with `reachreel voiceover`. In a `run --only` stage list, use `voiceover` in place of `tts` or `timeline`. Replace `--tts-speed` with `--voice-speed` and `--tts-instruct` with `--voice-instructions`.
-- **Breaking CLI change.** Replace `--tts` with `--voice-engine`. For editing exports, replace `--narration-mode segments` with `--split-narration` to put separate narration clips on the timeline. Omit `--narration-mode track` to use the default single narration clip.
-- **Breaking CLI change.** Use `--language zh` or `--language en` to set the interface and content together and have voiceover follow the content. Replace `--lang` with `--ui-language` and `--tts-language` with `--voice-language`. In the installer, replace `--lang` with `--ui-language` and `--content-lang` with `--content-language`.
-- Stage help lists the options each command uses. Set voice options with `run` or `voiceover`, and subtitle recognition options with `run` or `subtitle`. For terminal messages on tools such as `status`, use `--ui-language`.
-- Use `run --only check-video` for the finished video check. Terminal stage lists use command names such as `voiceover` and `check-video`. Use `edit -s` to select a segment and `edit -u` or `import -u` to update the video.
-- Changing the voiceover language selects the matching default if a lower-priority Kokoro voice is incompatible. Studio accepts `background` and `plain` subtitle styles.
-- **Breaking CLI change.** Use `--video-context`, `--narration-style`, `--narration-preset`, and `--narration-amount` in place of `--brief`, `--style`, `--style-preset`, and `--density`.
-- **Breaking CLI change.** Use `--subtitle-timing speech` or `--subtitle-timing segments` in place of `--asr mlx-whisper` or `--asr none`. Use `--subtitle-chars-per-line`, `--subtitle-margin-bottom`, and `--subtitle-background-padding` in place of `--subtitle-chars`, `--subtitle-margin-v`, and `--subtitle-box-padding`.
-- **Breaking CLI change.** Use `run --rebuild`, `analyze --refresh`, or `scan --refresh` in place of each command's `--force`. Use `run --redo-scenes-and-script` in place of `run --no-resume`.
-- **Breaking CLI change for subtitles.** Use `--subtitle-mode selectable` in place of `--no-burn`, or choose `always-on` to put subtitles on the video. Use `--subtitle-style` in place of `--subtitle-render`. The old `box` and `none` values become `background` and `plain`.
-- **Breaking CLI change.** Replace `scan --tier0-only` with `scan --basic` for the basic scan. Replace `export --force` with `export --overwrite` to replace an existing editing bundle.
-- Name rendered videos `<source_stem>_narrated.mp4` and batch editing clips `<sequence>_<source_stem>.<format>`. Read the actual output paths from the job or editing bundle manifest. Existing jobs can still read `final.mp4`.
-- **Breaking** for `run`, `analyze`, and `scan`. Use `--work-root` to create a job or catalog at its automatically named path. Use an existing work directory as the argument to `run` or `analyze`. This replaces their `--out` and `--workdir` flags. Scripts can read `workdir` or `catalog_dir` from `--json`.
-- **Breaking** for `scan --in-place`. Use `--work-root` to store the catalog on the source drive, under `catalogs/<source_name>/`. Move a legacy `.reachreel/` catalog to that path before rescanning to preserve curation.
-
-## [0.7.0] - 2026-12-02
-
-### Added
-
 - Use `reachreel pick` to filter an offline catalog by theme, quality, and repeated takes, with optional local reranking. Save named selections and relink selected originals for copying, symlinking, or MP4 and MOV editing bundles with location metadata removed.
 - Use `reachreel scan` to index mixed media directories. Run technical checks without a vision model or add a local semantic skim. Reuse cached results, compare repeated takes in the offline thumbnail gallery, and keep manual curation on rescans.
 - Share interactive output directory confirmation across `run`, `analyze`, and `scan`. Use `-y/--yes` to skip confirmation and global `-q/--quiet` to suppress routine progress.
@@ -87,7 +56,7 @@
 - Verify when the same subject returns through a frame edge across adjacent analysis windows and export the arrival and identity frames.
 - Save the initial subject box for visibility tracks when available and allow visibility benchmarks to identify the subject by its position in the original frame.
 - Confirm cross-window frame returns when the subject descriptions differ and the later target's continuous source-frame track meets the verified return pose. Keep that reference in evidence and cut checks.
-- Prepare a cover from kept footage, title options, and an editable description with `reachreel package` or `run --package`.
+- Prepare a cover from kept footage, title options, and an editable description with `reachreel prepare-post` or `run --prepare-post`.
 - Export playable excerpts from the rendered picture and mix at cut joins and trimmed edges, with the corresponding source and output times.
 - Label exported action evidence as confirmed or review-only, including groups with refined timestamps and unconfirmed action text.
 - Forecast narration timing before approving suggested cuts and refuse selections that introduce or worsen measured timing conflicts.
@@ -118,7 +87,7 @@
 - Derive placement contact from per-frame observations and resample the bracket on the source clock to recover high-rate pictures.
 - Confirm an object pickup from a visible support, export the departure frames, and require that evidence for generated pickup narration.
 - Recover a timed subject-motion action from tracked pixels and a local background fit when the scene has no action candidate.
-- Preview or remove source-edge black frames with `reachreel tune --trim-black`. JSON output lists the proposed source ranges and reasons.
+- Preview or remove source-edge black frames with `reachreel edit --trim-black-edges`. JSON output lists the proposed source ranges and reasons.
 - Show original scene timecodes alongside output narration timestamps in `script.md` and `review.md`.
 - Record decoded source-frame timestamps and two-frame action evidence in `scenes.json`, with source ranges in `script.md`.
 - Review subject visibility in local crops to distinguish loss, occlusion, and reappearance. Trace one continuously visible action occurrence across local source frames to check its boundaries.
@@ -127,10 +96,44 @@
 - Recover a visible trailing fragment when a separate foreground box explains an oversized subject box. Verify first blade contact with denser source frames near the onset.
 - Check the onset of a knife pass against measured local blade and workpiece geometry before using the visual review.
 - Refine blade-contact onset separately from first-piece separation using a luminance-based workpiece outline. Select the endpoint check with `--cut-completion`.
+- Open a local browser editing panel with `reachreel studio --open`. It supports moving narration segments, splitting or deleting source cuts, scene navigation, live subtitle previews, segment audition and audio replacement, and undo.
+- Use `reachreel edit` to change a narration segment's text, voice, delivery, timing, or gain and to save non-destructive cuts to `cuts.json`. Use `--undo` to restore the last saved snapshot. `reachreel resume` accepts subtitle layout overrides.
+- Use `reachreel import` to bring in edited scripts, subtitles, narration audio, replacement background music, a cut list, or an FCP7 XML or FCPXML timeline. Use `reachreel export --split-narration` to export separate narration segments.
+- `install.sh` interactive installer and initializer with an ASCII `ReachReel` banner, step progress bar, spinner, RAM-based model recommendation, `config.toml` generation, and post-install `reachreel doctor` check.
+- `reachreel resume <workdir>` resumes all remaining or stale stages in one command without re-specifying the source video path, and `status` reports both `pending_stages` and `resume_command`.
+- `reachreel voices` now shows gender/tone traits and supports `--preview <voice>` to synthesize and audition voices directly.
+- `reachreel export` now exports separate `bgm.wav` and `ambient.wav` audio stems, adds multitrack audio and scene-cut markers to `timeline.xml` and `timeline.fcpxml`, and supports `--overwrite` and `--json`.
+- Group `reachreel run --help` by task. Expand JSON output and expose render quality, maximum voiceover speedup, and audio mix controls on the commands that use them.
+- `reachreel status <workdir> [--json]` inspects an existing work directory and reports per-stage state (`ok`, `stale`, `missing`), manual script edits, existing artifacts, QA status, `quality_flags`, and the next actionable command.
+- `reachreel run ... --json` prints a machine-readable JSON execution plan (`--dry-run --json`) or execution summary (including `workdir`, artifacts, QA report, and `next_command`) without mixing human-readable QA tables into stdout.
+- Agent Skill bundle under `skills/reachreel/` (`SKILL.md` and `references/`) for OpenAI Codex, Claude Code, and other Agent Skills-compatible harnesses.
 
 ### Changed
 
-- **Breaking** for `run` and `analyze`. Use `--work-root DIR` where `--out DIR` previously supplied a parent. `--out DIR` now selects an exact directory and `--workdir DIR` remains a deprecated alias.
+- **Breaking CLI change.** Replace `export --out` with `export --output-dir`. Replace `--out` on `voices --preview` and `licenses` with `--output-file`. Use `pick --export-for-editing` in place of `pick --export-edit`.
+- **Breaking CLI change.** Replace `--bgm`, `--bgm-dir`, `--bgm-fade`, and `--no-bgm` with `--background-music`, `--background-music-dir`, `--background-music-fade-out`, and `--no-background-music`. For mixing, use `--background-music-volume`, `--background-music-reduction`, `--original-audio-volume`, and `--original-audio-reduction` in place of `--bgm-volume`, `--bgm-duck-db`, `--ambient-volume`, and `--ambient-duck-db`. The new options take the same values.
+- **Breaking CLI change.** Use `--skip-video-check` in place of `--no-qa` on `run`, `resume`, `edit`, and `import`.
+- **Breaking CLI change.** On `edit`, replace `--disable` with `--skip-segment`, `--enable` with `--restore-segment`, and `--clear-audio-override` with `--use-generated-voiceover`. On `import`, replace `--cuts` with `--cut-list` to reuse a `cuts.json` file.
+- **Breaking CLI change.** Use `reachreel check-video` to check a finished video, `reachreel studio --open` to open the editing panel, and `reachreel prepare-post` to draft a cover, titles, and description. These replace the `qa`, `serve`, and `package` commands. Replace `run --package` with `run --prepare-post`, and use `--fail-on-warning` in place of `qa --strict` and `--qa-strict`. The former command and option names have been removed.
+- `edit` and `import` use the job's saved narration and voice languages by default. Remove `--language`, `--content-language`, and `--voice-language` from these commands and use `--ui-language` to change the terminal messages. Both commands now honor `--cache-dir` and `--no-cache` when updating the video.
+- **Breaking CLI change.** Replace `--cut-preview` with `--cut-suggestions-file` on `edit` and `evidence`, `edit --trim-black` with `edit --trim-black-edges`, and `import --segment-audio` with `import --narration-segment-audio`.
+- **Breaking CLI change.** Replace `reachreel tune` with `reachreel edit`. Use `--narration-segment`, `--segment-start`, `--voice-speed`, `--voice-instructions`, and `--voice-volume-db` in place of `--segment`, `--start`, `--speed`, `--instruct`, and `--gain-db`. Use `--remove-ranges` and `--keep-ranges` instead of `--cut` and `--keep`.
+- **Breaking CLI change.** Replace `tune --apply` with `edit --update-video` and `import --resume` with `import --update-video`. By default, both commands save changes to the job. Add `--update-video` to generate the updated video. Replace `import --narration` with `import --narration-audio`.
+- **Breaking CLI change.** Replace `--tts-pitch` and `--tts-volume` with `--voice-pitch` and `--voice-volume`. Use `--voice-reference-audio` and `--voice-reference-text` in place of `--tts-ref-audio` and `--tts-ref-text`.
+- **Breaking CLI change.** Replace `reachreel tts` with `reachreel voiceover`. In a `run --only` stage list, use `voiceover` in place of `tts` or `timeline`. Replace `--tts-speed` with `--voice-speed` and `--tts-instruct` with `--voice-instructions`.
+- **Breaking CLI change.** Replace `--tts` with `--voice-engine`. For editing exports, replace `--narration-mode segments` with `--split-narration` to put separate narration clips on the timeline. Omit `--narration-mode track` to use the default single narration clip.
+- **Breaking CLI change.** Use `--language zh` or `--language en` to set the interface and content together and have voiceover follow the content. Replace `--lang` with `--ui-language` and `--tts-language` with `--voice-language`. In the installer, replace `--lang` with `--ui-language` and `--content-lang` with `--content-language`.
+- Stage help lists the options each command uses. Set voice options with `run` or `voiceover`, and subtitle recognition options with `run` or `subtitle`. For terminal messages on tools such as `status`, use `--ui-language`.
+- Use `run --only check-video` for the finished video check. Terminal stage lists use command names such as `voiceover` and `check-video`. Use `edit -s` to select a segment and `edit -u` or `import -u` to update the video.
+- Changing the voiceover language selects the matching default if a lower-priority Kokoro voice is incompatible. Studio accepts `background` and `plain` subtitle styles.
+- **Breaking CLI change.** Use `--video-context`, `--narration-style`, `--narration-preset`, and `--narration-amount` in place of `--brief`, `--style`, `--style-preset`, and `--density`.
+- **Breaking CLI change.** Use `--subtitle-timing speech` or `--subtitle-timing segments` in place of `--asr mlx-whisper` or `--asr none`. Use `--subtitle-chars-per-line`, `--subtitle-margin-bottom`, and `--subtitle-background-padding` in place of `--subtitle-chars`, `--subtitle-margin-v`, and `--subtitle-box-padding`.
+- **Breaking CLI change.** Use `run --rebuild`, `analyze --refresh`, or `scan --refresh` in place of each command's `--force`. Use `run --redo-scenes-and-script` in place of `run --no-resume`.
+- **Breaking CLI change for subtitles.** Use `--subtitle-mode selectable` in place of `--no-burn`, or choose `always-on` to put subtitles on the video. Use `--subtitle-style` in place of `--subtitle-render`. The old `box` and `none` values become `background` and `plain`.
+- **Breaking CLI change.** Replace `scan --tier0-only` with `scan --basic` for the basic scan. Replace `export --force` with `export --overwrite` to replace an existing editing bundle.
+- Name rendered videos `<source_stem>_narrated.mp4` and batch editing clips `<sequence>_<source_stem>.<format>`. Read the actual output paths from the job or editing bundle manifest. Existing jobs can still read `final.mp4`.
+- **Breaking** for `run`, `analyze`, and `scan`. Use `--work-root` to create a job or catalog at its automatically named path. Use an existing work directory as the argument to `run` or `analyze`. This replaces their `--out` and `--workdir` flags. Scripts can read `workdir` or `catalog_dir` from `--json`.
+- **Breaking** for `scan --in-place`. Use `--work-root` to store the catalog on the source drive, under `catalogs/<source_name>/`. Move a legacy `.reachreel/` catalog to that path before rescanning to preserve curation.
 
 ### Fixed
 
@@ -187,30 +190,11 @@
 - Verify first-piece separation on adjacent source frames using the visible gap and movement relative to the workpiece.
 - Reject cut links for blade withdrawal and for a tracked tool.
 - Check generated narration against scene facts and reject revisions that exceed the estimated speaking budget of their linked scenes.
-- Keep an explicit `--no-bgm` selection when applying edits or resuming the job.
-
-## [0.6.0] - 2026-11-28
-
-### Added
-
-- Local browser fine-tuning studio via `reachreel serve [workdir] [--port 8760] [--open]`, providing a dark-mode interactive timeline (draggable narration segment `start_override`, split/delete source hard cuts, clickable scene thumbnails), live subtitle preview overlay, per-segment audition and audio upload, SRT/mix/import/export inspector, `.history/` undo, HTTP Range media streaming, per-session token auth, and SSE live logs backed by the shared `Pipeline`.
-- In-app fine-tuning via `reachreel tune <workdir>` (per-segment text, voice, speed, delivery instruction, locked `start_override`, `gain_db`, `--enable`/`--disable`, `--clear-audio-override`, lightweight non-destructive source video hard cuts in `cuts.json` via `--cut`/`--keep`/`--reset-cuts`, and `.history/` `--undo`), plus `--subtitle-*` layout overrides on `reachreel resume`.
-- `reachreel import <workdir>` to validate and import edited scripts (`script.json`/`script.md`), SRT subtitles, full or per-segment narration audio (`--narration`, `--segment-audio ID=PATH`), replacement BGM, `cuts.json`, and round-tripped FCP7 XML / FCPXML timelines (`--timeline`), paired with `reachreel export --narration-mode segments`.
-- `install.sh` interactive installer and initializer with an ASCII `ReachReel` banner, step progress bar, spinner, RAM-based model recommendation, `config.toml` generation, and post-install `reachreel doctor` check.
-- `reachreel resume <workdir>` resumes all remaining or stale stages in one command without re-specifying the source video path, and `status` reports both `pending_stages` and `resume_command`.
-- `reachreel voices` now shows gender/tone traits and supports `--preview <voice>` to synthesize and audition voices directly.
-- `reachreel export` now exports separate `bgm.wav` and `ambient.wav` audio stems, adds multi-track audio and scene-cut markers to `timeline.xml` and `timeline.fcpxml`, and supports `--force` overwrite and `--json`.
-- Grouped `reachreel run --help` sections, `--json` across all subcommands, `--crf` on `run`, `--max-speedup` on `tts`, and audio mix CLI flags (`--bgm-volume`, `--bgm-duck-db`, `--ambient-volume`, `--ambient-duck-db`, `--target-lufs`) on `run`, `resume`, and `mix`.
-- `reachreel status <workdir> [--json]` inspects an existing work directory and reports per-stage state (`ok`, `stale`, `missing`), manual script edits, existing artifacts, QA status, `quality_flags`, and the next actionable command.
-- `reachreel run ... --json` prints a machine-readable JSON execution plan (`--dry-run --json`) or execution summary (including `workdir`, artifacts, QA report, and `next_command`) without mixing human-readable QA tables into stdout.
-- Agent Skill bundle under `skills/reachreel/` (`SKILL.md` and `references/`) for OpenAI Codex, Claude Code, and other Agent Skills-compatible harnesses.
-
-### Fixed
-
-- Guarded stdout during `--json` runs and model calls so third-party prints (such as Kokoro pipeline startup messages) never corrupt JSON output, and made `run --only ...,render,qa` return `final.mp4` as `output`.
+- Keep an explicit `--no-background-music` selection when applying edits or resuming the job.
+- Route third-party model logs away from JSON output. When a selected-stage run renders and checks a video, report the movie path in `output`.
 - Unified `ffmpeg` and `ffprobe` discovery (`ffmpeg_bin()` / `ffprobe_bin()`) to find Homebrew's keg-only `ffmpeg-full/bin` automatically, and added actionable fix hints and CJK-aligned columns to `reachreel doctor`.
-- Made `reachreel qa` tolerate relocated or renamed work directories by resolving missing absolute manifest paths against the current workdir, and allowed `script`, `tts`, and `subtitle` to run without the original source video file when metadata is saved.
-- Accepted global flags (`--lang`, `--verbose`, `--cache-dir`, `--no-cache`) both before and after subcommands, preferred local cached HuggingFace snapshots for offline runs, validated `workdir` existence in `licenses` and `qa`, and removed the misleading speed-up log during `--review-script` estimation.
+- Let `reachreel check-video` resolve missing absolute manifest paths against a moved or renamed work directory. Let `script`, `voiceover`, and `subtitle` work with saved metadata when the original video has been moved.
+- Accept global flags such as `--ui-language`, `--verbose`, `--cache-dir`, and `--no-cache` before or after subcommands, prefer local cached Hugging Face snapshots for offline runs, validate work directories in `licenses` and `check-video`, and remove the misleading speed-up log during `--review-script` estimation.
 
 ## [0.5.0] - 2026-11-27
 

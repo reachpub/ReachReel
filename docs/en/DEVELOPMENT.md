@@ -600,6 +600,8 @@ Keep confirmation, logging verbosity, and machine output strictly orthogonal (do
 
 Pass an existing work directory directly to `run` or `analyze`. The original video path comes from `manifest.json` or from `scenes.json` for older analysis jobs. Scripts should read `workdir` or `catalog_dir` from the `--json` result. See the [migration guidance](USER_GUIDE.md#71-reachreel-run) for older commands.
 
+Progress uses INFO logs on stderr and is suppressed by `--quiet` and `--json`. `core.progress` owns scoped elapsed-time updates because stage and file logs only report when work begins or advances. Report actual completed units when the total is known. Keep failures visible alongside processed counts. FFmpeg render progress is based on the output timestamp and stays below 100% until the movie is published.
+
 ---
 
 ## 6. Caching and resume

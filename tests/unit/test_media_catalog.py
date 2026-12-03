@@ -97,6 +97,36 @@ class CatalogScanTests(unittest.TestCase):
         self.assertEqual(cached["tier0_cache_hits"], 1)
         self.assertEqual(cached["tier1_cache_hits"], 1)
 
+    def test_scan_reports_progress_by_video_with_failures(self) -> None:
+        (self.source / "day1").mkdir()
+        self.clip("day1/clip.mp4", "testsrc2=size=160x120:rate=24")
+        (self.source / "broken.mp4").write_bytes(b"invalid video")
+        with self.assertLogs("reachreel", level="INFO") as logs, redirect_stdout(io.StringIO()) as stdout:
+            rc = main(["--ui-language", "en", "scan", str(self.source), "--work-root", str(self.work_root),
+                       "--basic", "--yes"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(stdout.getvalue().strip(), str(self.catalog / "review.html"))
+        output = "\n".join(logs.output)
+        self.assertIn("Inspect videos 0/2 (0%)", output)
+        self.assertIn("Inspect videos 1/2 (50%) · failed 1 · day1/clip.mp4", output)
+        self.assertIn("Inspect videos 2/2 (100%) · failed 1", output)
+
+    def test_scan_reports_duplicate_grouping_and_escapes_control_characters(self) -> None:
+        self.clip("clip\nsecond line.mp4", "testsrc2=size=160x120:rate=24")
+        with self.assertLogs("reachreel", level="INFO") as logs, redirect_stdout(io.StringIO()):
+            def rank(items: list) -> None:
+                self.assertEqual(len(items), 1)
+                self.assertIn("Group duplicate videos", "\n".join(logs.output))
+
+            with patch("reachreel.pipeline.catalog.rank_duplicate_groups", side_effect=rank):
+                self.assertEqual(main([
+                    "--ui-language", "en", "scan", str(self.source), "--work-root", str(self.work_root),
+                    "--basic", "--yes",
+                ]), 0)
+        output = "\n".join(logs.output)
+        self.assertIn(r"clip\nsecond line.mp4", output)
+        self.assertNotIn("\nsecond line.mp4", output)
+
     def test_mixed_footage_measures_defects_and_creates_local_gallery(self) -> None:
         pattern = "testsrc2=size=320x240:rate=24"
         source = self.clip("clean.mp4", pattern)

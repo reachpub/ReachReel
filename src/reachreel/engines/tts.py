@@ -9,13 +9,17 @@ import shutil
 import sys
 import time
 import wave
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
 from ..core.config import Settings
+from ..core.progress import count_progress
 from ..core.util import clamp, ffmpeg_bin, local_hf_model, run, sha1_file
 from ..domain.models import NarrationSegment, QualityFlag
+from ..i18n import t
 from ..languages import (
     LanguageProfile,
     check_tts_dependencies,
@@ -875,6 +879,7 @@ def synthesize_segments(
     shared_dir: Path | None = None,
     workdir: Path | None = None,
     start_index: int = 1,
+    report: Callable[[str], None] | None = None,
 ) -> list[QualityFlag]:
     """Synthesize each segment, retrying and isolating per-segment failures.
 
@@ -885,6 +890,8 @@ def synthesize_segments(
     requires synthesis fails, the stage raises instead of producing a silent
     video.
     """
+    if report is None:
+        report = partial(LOG.info, "%s")
     audio_dir.mkdir(parents=True, exist_ok=True)
     base_dir = (workdir or audio_dir.parent).resolve()
     engine: KokoroEngine | Qwen3TTSEngine | SayEngine | None = None
@@ -892,13 +899,16 @@ def synthesize_segments(
     flags: list[QualityFlag] = []
     attempted = 0
     failed = 0
+    label = t("progress.voiceover")
+    total = len(segments)
     for index, segment in enumerate(segments, start=start_index):
+        status = count_progress(label, index - start_index, total)
         if not segment.enabled:
             segment.audio_path = ""
             segment.duration = 0.0
             segment.start = 0.0
             segment.end = 0.0
-            LOG.info("  [%d/%d] Segment %d disabled; skipping TTS", index, len(segments), segment.id)
+            report(t("progress.voiceover_disabled", message=status, id=segment.id))
             continue
         if segment.audio_override:
             override_path = _resolve_audio_override(segment.audio_override, base_dir)
@@ -910,14 +920,7 @@ def synthesize_segments(
             segment.audio_path = str(override_path)
             segment.duration = override_duration
             segment.tts_speed = 1.0
-            LOG.info(
-                "  [%d/%d] Using imported audio for segment %d: %.2fs (%s)",
-                index,
-                len(segments),
-                segment.id,
-                override_duration,
-                override_path.name,
-            )
+            report(t("progress.voiceover_imported", message=status, id=segment.id))
             continue
         attempted += 1
         seg_speed, seg_voice, seg_instruct = _synthesis_options(segment, settings, speed, voice_key)
@@ -932,21 +935,19 @@ def synthesize_segments(
         shared = shared_dir / f"{key}.wav" if shared_dir is not None else None
         if not force:
             duration = _cached_wav_duration(out)
-            cache_name = "cache"
             if duration is None and shared is not None:
                 duration = _cached_wav_duration(shared, copy_to=out)
-                cache_name = "shared-cache"
             if duration is not None:
                 segment.audio_path = str(out)
                 segment.duration = duration
                 segment.tts_speed = seg_speed
-                LOG.info("  [%d/%d] TTS %s hit: %.2fs", index, len(segments), cache_name, duration)
+                report(t("progress.voiceover_cached", message=status, id=segment.id))
                 continue
+        report(t("progress.voiceover_current", message=status, id=segment.id))
         if engine is None:
             engine = make_engine(settings)
             if hasattr(engine, "language"):
                 engine.language()
-        LOG.info("  [%d/%d] Synthesizing: %s", index, len(segments), segment.text[:30])
         try:
             with TemporaryDirectory(prefix=".tts-", dir=audio_dir) as tmp:
                 staged = Path(tmp) / out.name
@@ -990,13 +991,17 @@ def synthesize_segments(
                 _copy_wav(out, shared)
             except (OSError, EOFError, wave.Error) as exc:
                 LOG.warning("Could not update the shared TTS cache %s: %s", shared, exc)
-        LOG.info("         done in %.2fs", duration)
 
     if attempted and failed == attempted:
         raise RuntimeError(
             f"TTS failed for every segment ({failed}/{attempted}). "
             f"Check the engine ({settings.tts_engine}) and voice ({voice_key})."
         )
+    if total:
+        status = count_progress(label, total, total)
+        if failed:
+            status = t("progress.failed", message=status, failed=failed)
+        report(status)
     return flags
 
 

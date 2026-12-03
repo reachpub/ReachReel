@@ -600,6 +600,8 @@ factor = clamp(factor, 1.0, max_speedup)
 
 已有工作目录可直接传给 `run` 或 `analyze`，原片路径从 `manifest.json` 或旧任务的 `scenes.json` 读取。脚本应读取 `--json` 返回的 `workdir` 或 `catalog_dir`。旧命令见[迁移说明](USER_GUIDE.md#71-reachreel-run)。
 
+进度通过标准错误流上的 INFO 日志显示，`--quiet` 和 `--json` 会隐藏这些日志。阶段和文件的日志在开始或取得进展时才输出，由 `core.progress` 在等待期间定期显示已用时间。总量已知时，按实际处理单位报告进度，并在已处理计数旁显示失败数。合成进度根据 FFmpeg 的输出时间戳计算，成片发布后才到 100%。
+
 ---
 
 ## 6. 缓存与恢复

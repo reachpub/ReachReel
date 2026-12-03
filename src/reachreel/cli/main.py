@@ -17,6 +17,7 @@ from typing import Any
 
 from .. import __version__
 from ..core.config import CUT_COMPLETIONS, STYLE_PRESETS, Settings
+from ..core.progress import progress
 from ..core.util import LOG, read_json, setup_logging
 from ..domain.catalog import DEFECT_FLAGS, PRESETS, PickOptions
 from ..domain.cuts import parse_ranges, parse_timestamp
@@ -1256,7 +1257,8 @@ def main(argv: list[str] | None = None) -> int:
             with _guard_json_stdout(args.json):
                 elapsed_seconds = pipeline.stage_analyze()
                 if args.suggest_cuts:
-                    suggestions = pipeline.suggest_cuts()
+                    with progress(t("progress.cut_suggestions"), path=pipeline.video):
+                        suggestions = pipeline.suggest_cuts()
         except (OSError, RuntimeError, ValueError) as exc:
             if args.json:
                 _emit_json({"ok": False, "workdir": str(pipeline.workdir), "error": str(exc)})
@@ -1479,7 +1481,10 @@ def main(argv: list[str] | None = None) -> int:
         pipeline = Pipeline(video, settings, workdir=workdir, create_dir=False)
         narration_mode = "segments" if args.split_narration else "track"
         try:
-            with _guard_json_stdout(args.json):
+            with (
+                _guard_json_stdout(args.json),
+                progress(t("progress.export"), path=pipeline.video),
+            ):
                 out = pipeline.export_edit(
                     destination=args.output_dir,
                     video_format=args.format,
@@ -1521,7 +1526,8 @@ def main(argv: list[str] | None = None) -> int:
             pipeline.bgm_source = Path(bgm_source)
         try:
             seg_audio = _parse_segment_audio_args(args.narration_segment_audio)
-            with _guard_json_stdout(args.json):
+            label = t("progress.import_preview" if args.dry_run else "progress.import_artifacts")
+            with _guard_json_stdout(args.json), progress(label, path=pipeline.video):
                 result = pipeline.import_artifacts(
                     script_file=args.script,
                     subtitles_file=args.subtitles,
@@ -1584,7 +1590,10 @@ def main(argv: list[str] | None = None) -> int:
                     args.keep_ranges, args.trim_black_edges, args.undo, args.reset_cuts, args.update_video,
                 )):
                     raise ValueError(t("error.suggest_cuts_preview_only"))
-                with _guard_json_stdout(args.json):
+                with (
+                    _guard_json_stdout(args.json),
+                    progress(t("progress.cut_suggestions"), path=pipeline.video),
+                ):
                     preview = pipeline.suggest_cuts()
                 if args.json:
                     _emit_json(preview)
@@ -1605,7 +1614,8 @@ def main(argv: list[str] | None = None) -> int:
             keep_ranges = parse_ranges(args.keep_ranges) if args.keep_ranges else None
             suggestions_file = args.cut_suggestions_file
             cut_preview = json.loads(suggestions_file.read_text(encoding="utf-8")) if suggestions_file else None
-            with _guard_json_stdout(args.json):
+            label = t("progress.edit_preview" if args.dry_run else "progress.edit")
+            with _guard_json_stdout(args.json), progress(label, path=pipeline.video):
                 result = pipeline.tune(
                     segment_id=args.narration_segment,
                     text=args.text,

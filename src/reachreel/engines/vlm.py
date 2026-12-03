@@ -24,6 +24,7 @@ from urllib.parse import urlsplit
 import cv2
 import numpy as np
 
+from ..core.progress import count_progress
 from ..core.util import atomic_write_json, read_json, sha1_file, sha1_text
 from ..domain.catalog import QUALITY_TIERS, CatalogItem, SemanticSummary
 from ..domain.models import (
@@ -52,6 +53,7 @@ from ..domain.models import (
     action_visibility_gap,
     visibility_return_witnesses,
 )
+from ..i18n import t
 from ..prompts import (
     SUPPORT_EVIDENCE,
     SUPPORTED_LANGUAGES,
@@ -4308,7 +4310,10 @@ def analyze_scenes(
     decode_rgb: RgbFrameDecoder | None = None,
     cut_completion: str = "auto",
     entity_analysis: bool = False,
+    report: Callable[[str], None] | None = None,
 ) -> list[QualityFlag]:
+    if report is None:
+        report = partial(LOG.info, "%s")
     settings_key_value = settings_key(
         content_language=content_language,
         model=model,
@@ -4337,12 +4342,17 @@ def analyze_scenes(
         else:
             pending.append((index, key))
 
+    label = t("progress.scenes")
+    total = len(scenes)
+    reused = total - len(pending)
+    status = count_progress(label, reused, total)
+    if reused:
+        status = t("progress.reused", message=status, count=reused)
+    report(status)
     if pending:
-        LOG.info(
-            "Analyzing %d scenes with the local VLM (%s); first request may take 15-30s while the model loads...",
-            len(pending),
-            model,
-        )
+        LOG.debug("Analyzing %d scenes with the local VLM (%s)", len(pending), model)
+        failed = 0
+        partial_scenes = 0
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             futures = {
                 pool.submit(
@@ -4372,20 +4382,24 @@ def analyze_scenes(
                 if key is not None and _successful_result(result):
                     scene_cache[key] = result
                 _apply(scene, result)
-                LOG.info(
-                    "  [%d/%d] scene %d: %s",
-                    completed,
-                    len(pending),
-                    scene.id,
-                    (scene.summary or "no description")[:60],
-                )
+                if quality := result.get("quality"):
+                    if quality.get("code") == "vlm.partial_shots":
+                        partial_scenes += 1
+                    else:
+                        failed += 1
+                status = count_progress(label, reused + completed, total)
+                if failed:
+                    status = t("progress.failed", message=status, failed=failed)
+                if partial_scenes:
+                    status = t("progress.partial", message=status, count=partial_scenes)
+                report(t("progress.scene", message=status, id=scene.id))
+                LOG.debug("Scene %d: %s", scene.id, (scene.summary or "no description")[:60])
                 if cache_path and completed % 3 == 0:
                     _save_scene_cache(cache_path, settings_key_value, scene_cache)
-    else:
-        LOG.info("VLM analysis cache hit (%d scenes)", len(scenes))
-
     boundary_review_failures: dict[int, int] = {}
     if sample_frames is not None and crop_frame is not None and decode_rgb is not None:
+        if total > 1:
+            report(t("progress.scene_review"))
         boundary_client = OllamaClient(base_url, model)
         review_boundary = partial(
             _review_placement_boundary, boundary_client, context=context,

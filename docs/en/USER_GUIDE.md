@@ -397,6 +397,8 @@ With a video path, `run` and `analyze` create an automatically named work direct
 
 To rerun an existing job, pass its work directory directly to `run` or `analyze`. The command reads the source video path from the job. Use `resume` to run missing or stale stages. In the examples below, `output/xxx` stands for an existing work directory.
 
+While a command runs, progress appears on stderr. `scan` shows the current relative video path, the number of files processed out of the phase total, and the number of failed files when there are failures. File identification and technical inspection count discovered videos. Content analysis counts videos with catalog entries, even when a video is split into several clips. While grouping duplicate videos, `scan` shows the phase and elapsed time. Single-video jobs show the source path and stage. Analysis and voiceover show scene and segment counts, including reused results. Analysis counts partial scenes separately from failed scenes. Rendering reports input preparation and validation before showing the encoded percentage. It reaches 100% once the finished video is saved. During a long step with no status changes, the CLI repeats the current status and elapsed time about every 15 seconds. `--quiet` and `--json` hide routine progress.
+
 **Migrating old commands.** `run`, `analyze`, and `scan` removed `--out`. `run` and `analyze` also removed the deprecated `--workdir` alias. For a new job, pass its parent with `--work-root` and read `workdir` from the actual command’s `--json` result. To rerun, pass the existing directory from the old `--out` or `--workdir` as the positional argument.
 
 Common patterns:
