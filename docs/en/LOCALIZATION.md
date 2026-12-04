@@ -104,7 +104,7 @@ Migrate to `.po` once there are enough contributors to need Poedit/Weblate; the 
 ### 3.3 CLI
 
 ```bash
-reachreel run video.mp4 --language en --ui-language zh
+reachreel make video.mp4 --language en --ui-language zh
 reachreel doctor --json          # structure is language-independent; the panel renders it itself
 ```
 

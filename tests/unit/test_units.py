@@ -2080,7 +2080,7 @@ class UnitTests(unittest.TestCase):
         parser = build_parser()
         args = parser.parse_args(
             [
-                "run",
+                "make",
                 "clip.mp4",
                 "--narration-preset",
                 "casual",

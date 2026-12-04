@@ -63,7 +63,7 @@ class OllamaSettingsPersistenceTest(unittest.TestCase):
                 patch.dict(os.environ, {}, clear=True),
             ):
                 status = main([
-                    "--no-cache", "run", str(video), "--work-root", str(root), "--only", "probe", "--json",
+                    "--no-cache", "make", str(video), "--workspace", str(root), "--only", "probe", "--json",
                     "--ollama-url", self.credential_url,
                 ])
 

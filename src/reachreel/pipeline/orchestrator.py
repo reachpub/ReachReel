@@ -8,7 +8,7 @@ import os
 import shlex
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from contextlib import nullcontext, suppress
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -116,6 +116,18 @@ from .stage_inputs import (
 )
 
 STAGE_ORDER = ["probe", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"]
+_DOWNSTREAM_STAGES = {
+    "probe": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "vlm": ("script", "tts", "subtitles", "mix", "render", "qa"),
+    "script": ("tts", "subtitles", "mix", "render", "qa"),
+    "tts": ("subtitles", "mix", "render", "qa"),
+    "subtitles": ("render", "qa"),
+    "mix": ("render", "qa"),
+    "render": ("qa",),
+    "qa": (),
+}
+
+
 EDIT_FORMATS = ("mp4", "mov")
 MANIFEST_SCHEMA_VERSION = 2
 MAX_HISTORY_SNAPSHOTS = 20
@@ -123,6 +135,44 @@ CUT_PREVIEW_VERSION = 1
 _CutPreviewInputs = tuple[VideoInfo, list[Scene], CutList, list[NarrationSegment], dict[str, str]]
 
 _Result = TypeVar("_Result")
+
+
+def affected_stages(changed: Iterable[str]) -> list[str]:
+    pending = set(changed)
+    downstream = {stage for name in pending for stage in _DOWNSTREAM_STAGES[name]}
+    return [stage for stage in STAGE_ORDER if stage in pending or stage in downstream]
+
+
+def settings_changed_stages(
+    settings: Settings, manifest: dict[str, Any], fields: set[str] | None,
+) -> set[str]:
+    """Find stages affected by production settings explicitly changed for a saved job."""
+    baseline = settings_to_dict(Settings())
+    previous = manifest.get("settings") or {}
+    if "burned_subtitles" in previous:
+        baseline["burn_subtitles"] = previous["burned_subtitles"]
+    baseline.update(previous)
+    baseline.update(manifest.get("render_settings") or {})
+    baseline.update(manifest.get("settings_snapshot") or {})
+    requested = settings_to_dict(settings)
+    fields = requested.keys() if fields is None else fields
+    changed = {key for key in fields if requested.get(key) != baseline.get(key)}
+    changed.difference_update(("ui_language", "workspace", "cache_dir", "cache_enabled"))
+    groups = (
+        ("render", ("output_", "subtitle_margin_", "subtitle_box_"),
+         {"burn_subtitles", "crf", "preset", "audio_bitrate", "subtitle_font", "subtitle_size",
+          "subtitle_outline", "subtitle_render"}),
+        ("subtitles", ("subtitle_", "asr_"), {"whisper_model"}),
+        ("mix", ("bgm_", "ambient_"), {"target_lufs", "true_peak", "two_pass_loudnorm"}),
+        ("tts", ("tts_",), {"voice", "say_voice", "kokoro_model", "qwen3_model"}),
+        ("script", ("llm_", "style", "script_"), {"narration_density", "speech_chars_per_second",
+         "start_offset", "tail_padding", "min_gap_seconds", "max_speedup"}),
+        ("qa", ("qa_",), set()),
+    )
+    return {
+        next((stage for stage, prefixes, keys in groups if key in keys or key.startswith(prefixes)), "vlm")
+        for key in changed
+    }
 
 
 def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _Result]:
@@ -149,7 +199,7 @@ _ANALYSIS_OPTIONS = (
     "max_scene_seconds", "max_scenes", "vlm_frames_per_scene", "vlm_max_width", "vlm_frame_dedup", "cut_completion",
 )
 
-# User-facing names accepted by `run --only`. Voiceover includes the narration timeline;
+# User-facing names accepted by `make --only`. Voiceover includes the narration timeline;
 # `analyze` is kept as an alias of the VLM stage.
 STAGE_ALIASES = {
     "probe": "probe",
@@ -226,13 +276,15 @@ class Pipeline:
         resume: bool = True,
         force: bool = False,
         create_dir: bool = True,
+        batch_report: Path | None = None,
     ) -> None:
         self.video = video.resolve()
         self.settings = settings
         self.force = force
         self.resume = resume
+        self.batch_report = batch_report
         if workdir is None:
-            workdir = Path(settings.work_root) / self.default_workdir_name(self.video)
+            workdir = Path(settings.workspace) / self.default_workdir_name(self.video)
         self.workdir = workdir.resolve()
         if create_dir:
             self.workdir.mkdir(parents=True, exist_ok=True)
@@ -264,12 +316,14 @@ class Pipeline:
         self.bgm_disabled = False
         self._no_bgm: bool | None = None
         self.qa_report = None
+        self._subtitle_engine: str | None = None
         self.publishing_package: dict[str, Any] | None = None
         self.burned_subtitles: bool | None = None
         self.quality_flags: list[QualityFlag] = []
         # Stages re-executed in this process; their old quality flags are dropped.
         self.refreshed_stages: set[str] = set()
         self.executed_stages: list[str] = []
+        self._invalidated_settings_stages: tuple[str, ...] = ()
         self.shared_cache_root = (
             cache_root(self.settings.cache_dir) if self.settings.cache_enabled else None
         )
@@ -1715,8 +1769,8 @@ class Pipeline:
 
     def _missing_input(self, path: Path, *next_args: str) -> RuntimeError:
         if not self.manifest_path.is_file() and not self.scenes_path.is_file():
-            command = "analyze" if next_args[0] == "analyze" else "run"
-            next_args = (command, str(self.video), "--work-root", str(self.workdir.parent))
+            command = "analyze" if next_args[0] == "analyze" else "make"
+            next_args = (command, str(self.video), "--workspace", str(self.workdir.parent))
         return RuntimeError(t(
             "error.missing_stage_input",
             name=path.name,
@@ -2111,7 +2165,7 @@ class Pipeline:
                     self.load_scenes_data()
                     if self._analysis_settings_changed():
                         raise RuntimeError(t("error.analysis_options_changed", command=shlex.join((
-                            "reachreel", "run", str(self.workdir),
+                            "reachreel", "make", str(self.workdir),
                             "--only", "vlm,script",
                         ))))
                     self.write_script(reuse=not force_stage)
@@ -2160,6 +2214,8 @@ class Pipeline:
         package: bool = False,
         print_qa: bool = True,
         force_selected: bool = True,
+        invalidate_settings_stages: tuple[str, ...] = (),
+        initial_keep_range: tuple[float, float] | None = None,
     ) -> Path:
         selected = parse_only(only, allow_internal=True)
         stages = selected or list(STAGE_ORDER)
@@ -2181,6 +2237,12 @@ class Pipeline:
             return self.output_path
 
         started = time.time()
+        self._invalidated_settings_stages = invalidate_settings_stages
+        if review_script or "subtitles" in stages or not self.manifest_path.exists():
+            self._subtitle_engine = asr_engine
+        if initial_keep_range is not None and not (self.manifest_path.exists() or self.cuts_path.exists()):
+            cuts = build_keep_cuts([initial_keep_range], self.load_video().duration)
+            save_cuts(self.cuts_path, cuts)
         effective_no_bgm = self._resolve_no_bgm(no_bgm, bgm_file)
         self._no_bgm = effective_no_bgm
         self.publishing_package = None
@@ -2202,7 +2264,7 @@ class Pipeline:
         if "script" in stages and (review_script or explicit):
             self.write_script_md()
             LOG.info("Script review ready: %s", self.script_md_path)
-            LOG.info("Edit %s, then run: reachreel resume %s", self.script_path, self.workdir)
+            LOG.info("Edit %s, then continue with %s", self.script_path, shlex.join(("reachreel", "make", str(self.workdir))))
         if any(stage in stages for stage in ("tts", "subtitles", "mix", "render")):
             self.write_review()
 
@@ -2720,6 +2782,7 @@ class Pipeline:
             "video": asdict(info),
             "workdir": str(self.workdir),
             "output": str(output),
+            **({"batch_report": str(self.batch_report)} if self.batch_report is not None else {}),
             "cuts": cuts.to_dict() if cuts is not None else None,
             "settings": {
                 "vlm_model": self.settings.vlm_model,
@@ -2734,6 +2797,7 @@ class Pipeline:
                 "burned_subtitles": burned,
             },
             "settings_snapshot": settings_to_dict(self.settings),
+            **({"subtitle_engine": self._subtitle_engine} if self._subtitle_engine else {}),
             "bgm_source": (
                 str(self.bgm_source) if self.bgm_source
                 else None if self.bgm_disabled else existing.get("bgm_source")
@@ -2774,6 +2838,11 @@ class Pipeline:
                 **({"cuts": str(self.cuts_path)} if cuts is not None else {}),
             },
         }
+        pending_settings = set(existing.get("pending_settings_stages") or ()) | set(self._invalidated_settings_stages)
+        if pending_settings := pending_settings - self.refreshed_stages:
+            data["pending_settings_stages"] = [stage for stage in STAGE_ORDER if stage in pending_settings]
+        else:
+            data.pop("pending_settings_stages", None)
         if artifact_inputs and "vlm" in artifact_inputs:
             data["analysis_settings_key"] = self._analysis_settings_key()
             if exports := existing.get("analysis_evidence"):
@@ -3112,6 +3181,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
         and _timeline_is_ready(timeline_data, timeline_segments, narration_omitted=narration_omitted)
     )
 
+    pending_settings = manifest.get("pending_settings_stages") or ()
     stage_statuses: dict[str, str] = {}
     stage_entries: list[dict[str, Any]] = []
     for stage in STAGE_ORDER:
@@ -3157,11 +3227,11 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             else:
                 status = "ok"
 
-        stage_statuses[stage] = status
+        stage_statuses[stage] = "stale" if status == "ok" and stage in pending_settings else status
         stage_entries.append(
             {
                 "stage": stage,
-                "status": status,
+                "status": stage_statuses[stage],
                 "artifact": str(artifact_path),
                 "exists": exists,
             }
@@ -3198,24 +3268,9 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
                 next_command = shlex.join(("reachreel", command, str(workdir)))
             break
 
-    downstream_of = {
-        "probe": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
-        "vlm": ("script", "tts", "subtitles", "mix", "render", "qa"),
-        "script": ("tts", "subtitles", "mix", "render", "qa"),
-        "tts": ("subtitles", "mix", "render", "qa"),
-        "subtitles": ("render", "qa"),
-        "mix": ("render", "qa"),
-        "render": ("qa",),
-        "qa": (),
-    }
-    pending_set: set[str] = set()
-    for stage in STAGE_ORDER:
-        if stage_statuses[stage] != "ok":
-            pending_set.add(stage)
-            pending_set.update(downstream_of.get(stage, ()))
-    pending_stages = [stage for stage in STAGE_ORDER if stage in pending_set]
+    pending_stages = affected_stages(stage for stage in STAGE_ORDER if stage_statuses[stage] != "ok")
     resume_command = (
-        shlex.join(("reachreel", "resume", str(workdir)))
+        shlex.join(("reachreel", "make", str(workdir)))
         if pending_stages and stage_statuses["probe"] == "ok"
         else None
     )

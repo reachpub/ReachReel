@@ -160,8 +160,8 @@ class Settings:
     cache_dir: str = ""  # empty = platform cache dir (macOS: ~/Library/Caches/reachreel)
 
     # Paths
-    work_root: str = "output"
-    work_root_configured: bool = field(default=False, init=False, repr=False)
+    workspace: str = "output"
+    workspace_configured: bool = field(default=False, init=False, repr=False)
     bgm_root_resolved: Path | None = field(default=None, repr=False)
 
     @classmethod
@@ -178,15 +178,17 @@ class Settings:
         if path and path.exists():
             with path.open("rb") as fh:
                 data = tomllib.load(fh)
+            if "workspace" not in data and "work_root" in data:
+                data["workspace"] = data["work_root"]
             base = path.parent
-            for key in ("bgm_dir", "bgm_file", "work_root", "tts_ref_audio"):
+            for key in ("bgm_dir", "bgm_file", "workspace", "tts_ref_audio"):
                 if data.get(key):
                     value = Path(str(data[key])).expanduser()
                     if not value.is_absolute():
                         value = base / value
                     data[key] = str(value)
         settings = cls()
-        valid = {f.name for f in fields(cls) if f.name != "work_root_configured"}
+        valid = {f.name for f in fields(cls) if f.name != "workspace_configured"}
         configured: dict[str, Any] = {}
         tts_aliases = {
             "engine": "tts_engine",
@@ -229,7 +231,7 @@ class Settings:
                         configured[attr] = sub_value
             elif key in valid and value is not None:
                 configured[key] = value
-        settings.work_root_configured = "work_root" in configured
+        settings.workspace_configured = "workspace" in configured
         for key, value in (inherited or {}).items():
             if key == "ollama_url":
                 value = public_ollama_url(value)
@@ -240,7 +242,7 @@ class Settings:
             key: value for key, value in (overrides or {}).items()
             if key in valid and value is not None
         }
-        for layer in (configured, cls._environment_values(), cli):
+        for layer in (configured, cls.environment_values(), cli):
             # A new selector resets its dependent override from lower-priority layers.
             current_engine = str(settings.tts_engine or "kokoro").strip().lower()
             engine = str(layer.get("tts_engine", current_engine) or "kokoro").strip().lower()
@@ -281,7 +283,8 @@ class Settings:
         return settings
 
     @staticmethod
-    def _environment_values() -> dict[str, Any]:
+    def environment_values() -> dict[str, Any]:
+        """Return the settings currently overridden by environment variables."""
         mapping = {
             "REACHREEL_LANG": "ui_language",
             "REACHREEL_CONTENT_LANGUAGE": "content_language",
@@ -454,7 +457,7 @@ def settings_to_dict(settings: Settings) -> dict[str, Any]:
     """JSON-serializable snapshot used by manifest.json and stage commands."""
     data = asdict(settings)
     data.pop("bgm_root_resolved", None)
-    data.pop("work_root_configured", None)
+    data.pop("workspace_configured", None)
     endpoint = public_ollama_url(settings.ollama_url)
     if endpoint is None:
         data.pop("ollama_url")
@@ -462,5 +465,5 @@ def settings_to_dict(settings: Settings) -> dict[str, Any]:
         data["ollama_url"] = endpoint
     data["bgm_dir"] = str(settings.bgm_dir)
     data["bgm_file"] = str(settings.bgm_file)
-    data["work_root"] = str(settings.work_root)
+    data["workspace"] = str(settings.workspace)
     return data

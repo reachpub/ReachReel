@@ -2,6 +2,26 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Use `reachreel make` to produce a narrated video for each clip in a saved selection or footage folder. Preserve selected source ranges, preview jobs, and retry failed or incomplete jobs while reusing finished videos.
+- Choose a workspace during installation and keep or exclude clips on the offline review page before starting production.
+
+### Changed
+
+- Load the settings saved by the installer automatically for new jobs, including when ReachReel is launched from another folder.
+- Apply changed production settings when continuing a finished job with `make`, including environment overrides. Report a missing explicit settings file before starting.
+- Show the selected workspace prompt and a runnable first command in the installer.
+
+### Breaking
+
+- Use `make` for a source video, a folder of videos to produce, a saved selection, or an existing job. It replaces `batch`, `resume`, and the single-video form of `run`. Use `run <source-video-folder>` for automatic scanning, selection, and production. Run `pick` again to refresh saved review pages with the new command.
+- Replace `--work-root` with `--workspace` in CLI commands and rename the `work_root` config key to `workspace`. Existing config files still accept `work_root` when `workspace` is absent. New job snapshots record `workspace`.
+- Read `apply` in the JSON response from `import --update-video`, replacing `resume`. The field matches `edit --update-video`.
+- `pick` prints the review page path for terminal users. Scripts can use `pick --json` and read `output` for the saved selection path.
+
 ## [0.6.0] - 2026-12-03
 
 ### Added

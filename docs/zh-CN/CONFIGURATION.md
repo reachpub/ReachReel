@@ -6,14 +6,21 @@
 
 ---
 
+<a name="config-loading"></a>
+
 ## 1. 加载方式
 
-```bash
-cp config.example.toml config.toml
-reachreel run video.mp4 --config config.toml
-```
+`./install.sh` 把设置保存为 ReachReel 安装目录下的 `config.toml`。新任务会自动读取此文件，在其他目录调用 ReachReel 时也一样。如果从源码目录进行可编辑安装，可以在该目录把 `config.example.toml` 复制成 `config.toml`。通过 wheel 安装时（包括 `uv tool install`），ReachReel 默认使用内置设置，可用 `--config FILE` 指定配置文件。
 
-通过 `--config` 显式加载 `config.toml`。省略时，新任务使用内置默认值，已有任务还会沿用工作目录中保存的设置。
+已有任务沿用工作目录里保存的设置。用 `--config FILE` 可为新任务选用另一份配置，或覆盖已有任务的设置。
+
+安装时会询问工作区放在哪里。直接回车就使用安装目录里的 `output`，存放素材索引、任务和成片。以后要修改默认位置，编辑 `config.toml` 中的 `workspace`。只想改这一次时，在命令里加 `--workspace DIR`。
+
+升级时，请将 `config.toml` 中的 `work_root` 改为 `workspace`。如果文件里没有 `workspace`，ReachReel 仍会读取 `work_root`。
+
+```bash
+reachreel make video.mp4 --config alternate.toml
+```
 
 <a name="precedence"></a>
 
@@ -22,7 +29,7 @@ reachreel run video.mp4 --config config.toml
 从低到高：
 
 1. 内置默认值。
-2. 工作目录中保存的设置（如有）。
+2. 新任务省略 `--config` 时，读取安装目录下的 `config.toml`。已有任务读取工作目录里保存的设置。
 3. `--config` 指定文件中显式设置的字段。
 4. 环境变量（`REACHREEL_*`）。
 5. 命令行参数。
@@ -31,11 +38,11 @@ reachreel run video.mp4 --config config.toml
 
 ### 路径解析
 
-- `config.toml` 里的 `bgm_dir`、`bgm_file`、`work_root` 如果是相对路径，会相对于 **config 文件所在目录** 解析。
+- `config.toml` 里的 `bgm_dir`、`bgm_file`、`workspace` 如果是相对路径，会相对于 **config 文件所在目录** 解析。
 - 命令行传入的路径相对于 **当前工作目录**。
 - `~` 会展开为用户目录。
 
-对于 `run`、`analyze` 和 `scan`，显式设置 `work_root`（包括 `work_root = "output"`）会指定自动命名工作目录的父目录，并跳过默认路径确认。`--work-root DIR` 可在本次调用中覆盖该设置。
+对于 `make`、`analyze`、`scan` 和 `run`，已读取的配置文件中的 `workspace` 会指定输出父目录，并跳过默认路径确认。`--workspace DIR` 可在本次调用中覆盖该设置。
 
 ---
 
@@ -59,7 +66,7 @@ output_fps = 30
 | `ui_language` | `en` | 界面语言（`en` 或 `zh-CN`），可用 `--ui-language` 覆盖 | `--ui-language` |
 | `content_language` | `zh` | 旁白稿和字幕的语言（`zh` 或 `en`），可用 `--content-language` 覆盖；决定使用哪个 `prompts/<lang>/` | `--content-language` |
 
-`run` 及其他提供 `--language` 的命令会用它设置界面和成片语言，并让配音跟随成片语言。`--ui-language`、`--content-language` 和 `--voice-language` 可以分别覆盖对应设置。例如，`--language en --ui-language zh` 会用中文界面做英文视频。用 `--voice-language ""` 清除已保存或已配置的配音语言。配音语言实际改变时，如果低优先级设置中的 Kokoro 音色不兼容，就改用新语言的默认音色。
+`make` 及其他提供 `--language` 的命令会用它设置界面和成片语言，并让配音跟随成片语言。`--ui-language`、`--content-language` 和 `--voice-language` 可以分别覆盖对应设置。例如，`--language en --ui-language zh` 会用中文界面做英文视频。用 `--voice-language ""` 清除已保存或已配置的配音语言。配音语言实际改变时，如果低优先级设置中的 Kokoro 音色不兼容，就改用新语言的默认音色。
 
 ---
 
@@ -72,7 +79,7 @@ output_fps = 30
 | `llm_model` | `qwen3:30b-instruct` | 写稿模型；可换 `qwen3.5:9b`、`qwen3:8b` | `--llm-model` |
 | `vlm_workers` | `2` | VLM 并发数；越大越快，但更吃内存 | `--vlm-workers` |
 | `vlm_frames_per_scene` | `3` | 每个镜头抽几张关键帧 | `--vlm-frames` |
-| `cut_completion` | `"auto"` | 已核实切割的完成条件。可在 `analyze` 或 `run` 中用 `--cut-completion` 显式指定 `blade_clear` 或 `piece_separated`。 | `--cut-completion` |
+| `cut_completion` | `"auto"` | 已核实切割的完成条件。可在 `analyze` 或 `make` 中用 `--cut-completion` 显式指定 `blade_clear` 或 `piece_separated`。 | `--cut-completion` |
 | `vlm_max_width` | `768` | 抽帧长边像素；越小越快、越省内存 | — |
 | `vlm_frame_dedup` | `4.0` | 抽帧后与上一张保留帧的 16×16 灰度差异低于该值就丢弃，可减少送进 VLM 的重复帧；`0` 表示关闭、全部发送 | `--vlm-dedup` |
 | `llm_temperature` | `0.6` | 写稿温度；越低越稳，越高越发散 | — |
@@ -87,7 +94,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --work-root output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 分析期间通过 `ollama ps` 核对实际上下文和模型内存。在独立工作目录用原模型做对照，比较人工标注的动作、主体归属、无依据的断言和裁剪结果。下一次运行省略模型覆盖参数，就会恢复使用配置中的模型。 [Ollama Modelfile 参考](https://docs.ollama.com/modelfile)
@@ -202,7 +209,7 @@ Kokoro 英文音色（需安装 `uv pip install 'reachreel[tts-en]'` 并执行�
 
 ### 进阶配音设置
 
-在 `run` 或 `voiceover` 中使用这些参数，可以为本次命令覆盖对应的配置字段。
+在 `make` 或 `voiceover` 中使用这些参数，可以为本次命令覆盖对应的配置字段。
 
 | 参数 | 配置字段 | 作用 |
 |---|---|---|
@@ -215,19 +222,19 @@ Kokoro 英文音色（需安装 `uv pip install 'reachreel[tts-en]'` 并执行�
 
 ```bash
 reachreel voiceover output/my-job --voice-pitch -1.5 --voice-volume 1.15
-reachreel resume output/my-job
+reachreel make output/my-job
 ```
 
 想用一段录音作为参考音色，先用 `doctor` 检查文件，再把录音和录音中所说的话交给 Qwen3。把示例路径和文字换成你自己的。
 
 ```bash
 reachreel doctor --language en --voice-engine qwen3 --voice-reference-audio "./voice-sample.wav"
-reachreel run video.mp4 --language en --voice-engine qwen3 \
+reachreel make video.mp4 --language en --voice-engine qwen3 \
   --voice-reference-audio "./voice-sample.wav" \
   --voice-reference-text "This is my reference recording."
 ```
 
-`--tts-temperature`、`--tts-top-p`、`--tts-top-k`、`--tts-repetition-penalty` 和 `--tts-seed` 等采样选项，可以在 `run --help` 和 `voiceover --help` 的**进阶配音设置**中查看。
+`--tts-temperature`、`--tts-top-p`、`--tts-top-k`、`--tts-repetition-penalty` 和 `--tts-seed` 等采样选项，可以在 `make --help` 和 `voiceover --help` 的**进阶配音设置**中查看。
 
 ---
 
@@ -355,7 +362,7 @@ ambient_duck_db = -8.0
 | `preset` | `medium` | x264 preset：`veryfast` / `fast` / `medium` / `slow` | — |
 | `audio_bitrate` | `192k` | AAC 码率 | — |
 | `burn_subtitles` | `true` | `true` 把字幕固定在画面上，`false` 让观众在播放器里开关。CLI 对应 `--subtitle-mode always-on` 和 `--subtitle-mode selectable` | `--subtitle-mode` |
-| `work_root` | `output` | 默认工作目录根 | `--work-root` |
+| `workspace` | `output` | 默认工作目录根 | `--workspace` |
 | `cache_enabled` | `true` | 跨工作目录复用 VLM 分析结果和 TTS 音频 | `--no-cache` |
 | `cache_dir` | `""` | 共享缓存根目录；空表示平台缓存目录（macOS 为 `~/Library/Caches/reachreel`，旧 `~/.cache/reachreel` 存在时优先复用） | `--cache-dir` |
 
@@ -388,7 +395,7 @@ subtitle_margin_v = 220
 
 ## 10. QA 阈值
 
-QA 阈值可以在配置文件里用 `[qa]` 表覆盖。`reachreel run`、`reachreel check-video --config` 都会读取；`qa.json` 里会记录本次实际使用的阈值。
+QA 阈值可以在配置文件里用 `[qa]` 表覆盖。`reachreel make`、`reachreel check-video --config` 都会读取；`qa.json` 里会记录本次实际使用的阈值。
 
 ```toml
 [qa]
@@ -445,7 +452,7 @@ skip_subtitle_pixels = false
 ```bash
 export REACHREEL_OLLAMA_URL=http://127.0.0.1:11434
 export REACHREEL_VLM_MODEL=qwen3-vl:4b-instruct
-reachreel run video.mp4
+reachreel make video.mp4
 ```
 
 ---
@@ -528,7 +535,7 @@ crf = 20
 preset = "medium"
 audio_bitrate = "192k"
 burn_subtitles = true
-work_root = "output"
+workspace = "output"
 cache_enabled = true
 cache_dir = ""
 

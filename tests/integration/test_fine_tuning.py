@@ -153,7 +153,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
         # Build full job without any external model (audio_override + --subtitle-timing segments + selectable subtitles).
         run(
             _cli(
-                "resume",
+                "make",
                 workdir,
                 "--subtitle-timing",
                 "segments",
@@ -190,13 +190,13 @@ class FineTuningIntegrationTest(unittest.TestCase):
             )
             preview_payload = json.loads(preview.stdout)
             self.assertTrue(preview_payload["dry_run"])
-            self.assertNotIn("resume", preview_payload)
+            self.assertNotIn("apply", preview_payload)
             self.assertEqual((workdir / "subtitles.srt").read_bytes(), original_srt)
             self.assertEqual(sha1_file(movie), movie_hash)
             saved = run(_cli("import", workdir, "--subtitles", edited_srt, "--json"), timeout=120)
             saved_payload = json.loads(saved.stdout)
             self.assertTrue(saved_payload["ok"])
-            self.assertNotIn("resume", saved_payload)
+            self.assertNotIn("apply", saved_payload)
             self.assertIn("Imported line one.", (workdir / "subtitles.srt").read_text(encoding="utf-8"))
             self.assertEqual(sha1_file(movie), movie_hash)
 
@@ -206,7 +206,8 @@ class FineTuningIntegrationTest(unittest.TestCase):
             )
             payload = json.loads(proc.stdout)
             self.assertTrue(payload["ok"])
-            self.assertEqual(payload["resume"]["stages_executed"], ["render"])
+            self.assertEqual(payload["apply"]["stages_executed"], ["render"])
+            self.assertNotIn("resume", payload)
             self.assertEqual(sha1_file(workdir / "narration.wav"), nar_hash)
             self.assertEqual(sha1_file(workdir / "mix.wav"), mix_hash)
 

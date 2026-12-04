@@ -398,7 +398,7 @@ class OnlyReuseTest(unittest.TestCase):
 
     def _run_only(self, stages: str) -> None:
         self._cli(
-            "run",
+            "make",
             str(self.workdir),
             "--config",
             str(self.config),

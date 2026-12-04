@@ -180,7 +180,7 @@ qa
 - `settings` 记录 VLM 端点、成片语言、模型、提示词及其版本、抽帧宽度、去重阈值和 `brief` 的指纹。
 - 每个镜头的键包含镜头 ID、起止时间和按序排列的帧内容指纹。相同输入可跨工作目录复用结果。
 - 缓存保存成功的分析结果。后续运行可重试失败或降级的镜头，包括缺少关键帧或无法解析模型响应的情况。旧缓存键会在使用时重建。
-- `analyze --refresh` 和 `run --rebuild` 跳过工作目录和共享缓存的读取。成功结果可重新写入缓存。
+- `analyze --refresh` 和 `make --rebuild` 跳过工作目录和共享缓存的读取。成功结果可重新写入缓存。
 
 ### 4.3 `script.json`
 
@@ -308,6 +308,8 @@ qa
 `settings_snapshot` 保存当前任务设置，供下次命令使用。从清单版本 2 起，`render_settings` 记录最近一次成功渲染的设置，供 QA 使用，仅在渲染成功时更新。旧版清单保存的设置仍可用于续跑。
 
 `artifact_inputs` 记录阶段输入指纹，成功渲染时也会记录已发布的成片和硬字幕侧文件。媒体身份使用采样指纹和修改时间。TTS 的镜头指纹只涵盖切点与时长，修改画面描述本身不会使旁白时间轴失效。独立 QA 和流水线通过 `StageInputs` 共用检查逻辑。旧工作目录在对应阶段重跑前会利用已有指纹与修改时间判断。
+
+用 `make` 更新已有任务的制作设置时，每个阶段成功后将仍待更新的阶段存入 `pending_settings_stages`。如果制作中断，重试会使用已保存的设置完成这些阶段。每个阶段完成后都会移除对应条目。
 
 `analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `vlm` 阶段的耗时，从记录输入指纹开始，涵盖镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --json` 以 `elapsed_seconds` 返回同一阶段的耗时。
 
@@ -538,7 +540,7 @@ factor = clamp(factor, 1.0, max_speedup)
 | `render_final` | `reachreel render` | `mix.wav` + SRT/ASS | `<source_stem>_narrated.mp4` |
 | `run_qa` | `reachreel check-video` | `<source_stem>_narrated.mp4` + 中间文件 | `qa.json` |
 
-`analyze` 和 `run --only vlm,script` 会保存 `manifest.json`，供后续命令加载工作目录。工作目录清单提供已保存的设置，随后依次应用显式配置字段、环境变量和命令行参数。两种渲染命令都通过 `Pipeline`，由同一处更新渲染设置和 QA 状态。
+`analyze` 和 `make --only vlm,script` 会保存 `manifest.json`，供后续命令加载工作目录。工作目录清单提供已保存的设置，随后依次应用显式配置字段、环境变量和命令行参数。两种渲染命令都通过 `Pipeline`，由同一处更新渲染设置和 QA 状态。
 
 `Pipeline.export_edit` 读取原片、已有旁白和字幕，以及可选的混音。发布渲染生成单个合成视频，剪辑所用的编码和两种 XML 序列化由剪辑导出模块处理。每次导出先在同级临时目录生成素材，再通过重命名发布完整素材包。任务清单的 `files.edit_export` 声明默认导出位置，素材包清单记录相对于包根目录的文件名。XML 引用导出位置下的素材，可在该位置直接导入。
 
@@ -559,28 +561,30 @@ factor = clamp(factor, 1.0, max_speedup)
 
 ### 5.12 CLI 输出目录与交互约定
 
-所有新建工作目录的 CLI 入口命令（`run`、`analyze` 和 `scan`）共享同一套输出目录解析、交互确认与日志静默契约。对已有目录进行操作的命令（`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`、`resume`、`prepare-post`、`export`、`pick`）均已显式接收目标目录，不再重复确认。
+所有新建工作目录的 CLI 入口命令（`make`、`run`、`analyze` 和 `scan`）共享同一套输出目录解析、交互确认与日志静默契约。对已有目录进行操作的命令（`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`、`make`、`prepare-post`、`export`、`pick`）均已显式接收目标目录，不再重复确认。
 
 #### 输出目录布局与解析优先级
 
-当 `reachreel` 安装到系统 `PATH` 后，未指定目标路径时统一收口在当前工作目录下的 `<CWD>/output/`（沿用 `core/config.py` 默认 `work_root = "output"`），避免把用户当前目录弄散，同时便于统一清理和 `.gitignore`：
+产物统一保存在工作区。安装器默认提供安装目录下的 `output/`。没有安装配置和命令行覆盖时，内置默认值是当前目录下的 `<CWD>/output/`。
 
 ```text
-<CWD>/output/
+<workspace>/
+├── batches/<batch_name>_<input_id>/   # batch.json 与独立的 jobs/
 ├── catalogs/
 │   └── <source_name>/                 # 素材索引目录（reachreel scan）
-├── <video_stem>_<YYYYMMDD_HHMMSS>/    # 单视频工作目录（reachreel analyze / run）
+├── <video_stem>_<job_id>/            # 可复用的单视频任务（reachreel make）
+├── <video_stem>_<YYYYMMDD_HHMMSS>/    # 新分析任务（reachreel analyze）
 └── ...
 ```
 
 解析优先级（从高到低）：
 
-1. **显式传入 `--work-root <dir>`** 指定父目录。ReachReel 在其下自动创建 `catalogs/<source_name>/` 或 `<video_stem>_<YYYYMMDD_HHMMSS>/`，并跳过确认。该父目录与 `config.toml` 的 `work_root` 和 `reachreel studio --work-root` 含义一致。
-2. **`config.toml` 中用户显式配置了 `work_root`**（与代码内置默认值区分）→ **直接执行，不弹确认**。
+1. **显式传入 `--workspace <dir>`** 指定父目录。ReachReel 在其下自动创建上图所示的命令对应目录，并跳过确认。该父目录与 `config.toml` 的 `workspace` 和 `reachreel studio --workspace` 含义一致。
+2. **`config.toml` 中用户显式配置了 `workspace`**（与代码内置默认值区分）→ **直接执行，不弹确认**。
 3. **两者均未指定（零配置直接调用 CLI）** → 默认解析到 `<CWD>/output/...`：
    - **交互终端（`sys.stdin.isatty()` 且未传 `--json`）**：打印只读源路径（适用时附带扫描计数摘要）与解析后的目标完整绝对路径，弹出 `[Y/n]` 确认（传 `-y` / `--yes` 可跳过）。
    - **输出位于源目录内的安全提醒**：如果解析后的输出路径落入源素材目录内部或与之重合（例如直接在素材目录内执行命令），明确警告将在源目录内新建子目录且不改动原片，确认默认值改为保守的 `[y/N]`，并自动将该输出目录排除出递归扫描。
-   - **目标目录不可写检查**：如果解析出的父目录无写入权限（例如 `/` 或只读挂载卷），提前快速失败并提示传 `--work-root <可写目录>`。
+   - **目标目录不可写检查**：如果解析出的父目录无写入权限（例如 `/` 或只读挂载卷），提前快速失败并提示传 `--workspace <可写目录>`。
    - **非交互环境（脚本、CI、Agent、管道或 `--json`）**：绝不阻塞等待 `stdin`；直接按解析出的默认路径执行，并在日志或 JSON 返回中明示实际写入路径。
 4. **桌面端 / 本地服务（`reachreel studio`）**：无 CWD 假设，沿用 [桌面版与多前端架构](DESKTOP_ARCHITECTURE.md) 定义的 `platformdirs` 应用数据目录或界面选定目录。
 
@@ -592,15 +596,21 @@ factor = clamp(factor, 1.0, max_speedup)
 |---|---|---|
 | `--output-dir <dir>` | `export` | 剪辑素材包的具体保存目录 |
 | `--output-file <file>` | `licenses`、`voices --preview` | 授权报告或试听音频的具体保存文件 |
-| `--work-root <dir>` | 新建目录类入口命令与 `studio` | 覆盖 `work_root` 的父级根目录，用于自动命名子目录 |
+| `--workspace <dir>` | 新建目录类入口命令与 `studio` | 覆盖 `workspace` 的父级根目录，用于自动命名子目录 |
 | `-y`, `--yes` | 新建目录类入口命令与破坏性维护命令（`cache clean`） | 跳过 `Y/n` 交互确认 |
 | `-q`, `--quiet` | 全局（与 `--verbose` 对称） | 精简常规进度日志，仅保留错误与最终输出路径；**绝不**隐式跳过 `Y/n` 确认 |
 | `--verbose` | 全局 | 输出详细调试日志 |
 | `--json` | 契约输出命令 | 向 stdout 输出结构化 JSON；自动抑制人类可读过程日志且非交互不阻塞 |
 
-已有工作目录可直接传给 `run` 或 `analyze`，原片路径从 `manifest.json` 或旧任务的 `scenes.json` 读取。脚本应读取 `--json` 返回的 `workdir` 或 `catalog_dir`。旧命令见[迁移说明](USER_GUIDE.md#71-reachreel-run)。
+已有工作目录可直接传给 `make` 或 `analyze`，原片路径从 `manifest.json` 或旧任务的 `scenes.json` 读取。脚本应读取 `--json` 返回的 `workdir` 或 `catalog_dir`。旧命令见[迁移说明](USER_GUIDE.md#71-reachreel-make)。
 
 进度通过标准错误流上的 INFO 日志显示，`--quiet` 和 `--json` 会隐藏这些日志。阶段和文件的日志在开始或取得进展时才输出，由 `core.progress` 在等待期间定期显示已用时间。总量已知时，按实际处理单位报告进度，并在已处理计数旁显示失败数。合成进度根据 FFmpeg 的输出时间戳计算，成片发布后才到 100%。
+
+#### 制作检查点
+
+`make` 创建的单视频任务按原片路径、内容指纹和制作设置命名。制作字幕或准备审稿时，任务清单记录 `subtitle_engine`。之后用 `make <job-dir>` 继续制作时，可以沿用字幕计时方式。
+
+批次目录按输入的规范化路径命名。每个任务目录名由可读的原片名加上摘要组成，摘要覆盖相对路径、原片指纹、入选区间和制作设置。每个任务使用常规清单和阶段产物，任务 `manifest.json` 的可选字段 `batch_report` 指向批次报告。`batch.json` 记录本次执行的 `schema_version`、`ok`、`dry_run`、输入路径、报告路径、计数及有序的 `items`。条目状态为 `pending`、`complete`、`reused` 或 `failed`。预览只返回计划，不创建报告。实际执行持有批次建议锁，在开始和每条处理后原子写入报告。重跑时以各任务的磁盘状态判断有效阶段。质检失败的 MP4 和质检报告可保留供检查，批次仍返回退出码 1。
 
 ---
 
@@ -614,7 +624,7 @@ factor = clamp(factor, 1.0, max_speedup)
 | VLM | `vlm_cache.json` | VLM 设置、镜头起止时间或帧内容变动，`--rebuild` |
 | 解说 | `script.json` | 带生成记录且未编辑的稿件遇到写稿输入变动，显式重写文案，`--rebuild`，`--redo-scenes-and-script` |
 | TTS | `tts/seg_*_<hash>.wav` | 文本或生效的音色、合成设置变动，`--rebuild` |
-| 渲染 | `<source_stem>_narrated.mp4` | 每次 `run` 都会重新渲染 |
+| 渲染 | `<source_stem>_narrated.mp4` | 输入仍然有效时复用 |
 
 VLM 阶段在前置条件变化后重新检测镜头并抽帧。直接运行后续阶段时会读取已有输入，缺少文件则提示补跑前置阶段的命令。
 
@@ -681,13 +691,13 @@ VLM 阶段在前置条件变化后重新检测镜头并抽帧。直接运行后�
 - `reachreel mix <workdir>`：只重做混音；
 - `reachreel render <workdir>`：只重渲染；
 - `reachreel check-video <workdir>`：只跑质量检查；
-- `reachreel run ... --only vlm,script`：按流水线顺序只跑选中阶段；
-- `reachreel run ... --dry-run`：只打印计划与缓存状态，不写文件。
+- `reachreel make ... --only vlm,script`：按流水线顺序只跑选中阶段；
+- `reachreel make ... --dry-run`：只打印计划与缓存状态，不写文件；
+- `reachreel make <folder-or-selection>`：逐条调用单视频流水线。
 
 后续可加：
 
-- `reachreel preview ...`：生成低分辨率预览；
-- `reachreel batch ...`：批量处理目录。
+- `reachreel preview ...`：生成低分辨率预览。
 
 ### 7.6 加 QA 检查
 
@@ -880,16 +890,16 @@ ffmpeg -hide_banner -loglevel error -y \
 快速跑通（不下载 Kokoro/Whisper，使用 `say` + TTS 时间轴）：
 
 ```bash
-reachreel run /tmp/vf_test.mp4 \
-  --work-root /tmp/vf_work \
+reachreel make /tmp/vf_test.mp4 \
+  --workspace /tmp/vf_work \
   --voice-engine say --subtitle-timing segments --no-background-music --subtitle-mode selectable
 ```
 
 完整跑通（需要模型）：
 
 ```bash
-reachreel run /tmp/vf_test.mp4 \
-  --work-root /tmp/vf_work_full \
+reachreel make /tmp/vf_test.mp4 \
+  --workspace /tmp/vf_work_full \
   --background-music inputs/bgm/niagara-ambient.mp3 \
   --height 720 --fps 30
 ```
@@ -906,7 +916,7 @@ reachreel run /tmp/vf_test.mp4 \
 - `tests/integration/test_smoke.py` 用 macOS `say` 和合成素材，通过真实 CLI 测试 `tts → subtitle --subtitle-timing segments --subtitle-style background → mix → render --subtitle-mode always-on → qa`。用 `REACHREEL_INTEGRATION=1` 启用。
 - `tests/integration/test_scenes.py`：可选的、只依赖 FFmpeg 的 fixture——三色片段在 2s / 4s 有已知切点，用于断言 `detect_scenes`（切点边界、`min_len` 合并、`max_len` 切分）；另有无音轨 / 单声道 / 5.1 片段断言 `probe_video` 的声道数，以及 90° / 180° / 270° 片段断言编码尺寸与显示尺寸。
 - `tests/integration/test_timeline.py`：可选的旁白加速 fixture——生成的 WAV 总长超过片长，`place_segments` 必须调用 `atempo`、改写 `audio_path` 并缩短时长；不需要加速时必须原样保留文件。
-- `tests/integration/test_smoke.py::OnlyReuseTest`：可选的 `run --only` 复用 smoke，对比 `scenes.json` / `narration.wav` / `subtitles.srt` 的哈希，证明前面的阶段没有被重跑。
+- `tests/integration/test_smoke.py::OnlyReuseTest`：可选的 `make --only` 复用 smoke，对比 `scenes.json` / `narration.wav` / `subtitles.srt` 的哈希，证明前面的阶段没有被重跑。
 - CI 在 `macos-15` 上用 Python 3.11 和 3.12 运行 Ruff 和单元测试。Python 3.12 任务还会构建软件包，并运行无需模型的续跑、镜头、时间轴和剪辑导出集成测试。本地设置 `REACHREEL_INTEGRATION=1` 可运行完整集成测试，包括 macOS `say` 冒烟测试。
 - 目前没有 golden output。
 
@@ -916,14 +926,14 @@ reachreel run /tmp/vf_test.mp4 \
 2. 用真实素材调 QA 阈值（现有 fixture 都是合成的）；
 3. 旋转竖屏片的端到端阶段 smoke。
 
-已完成：场景检测 fixture、混音 filter graph、`render` 复用 manifest 设置、无音轨 / 单声道 / 5.1 探测、旋转探测、时间轴边界与 `atempo` 适配、`run --only` 复用。
+已完成：场景检测 fixture、混音 filter graph、`render` 复用 manifest 设置、无音轨 / 单声道 / 5.1 探测、旋转探测、时间轴边界与 `atempo` 适配、`make --only` 复用。
 
 ---
 
 ## 10. 性能笔记
 
 - **VLM 是瓶颈**：8B 模型、2 并发，大约 10–20 秒/场景。减少场景数或换 4B 最有效。
-- **Whisper 模型加载**：每次 `run` 会重新加载；后续可以缓存进程或做常驻服务。
+- **Whisper 模型加载**发生在新进程生成与语音对齐的字幕时。
 - **TTS 是串行**：每段顺序合成；Kokoro 很快，暂时够用。
 - **渲染是 CPU x264**：1080p30 大约 1–2 分钟/分钟素材；可以换 `h264_videotoolbox` 提速，但质量/码率控制不同。
 - **抽帧是并发 4**：4K 素材仍可能慢；可以先代理转 1080p 再分析。

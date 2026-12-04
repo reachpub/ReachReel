@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import re
 import shutil
 import tempfile
 import unittest
@@ -41,7 +42,7 @@ class CatalogScanTests(unittest.TestCase):
 
     def scan(self, *options: str, tier0_only: bool = True) -> dict:
         with redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["--ui-language", "en", "scan", str(self.source), "--work-root", str(self.work_root),
+            rc = main(["--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root),
                        *(["--basic"] if tier0_only else []), "--json", *options])
         self.assertEqual(rc, 0)
         payload = json.loads(stdout.getvalue())
@@ -102,7 +103,7 @@ class CatalogScanTests(unittest.TestCase):
         self.clip("day1/clip.mp4", "testsrc2=size=160x120:rate=24")
         (self.source / "broken.mp4").write_bytes(b"invalid video")
         with self.assertLogs("reachreel", level="INFO") as logs, redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["--ui-language", "en", "scan", str(self.source), "--work-root", str(self.work_root),
+            rc = main(["--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root),
                        "--basic", "--yes"])
         self.assertEqual(rc, 0)
         self.assertEqual(stdout.getvalue().strip(), str(self.catalog / "review.html"))
@@ -120,7 +121,7 @@ class CatalogScanTests(unittest.TestCase):
 
             with patch("reachreel.pipeline.catalog.rank_duplicate_groups", side_effect=rank):
                 self.assertEqual(main([
-                    "--ui-language", "en", "scan", str(self.source), "--work-root", str(self.work_root),
+                    "--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root),
                     "--basic", "--yes",
                 ]), 0)
         output = "\n".join(logs.output)
@@ -239,7 +240,7 @@ class CatalogScanTests(unittest.TestCase):
 
         with (redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr,
               patch("reachreel.pipeline.catalog.CatalogPipeline.scan", side_effect=noisy)):
-            self.assertEqual(main(["scan", str(self.source), "--work-root", str(self.work_root), "--json"]), 0)
+            self.assertEqual(main(["scan", str(self.source), "--workspace", str(self.work_root), "--json"]), 0)
         self.assertTrue(json.loads(stdout.getvalue())["ok"])
         self.assertIn("Library diagnostic", stderr.getvalue())
 
@@ -259,7 +260,7 @@ class CatalogScanTests(unittest.TestCase):
         data["items"][0]["keyframes"][0]["path"] = "thumbs/../../outside.jpg"
         (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
         with redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["scan", str(self.source), "--work-root", str(self.work_root), "--basic", "--json"])
+            rc = main(["scan", str(self.source), "--workspace", str(self.work_root), "--basic", "--json"])
         self.assertEqual(rc, 1)
         self.assertIn("Unsafe relative path", json.loads(stdout.getvalue())["error"])
 
@@ -277,7 +278,7 @@ class CatalogScanTests(unittest.TestCase):
             patch("reachreel.pipeline.catalog.inspect_clip", side_effect=edit_during_inspection),
             redirect_stdout(io.StringIO()) as stdout,
         ):
-            rc = main(["scan", str(self.source), "--work-root", str(self.work_root), "--basic", "--refresh", "--json"])
+            rc = main(["scan", str(self.source), "--workspace", str(self.work_root), "--basic", "--refresh", "--json"])
         self.assertEqual(rc, 1)
         self.assertIn("changed during the scan", json.loads(stdout.getvalue())["error"])
         self.assertEqual(json.loads(catalog_file.read_text(encoding="utf-8")), original)
@@ -340,6 +341,28 @@ class CatalogScanTests(unittest.TestCase):
         html = (self.catalog / "review.html").read_text(encoding="utf-8")
         self.assertIn("night", html)
         self.assertIn("Catalog fields match: sunset", html)
+
+    def test_review_checkbox_identifies_the_clip_to_produce(self) -> None:
+        self.clip("beach.mp4", "testsrc2=size=160x120:rate=24")
+        self.clip("dunes.mp4", "color=c=blue:s=160x120:r=24")
+        self.scan()
+        selection = self.pick()
+        path = Path(selection["output"])
+        saved = path.read_bytes()
+        page = (self.catalog / "review.html").read_text(encoding="utf-8")
+        ids = re.findall(r'data-keep-clip value="([0-9a-f]+)"', page)
+        self.assertEqual(len(ids), 2)
+        self.assertIn("Copy production command", page)
+        keep, remove = selection["selection"]["items"]
+        (self.source / remove["relative_path"]).unlink()
+
+        with redirect_stdout(io.StringIO()) as stdout:
+            code = main(["make", str(path), "--keep-clips", ids[0], "--dry-run", "--json"])
+
+        self.assertEqual(code, 0, stdout.getvalue())
+        self.assertEqual([row["relative_path"] for row in json.loads(stdout.getvalue())["items"]],
+                         [keep["relative_path"]])
+        self.assertEqual(path.read_bytes(), saved)
 
     def test_rerank_uses_one_metadata_request_and_rejects_unmatched_clips(self) -> None:
         self.clip("beach.mp4", "testsrc2=size=160x120:rate=24")

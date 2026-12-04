@@ -37,14 +37,14 @@
 
 ## 0.1 最近完成
 
-- **P0-2 阶段级命令（已完成）**。`run --only vlm,script` 保存工作目录并回显 `script.json`，随后可用独立的 `voiceover` 命令接续。显式配置字段和命令行参数可以覆盖保存的设置。
-- **P0-5 QA 闸门（已完成）**：`reachreel check-video`，输出 `qa.json`；`run` 默认自动执行；`--fail-on-warning` 警告也失败。新增字幕像素超框、旁白/字幕逐句偏差、`astats` 削波检查、`[qa]` 阈值配置、静态长镜头冻结误报调优。
+- **P0-2 阶段级命令（已完成）**。`make --only vlm,script` 保存工作目录并回显 `script.json`，随后可用独立的 `voiceover` 命令接续。显式配置字段和命令行参数可以覆盖保存的设置。
+- **P0-5 QA 闸门（已完成）**：`reachreel check-video`，输出 `qa.json`；`make` 默认自动执行；`--fail-on-warning` 警告也失败。新增字幕像素超框、旁白/字幕逐句偏差、`astats` 削波检查、`[qa]` 阈值配置、静态长镜头冻结误报调优。
 - **字幕布局（已完成）**：硬字幕改为 `subtitles.ass`，`PlayRes` 等于输出分辨率，`subtitle_size` / 边距按真实像素；竖屏超框问题已修复。
 - **P0-1 旋转元数据（已完成）**：显示/编码宽高分离，并补齐旋转测试。
 - **P0-3 重试与 quality flags（已完成）**：VLM/LLM/TTS/Whisper 重试或回退，降级写入 `manifest.quality_flags`。
 - **P0-8 BGM 元数据（已完成）**：`inputs/bgm/manifest.json`、`manifest.bgm_metadata`、`reachreel licenses`。
 - **P0-4 字幕安全区（已完成）**：平台预设、标点/单词断句、按停顿加权的时间分配、硬性行数/字数约束。
-- **P0-7 跨工作目录缓存（已完成）**。VLM 在续跑时重试失败的镜头，`run --rebuild` / `analyze --refresh` 跳过本地及共享缓存的读取。TTS 按内容缓存成功合成的音频。
+- **P0-7 跨工作目录缓存（已完成）**。VLM 在续跑时重试失败的镜头，`make --rebuild` / `analyze --refresh` 跳过本地及共享缓存的读取。TTS 按内容缓存成功合成的音频。
 - **P0-9 macOS 部分（已完成）**：UTF-8 子进程、`platformdirs` 缓存、`doctor --json`、中文/空格路径集成 smoke。
 - **P1-3 人工确认闸门（已完成）**：`--review-script` 生成 `script.md` 并在 TTS 前停下。
 - **P1-4 音频（已完成）**：两遍 `loudnorm`（失败回退单遍）和 BGM 结尾淡出。
@@ -75,8 +75,8 @@ reachreel mix         output/xxx
 reachreel render      output/xxx
 reachreel check-video output/xxx
 
-reachreel run output/xxx --only vlm,script
-reachreel run output/xxx --only vlm,script --dry-run
+reachreel make output/xxx --only vlm,script
+reachreel make output/xxx --only vlm,script --dry-run
 ```
 
 `--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render` 和 `check-video`。选中的阶段按流水线顺序执行，缺少输入时会提示补跑命令。`--dry-run` 只读取探测信息和缓存状态，不调用模型或写入文件。
@@ -115,7 +115,7 @@ reachreel run output/xxx --only vlm,script --dry-run
 - 旁白与字幕逐句文本/时间偏差；
 - 旁白速度、旁白结束位置；
 - BGM 文件、硬/软字幕模式；
-- 输出 `qa.json`；`run` 默认执行；`check-video --fail-on-warning` 警告也失败；
+- 输出 `qa.json`；`make` 默认执行；`check-video --fail-on-warning` 警告也失败；
 - 阈值通过 `[qa]` 配置；`check-video --config` 可覆盖；`qa.json` 记录实际阈值。
 
 **验收**：好片返回 0，坏片能定位到具体检查项；阈值调参不再改代码。
@@ -129,7 +129,7 @@ reachreel run output/xxx --only vlm,script --dry-run
 - `render` 复用 manifest 设置：覆盖 `_workdir_context` 的合并顺序，并断言 CLI 参数仍然优先；
 - 阶段命令 smoke test：smoke 链路在中文/空格路径上分步跑 `voiceover` / `subtitle` / `mix` / `render` / `check-video` / `licenses`；
 - QA SRT 解析/退出码测试，以及 QA 阈值、astats 解析、字幕边距、逐句对齐、`--only` 解析测试；
-- `run --only` 复用测试（`tests/integration/test_smoke.py::OnlyReuseTest`）对比只运行 `voiceover`、`mix,render` 或 `check-video` 前后的 `scenes.json`、`narration.wav` 和 `subtitles.srt` 哈希。
+- `make --only` 复用测试（`tests/integration/test_smoke.py::OnlyReuseTest`）对比只运行 `voiceover`、`mix,render` 或 `check-video` 前后的 `scenes.json`、`narration.wav` 和 `subtitles.srt` 哈希。
 - 无音轨 / 单声道 / 5.1 的探测层（`probe_video` 报 0 / 1 / 6 声道）与旋转端到端（用 `-display_rotation` 写入 90° / 180° / 270°，断言编码尺寸与显示尺寸）；
 - GitHub Actions 在 macOS 上执行 lint、单元测试和无需模型的集成测试，覆盖续跑、镜头、时间轴和剪辑导出。
 
@@ -162,7 +162,7 @@ macOS 已完成：
 
 Windows/桌面端待做：
 
-- `work_root` 去掉 CWD 依赖（`.app` / `.exe`）；
+- 桌面安装包（`.app` / `.exe`）中的工作区定位；
 - 拆 extras（`accel-mlx` / `cpu` / `gui`）；
 - 内置子集化中文字体 + `fontsdir`；
 - FFmpeg 探测优先使用应用自带二进制；
@@ -257,12 +257,10 @@ Windows/桌面端待做：
 三级漏斗素材初筛与挑片（`scan` / `pick`）与 `catalog.json` 数据模型见 [素材整理与挑片](MEDIA_CATALOG_AND_SELECTION.md)，全局 CLI 输出目录与交互确认约定见 [开发文档 §5.12](DEVELOPMENT.md)。
 
 - `reachreel scan <dir>` 与 `reachreel pick <catalog_dir>`（Tier 0 极速体检、重复镜头分组、Tier 1 轻量语义索引、主题挑片与剪辑/成片交接）；
-- `reachreel batch ./videos/`；
+- 已实现 `reachreel make`。从已保存的选片或素材文件夹逐条制作解说成片，显示进度和失败原因，复用已完成任务并续跑未完成阶段；
 - 监听文件夹，自动处理新素材；
 - 项目文件（`project.json`）保存素材、文案、样式、BGM；
-- 断点续跑；
-- 失败任务队列；
-- 处理进度/ETA。
+- 后台任务队列和剩余时间预估。
 
 ---
 
@@ -309,7 +307,7 @@ Windows/桌面端待做：
 
 - 导出到剪映/CapCut 草稿；
 - 直接发布到 YouTube/B站/抖音（需用户授权）；
-- 已完成。通过 `reachreel prepare-post` 或 `run --prepare-post` 生成备选标题和简介。
+- 已完成。通过 `reachreel prepare-post` 或 `make --prepare-post` 生成备选标题和简介。
 - 生成标签，并用精选静帧制作图集。
 
 `reachreel export` 已提供剪辑素材包，包含 Premiere Pro / DaVinci Resolve XML 与 FCPXML 时间线，以及可在剪映和 CapCut 中分别导入的素材和字幕。
@@ -349,7 +347,7 @@ Windows/桌面端待做：
 
 ### v0.4 — 好用
 
-- 批量/监听目录；
+- 监听目录；
 - 本地 Web UI；
 - 项目文件；
 - 模型管理；

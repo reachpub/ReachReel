@@ -9,12 +9,16 @@ import json
 import logging
 import os
 import re
+import shlex
 import shutil
+import sys
+from base64 import b64encode
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from hashlib import sha256
 from html import escape
 from itertools import groupby
 from math import isfinite
@@ -68,6 +72,33 @@ LIVE_PHOTO_SUFFIXES = {".dng", ".heic", ".heif", ".jpeg", ".jpg"}
 _SELECTION_NAME = re.compile(r"\w[\w.-]{0,79}\Z")
 _RERANK_LIMIT = 24
 
+_REVIEW_SCRIPT = """
+for (const section of document.querySelectorAll("[data-command]")) {
+    const checks = [...section.querySelectorAll("[data-keep-clip]")];
+    const button = section.querySelector("button");
+    const output = section.querySelector("textarea");
+    const status = section.querySelector("[role=status]");
+    const update = () => {
+        const kept = checks.filter(check => check.checked).map(check => check.value);
+        button.disabled = !kept.length;
+        output.value = kept.length ? section.dataset.command + " " + kept.join(",") : "";
+        status.textContent = "";
+    };
+    for (const check of checks) check.addEventListener("change", update);
+    button.addEventListener("click", async () => {
+        try {
+            await navigator.clipboard.writeText(output.value);
+            status.textContent = button.dataset.copied;
+        } catch {
+            output.focus();
+            output.select();
+            status.textContent = button.dataset.selected;
+        }
+    });
+    update();
+}
+"""
+
 
 def _relative(value: str) -> PurePosixPath:
     path = PurePosixPath(value)
@@ -103,6 +134,16 @@ def _selection_key(item: CatalogItem | SelectionEntry) -> tuple[str, str, float 
     return item.relative_path, item.video_key, item.start_sec, item.end_sec
 
 
+def selection_clip_id(entry: SelectionEntry) -> str:
+    return sha1_text(json.dumps(_selection_key(entry)))
+
+
+def _validate_bounds(relative: str, start: float | None, end: float | None) -> None:
+    if ((start is None) != (end is None)
+            or (start is not None and (not isfinite(start) or not isfinite(end) or not 0 <= start < end))):
+        raise ValueError(f"Invalid source bounds for {relative}.")
+
+
 def _scan_status(
     label: str, done: int, total: int, failed: int = 0, path: Path | str | None = None,
 ) -> str:
@@ -125,6 +166,45 @@ class Inventory:
         return t("catalog.discovery", videos=len(self.videos), images=self.images_skipped)
 
 
+class SourceRelinker:
+    """Resolve saved catalog identities within one explicitly selected source tree."""
+
+    def __init__(self, root: Path, catalog_dir: Path) -> None:
+        self.root = root
+        self.catalog_dir = catalog_dir
+        self._candidates: list[Path] | None = None
+        self._fingerprints: dict[Path, str] = {}
+
+    def _matches(self, path: Path, fingerprint: str, size: int | None) -> bool:
+        try:
+            if not path.is_relative_to(self.root) or not path.is_file() or path.resolve() != path:
+                return False
+            if size is not None and path.stat().st_size != size:
+                return False
+            if path not in self._fingerprints:
+                self._fingerprints[path] = video_key(path)
+            return self._fingerprints[path] == fingerprint
+        except OSError:
+            return False
+
+    def resolve(self, relative: str, fingerprint: str, *, size: int | None = None) -> Path:
+        if not self.root.is_dir():
+            raise FileNotFoundError(t("catalog.source_offline", path=self.root))
+        candidate = self.root / _relative(relative)
+        try:
+            path = candidate.resolve()
+        except (OSError, RuntimeError):
+            path = None
+        if path is not None and self._matches(path, fingerprint, size):
+            return path
+        if self._candidates is None:
+            self._candidates = CatalogPipeline.discover(self.root, self.catalog_dir, skip_jobs=True).videos
+        for candidate in self._candidates:
+            if self._matches(candidate, fingerprint, size):
+                return candidate
+        raise FileNotFoundError(t("catalog.relink_failed", relative=relative, root=self.root))
+
+
 class CatalogPipeline:
     def __init__(self, directory: Path, settings: Settings) -> None:
         self.directory = directory.expanduser().resolve()
@@ -142,7 +222,7 @@ class CatalogPipeline:
             yield
 
     @staticmethod
-    def discover(source: Path, destination: Path) -> Inventory:
+    def discover(source: Path, destination: Path, *, skip_jobs: bool = True) -> Inventory:
         started = perf_counter()
         if not source.is_dir():
             raise ValueError(f"Source directory does not exist: {source}")
@@ -164,6 +244,10 @@ class CatalogPipeline:
                         continue
                     if path.is_symlink() or not path.resolve().is_relative_to(source):
                         inventory.unsafe_paths_skipped += 1
+                        continue
+                    if skip_jobs and ((path / "batch.json").is_file() or (
+                        (path / "manifest.json").is_file() and (path / "scenes.json").is_file()
+                    )):
                         continue
                     safe_dirs.append(name)
                 directories[:] = safe_dirs
@@ -198,10 +282,7 @@ class CatalogPipeline:
             catalog = Catalog.from_dict(json.loads(path.read_text(encoding="utf-8")))
             for item in catalog.items:
                 _relative(item.source.relative_path)
-                start, end = item.span
-                if ((start is None) != (end is None)
-                        or (start is not None and (not isfinite(start) or not isfinite(end) or not 0 <= start < end))):
-                    raise ValueError(f"Invalid source bounds for {item.source.relative_path}.")
+                _validate_bounds(item.source.relative_path, *item.span)
                 for frame in item.keyframes:
                     self._thumbnail_path(frame)
         except (AttributeError, KeyError, TypeError, ValueError) as exc:
@@ -282,7 +363,7 @@ class CatalogPipeline:
         original_revision = sha1_file(catalog_path) if catalog_path.is_file() else None
         old = self.load() if catalog_path.exists() else None
         if old and old.source_root != str(source):
-            raise ValueError("The destination already indexes a different source. Choose a different --work-root.")
+            raise ValueError("The destination already indexes a different source. Choose a different --workspace.")
         now = datetime.now(UTC).isoformat(timespec="seconds")
         tier0_settings = self._tier0_settings(split_seconds)
         previous: dict[tuple[str, str], list[CatalogItem]] = defaultdict(list)
@@ -467,8 +548,7 @@ class CatalogPipeline:
         symlink_to: Path | None = None, copy_to: Path | None = None,
         export_edit: Path | None = None, video_format: str = "mp4",
     ) -> dict:
-        if not _SELECTION_NAME.fullmatch(name):
-            raise ValueError("Selection names must use letters, digits, underscores, dots, or hyphens.")
+        self._selection_path(name)
         if not _catalog_path(self.directory, "catalog.json").is_file():
             raise FileNotFoundError(f"No catalog.json in {self.directory}. Run reachreel scan first.")
         with self._write_lock():
@@ -480,7 +560,7 @@ class CatalogPipeline:
         symlink_to: Path | None, copy_to: Path | None, export_edit: Path | None, video_format: str,
     ) -> dict:
         catalog = self.load()
-        selection_path = _catalog_path(self.directory, f"selections/{name}.json")
+        selection_path = self._selection_path(name)
         _catalog_path(self.directory, "review.html")
         ranked, reranked = self._pick_ranked(catalog, options)
         ranked = ranked[:options.top]
@@ -545,28 +625,12 @@ class CatalogPipeline:
 
     def _relink(self, root: Path, selected: list[CatalogItem]) -> dict[str, Path]:
         linked = {}
-        alternate_paths: list[Path] | None = None
-        fingerprints: dict[Path, str] = {}
+        relinker = SourceRelinker(root, self.directory)
         for item in selected:
             relative = item.source.relative_path
             if relative in linked:
                 continue
-            path = (root / _relative(relative)).resolve()
-            if path.is_relative_to(root) and path.is_file() and video_key(path) == item.video_key:
-                linked[relative] = path
-                continue
-            if alternate_paths is None:
-                alternate_paths = self.discover(root, self.directory).videos
-            for candidate in alternate_paths:
-                if candidate.stat().st_size != item.source.size_bytes:
-                    continue
-                if candidate not in fingerprints:
-                    fingerprints[candidate] = video_key(candidate)
-                if fingerprints[candidate] == item.video_key:
-                    linked[relative] = candidate
-                    break
-            else:
-                raise FileNotFoundError(f"Could not relink {relative} under {root}. Check --source-root.")
+            linked[relative] = relinker.resolve(relative, item.video_key, size=item.source.size_bytes)
         return linked
 
     def _handoff(
@@ -626,6 +690,30 @@ class CatalogPipeline:
                 raise
         return {kind: str(destination) for kind, destination in targets.items() if destination is not None}
 
+    def _selection_path(self, name: str) -> Path:
+        if not _SELECTION_NAME.fullmatch(name):
+            raise ValueError("Selection names must use letters, digits, underscores, dots, or hyphens.")
+        return _catalog_path(self.directory, f"selections/{name}.json")
+
+    def load_selection(self, name: str) -> SelectionResult:
+        path = self._selection_path(name)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if data["schema_version"] != CATALOG_SCHEMA_VERSION or data["name"] != name:
+                raise ValueError("Selection name or version does not match.")
+            entries = [SelectionEntry(**entry) for entry in data["items"]]
+            keys = set()
+            for entry in entries:
+                _relative(entry.relative_path)
+                _validate_bounds(entry.relative_path, entry.start_sec, entry.end_sec)
+                key = _selection_key(entry)
+                if not isinstance(entry.video_key, str) or not entry.video_key or key in keys:
+                    raise ValueError(f"Invalid or repeated selection entry: {entry.relative_path}.")
+                keys.add(key)
+            return SelectionResult(**{**data, "items": entries})
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid selection at {path}: {exc}") from exc
+
     def _selection_views(self) -> list[SelectionResult]:
         directory = _catalog_path(self.directory, "selections")
         views = []
@@ -633,13 +721,8 @@ class CatalogPipeline:
             if not _SELECTION_NAME.fullmatch(path.stem):
                 continue
             try:
-                safe_path = _catalog_path(self.directory, f"selections/{path.name}")
-                data = json.loads(safe_path.read_text(encoding="utf-8"))
-                if data["schema_version"] != CATALOG_SCHEMA_VERSION or data["name"] != path.stem:
-                    raise ValueError("Selection name or version does not match.")
-                entries = [SelectionEntry(**entry) for entry in data["items"]]
-                views.append(SelectionResult(**{**data, "items": entries}))
-            except (OSError, KeyError, TypeError, ValueError):
+                views.append(self.load_selection(path.stem))
+            except (OSError, ValueError):
                 LOG.warning("Could not read the saved selection %s.", path.name)
         return views
 
@@ -659,18 +742,38 @@ class CatalogPipeline:
             picked = []
             for item in view.items:
                 card = cards.get(_selection_key(item))
-                if card:
-                    reason = escape(item.selection_reason)
-                    picked.append(card.replace("</article>", f'<p class="muted">{reason}</p></article>'))
+                if card is None:
+                    card = f'<article><h2>{escape(item.title)}</h2><p>{escape(item.relative_path)}</p></article>'
+                reason = escape(item.selection_reason)
+                checkbox = (f'<label><input type="checkbox" checked data-keep-clip value="{selection_clip_id(item)}">'
+                            f'{escape(t("catalog.review_keep"))}</label>')
+                picked.append(card.removesuffix("</article>") + f'<p class="muted">{reason}</p>{checkbox}</article>')
             count = escape(t("catalog.selection_count", count=len(picked)))
-            sections.append(f'<section id="{section_id}"><h2>{label} · {count}</h2>'
+            controls = ""
+            command_attr = ""
+            if picked:
+                args = [sys.executable, "-m", "reachreel", "make", str(self._selection_path(view.name))]
+                if self.directory.parent.name == "catalogs":
+                    args.extend(("--workspace", str(self.directory.parent.parent)))
+                command = shlex.join([*args, "--keep-clips"])
+                command_attr = f' data-command="{escape(command)}"'
+                controls = (
+                    f'<div class="review-controls"><p>{escape(t("catalog.review_hint"))}</p>'
+                    f'<button type="button" data-copied="{escape(t("catalog.review_copied"))}" '
+                    f'data-selected="{escape(t("catalog.review_selected"))}">{escape(t("catalog.review_copy"))}</button>'
+                    f'<textarea readonly rows="3" aria-label="{escape(t("catalog.review_command"))}"></textarea>'
+                    '<p role="status"></p></div>'
+                )
+            sections.append(f'<section id="{section_id}"{command_attr}><h2>{label} · {count}</h2>{controls}'
                             f'<div class="gallery">{"".join(picked)}</div></section>')
         title = escape(t("catalog.review_title"))
         source = escape(catalog.source_root)
+        script_hash = b64encode(sha256(_REVIEW_SCRIPT.encode("utf-8")).digest()).decode("ascii")
         document = f"""<!doctype html>
 <html lang="{current_language()}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:;
+style-src 'unsafe-inline'; script-src 'sha256-{script_hash}'">
 <title>{title}</title><style>
 body{{background:#16191d;color:#eceff4;font:16px/1.45 system-ui,sans-serif;max-width:1440px;margin:2rem auto;padding:0 1.25rem}}
 h1,h2,p{{overflow-wrap:anywhere}} h2{{font-size:1.2rem;margin:.2rem 0}} a{{color:#b4d8ff}}
@@ -680,10 +783,12 @@ figure{{margin:.2rem 0}} figcaption,.muted{{color:#bec9d7;font-size:.9rem}}
 .frames{{display:grid;gap:.35rem;grid-template-columns:repeat(3,minmax(0,1fr))}}
 img{{width:100%;height:110px;object-fit:contain;background:#101319}}
 .badge{{display:inline-block;background:#37475a;border-radius:.25rem;padding:.15rem .35rem;margin:0 .25rem .25rem 0}}
+section{{margin-bottom:2rem}} .review-controls{{margin-bottom:1rem}} button{{font:inherit;padding:.35rem .65rem}}
+textarea{{display:block;width:100%;box-sizing:border-box;margin-top:.5rem}}
 </style></head><body><header><h1>{title}</h1><p>{source}</p></header>
 <nav><ul>{''.join(links)}</ul></nav>
 <main>{''.join(sections)}<section><h2>{escape(t("catalog.all_clips"))}</h2>
-<div class="gallery">{''.join(cards.values())}</div></section></main></body></html>"""
+<div class="gallery">{''.join(cards.values())}</div></section></main><script>{_REVIEW_SCRIPT}</script></body></html>"""
         path = _catalog_path(self.directory, "review.html")
         _atomic_bytes(path, document.encode("utf-8"))
         return path

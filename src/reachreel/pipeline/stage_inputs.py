@@ -139,7 +139,10 @@ class StageInputs:
 
     def first_stale(self, manifest: dict[str, Any], stages: tuple[str, ...]) -> str | None:
         recorded = manifest.get("artifact_inputs") or {}
+        pending_settings = manifest.get("pending_settings_stages") or ()
         for stage in stages:
+            if stage in pending_settings:
+                return stage
             saved = recorded.get(stage)
             if not isinstance(saved, dict) or not saved:
                 if (stage == "tts" and self._narration_timing_key() is not None) or self._legacy_inputs_changed(

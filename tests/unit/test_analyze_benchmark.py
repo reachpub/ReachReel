@@ -605,8 +605,8 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
                 'import json, sys\n'
                 'from pathlib import Path\n'
                 'report = {"version": "frozen version"}\n'
-                'if "--work-root" in sys.argv:\n'
-                '    report["workdir"] = str(Path(sys.argv[sys.argv.index("--work-root") + 1]) / "job")\n'
+                'if "--workspace" in sys.argv:\n'
+                '    report["workdir"] = str(Path(sys.argv[sys.argv.index("--workspace") + 1]) / "job")\n'
                 'print(json.dumps(report))\n',
                 encoding="utf-8",
             )
@@ -627,7 +627,7 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
             except SystemExit as exc:
                 self.fail(f"Invalid benchmark command {command[3:]}: {exc}")
             if args.command == "analyze":
-                self.assertEqual(Path(args.work_root), case)
+                self.assertEqual(Path(args.workspace), case)
                 return CompletedProcess(command, 0, json.dumps({"workdir": str(job)}), "")
             self.assertEqual(Path(args.workdir), job.resolve())
             return CompletedProcess(command, 0, "{}", "")

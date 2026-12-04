@@ -51,12 +51,14 @@ jobs:
           cp README.zh-CN.md docs/zh-CN/index.md
           sed -i \
             -e 's|(docs/en/|(|g' \
+            -e 's|"docs/assets/|"assets/|g' \
             -e 's|(docs/GLOSSARY.md)|(GLOSSARY.md)|g' \
             -e 's|(docs/README.md)|(https://github.com/reachpub/ReachReel/blob/main/docs/README.md)|g' \
             -e 's|(CHANGELOG.md)|(https://github.com/reachpub/ReachReel/blob/main/CHANGELOG.md)|g' \
             docs/en/index.md
           sed -i \
             -e 's|(docs/zh-CN/|(|g' \
+            -e 's|"docs/assets/|"../assets/|g' \
             -e 's|(docs/GLOSSARY.md)|(GLOSSARY.md)|g' \
             -e 's|(docs/README.md)|(https://github.com/reachpub/ReachReel/blob/main/docs/README.md)|g' \
             -e 's|(CHANGELOG.zh-CN.md)|(https://github.com/reachpub/ReachReel/blob/main/CHANGELOG.zh-CN.md)|g' \

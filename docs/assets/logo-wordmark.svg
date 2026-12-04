@@ -1,0 +1,84 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 128" width="460" height="128" role="img" aria-labelledby="reachreel-wordmark-title">
+  <title id="reachreel-wordmark-title">ReachReel</title>
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#192036" />
+      <stop offset="52%" stop-color="#111626" />
+      <stop offset="100%" stop-color="#0B0E18" />
+    </linearGradient>
+    <radialGradient id="glow-indigo" cx="26%" cy="76%" r="64%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-cyan" cx="78%" cy="26%" r="56%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="45%" stop-color="#818CF8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.24" />
+    </linearGradient>
+    <linearGradient id="reel-grad" x1="16%" y1="88%" x2="86%" y2="14%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="42%" stop-color="#6366F1" />
+      <stop offset="76%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+    <linearGradient id="wave-inner-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="50%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="wave-outer-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A5F3FC" />
+      <stop offset="50%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+    <radialGradient id="hub-grad" cx="44%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.18" />
+      <stop offset="68%" stop-color="#1E2640" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#0E1322" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="play-grad" x1="10%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="65%" stop-color="#F1F5FF" />
+      <stop offset="100%" stop-color="#BAE6FD" />
+    </linearGradient>
+    <linearGradient id="text-accent-grad" x1="52%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="55%" stop-color="#6366F1" />
+      <stop offset="100%" stop-color="#0891B2" />
+    </linearGradient>
+  </defs>
+
+  <!-- Scaled ReachReel icon mark (112x112 centered at y=8..120) -->
+  <g transform="translate(4.27, 4.27) scale(0.23333)">
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg-grad)" />
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow-indigo)" />
+    <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow-cyan)" />
+    <rect x="17.5" y="17.5" width="477" height="477" rx="110.5" fill="none" stroke="url(#rim-grad)" stroke-width="3" />
+    <circle cx="256" cy="256" r="124" fill="url(#hub-grad)" />
+    <path d="M 346.0 148.8 A 140 140 0 1 0 346.0 363.2" fill="none" stroke="url(#reel-grad)" stroke-width="28" stroke-linecap="round" />
+    <g fill="#0E1322" fill-opacity="0.90">
+      <rect x="111" y="245" width="10" height="22" rx="5" />
+      <rect x="152" y="146" width="10" height="22" rx="5" transform="rotate(45 157 157)" />
+      <rect x="152" y="344" width="10" height="22" rx="5" transform="rotate(-45 157 355)" />
+    </g>
+    <path d="M 344.3 209.1 A 100 100 0 0 1 344.3 302.9" fill="none" stroke="url(#wave-inner-grad)" stroke-width="22" stroke-linecap="round" />
+    <path d="M 384.9 201.3 A 140 140 0 0 1 384.9 310.7" fill="none" stroke="url(#wave-outer-grad)" stroke-width="24" stroke-linecap="round" />
+    <path d="M 212 211.1 Q 212 197.1 224.1 204.1 L 301.9 249.0 Q 314 256 301.9 263.0 L 224.1 307.9 Q 212 314.9 212 300.9 Z" fill="url(#play-grad)" />
+  </g>
+
+  <!-- Wordmark (Light background) -->
+  <text
+    x="144"
+    y="84"
+    font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Inter', 'Segoe UI', system-ui, sans-serif"
+    font-size="58"
+    font-weight="700"
+    letter-spacing="-1.6"
+  >
+    <tspan fill="#0F172A">Reach</tspan><tspan fill="url(#text-accent-grad)">Reel</tspan>
+  </text>
+</svg>

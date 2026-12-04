@@ -37,14 +37,14 @@ Validated on two real clips:
 
 ## 0.1 Recently completed
 
-- **P0-2 stage commands (done)**. `run --only vlm,script` saves the work directory and reports `script.json`, so the dedicated `voiceover` command can resume it. Explicit config keys and flags override saved settings.
-- **P0-5 QA gate (done)**: `reachreel check-video`, writes `qa.json`; `run` executes it automatically by default; `--fail-on-warning` makes warnings fail too. Added subtitle pixel overflow, narration/subtitle per-sentence deviation, `astats` clipping checks, `[qa]` threshold configuration, and tuning for static long-shot freeze false positives.
+- **P0-2 stage commands (done)**. `make --only vlm,script` saves the work directory and reports `script.json`, so the dedicated `voiceover` command can resume it. Explicit config keys and flags override saved settings.
+- **P0-5 QA gate (done)**: `reachreel check-video`, writes `qa.json`; `make` executes it automatically by default; `--fail-on-warning` makes warnings fail too. Added subtitle pixel overflow, narration/subtitle per-sentence deviation, `astats` clipping checks, `[qa]` threshold configuration, and tuning for static long-shot freeze false positives.
 - **Subtitle layout (done)**: burned-in subtitles now use `subtitles.ass`, `PlayRes` equals the output resolution, and `subtitle_size` / margins are real pixels; the portrait overflow issue is fixed.
 - **P0-1 rotation metadata (done)**: display vs coded dimensions and rotation tests.
 - **P0-3 retries and quality flags (done)**: VLM/LLM/TTS/Whisper retry or fall back; degradations land in `manifest.quality_flags`.
 - **P0-8 BGM metadata (done)**: `inputs/bgm/manifest.json`, `manifest.bgm_metadata`, and `reachreel licenses`.
 - **P0-4 subtitle safe areas (done)**: platform presets, punctuation/word-aware splitting, pause-weighted timing, hard line limits.
-- **P0-7 cross-workdir cache (done)**. VLM retries failed scenes on resume and `run --rebuild` / `analyze --refresh` bypasses local and shared cache reads. TTS caches successful audio by content.
+- **P0-7 cross-workdir cache (done)**. VLM retries failed scenes on resume and `make --rebuild` / `analyze --refresh` bypasses local and shared cache reads. TTS caches successful audio by content.
 - **P0-9 macOS slice (done)**: UTF-8 subprocesses, `platformdirs` cache, `doctor --json`, and a Chinese/space-path integration smoke.
 - **P1-3 review gate (done)**: `--review-script` writes `script.md` and stops before TTS.
 - **P1-4 audio (done)**: two-pass `loudnorm` with single-pass fallback and BGM fade-out.
@@ -75,8 +75,8 @@ reachreel mix         output/xxx
 reachreel render      output/xxx
 reachreel check-video output/xxx
 
-reachreel run output/xxx --only vlm,script
-reachreel run output/xxx --only vlm,script --dry-run
+reachreel make output/xxx --only vlm,script
+reachreel make output/xxx --only vlm,script --dry-run
 ```
 
 `--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. The pipeline runs the selected stages in order and shows the next command when an input is missing. `--dry-run` reads probe and cache information without calling models or writing files.
@@ -115,7 +115,7 @@ Implemented:
 - per-sentence text/timing deviation between narration and subtitles;
 - narration speed, narration end position;
 - BGM file, burned-in/soft subtitle mode;
-- writes `qa.json`; `run` executes it by default; `check-video --fail-on-warning` makes warnings fail too;
+- writes `qa.json`; `make` executes it by default; `check-video --fail-on-warning` makes warnings fail too;
 - thresholds via `[qa]` configuration; `check-video --config` can override; `qa.json` records the actual thresholds.
 
 **Acceptance**: a good cut returns 0, and a bad cut can be traced to a specific check; tuning thresholds no longer requires code changes.
@@ -129,7 +129,7 @@ Implemented:
 - `render` reuses manifest settings: `_workdir_context` merging is covered, including that CLI flags still win;
 - stage command smoke test: the smoke chain runs `voiceover` / `subtitle` / `mix` / `render` / `check-video` / `licenses` as separate commands on a non-ASCII, space-containing workdir;
 - QA SRT parsing/exit code tests, plus QA threshold, astats parsing, subtitle margin, per-sentence alignment, and `--only` parsing tests;
-- The `run --only` reuse smoke test (`tests/integration/test_smoke.py::OnlyReuseTest`) compares hashes for `scenes.json`, `narration.wav`, and `subtitles.srt` across runs that select `voiceover`, `mix,render`, or `check-video`.
+- The `make --only` reuse smoke test (`tests/integration/test_smoke.py::OnlyReuseTest`) compares hashes for `scenes.json`, `narration.wav`, and `subtitles.srt` across runs that select `voiceover`, `mix,render`, or `check-video`.
 - no audio track / mono / 5.1 at probe level (`probe_video` reports 0 / 1 / 6 channels) and rotation end to end (90° / 180° / 270° clips written with `-display_rotation`, asserting coded vs display size);
 - GitHub Actions runs lint, unit tests, and model-free integration fixtures covering resume, scenes, timeline, and editing export on macOS.
 
@@ -162,7 +162,7 @@ Done on macOS:
 
 Remaining for Windows/desktop:
 
-- resolve `work_root` without relying on the CWD (`.app` / `.exe`);
+- resolve the workspace from packaged desktop apps (`.app` / `.exe`);
 - split extras (`accel-mlx` / `cpu` / `gui`);
 - ship a subsetted Chinese font + `fontsdir`;
 - prefer the app-bundled FFmpeg binary;
@@ -257,12 +257,10 @@ The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md
 See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the three-tier triage funnel (`scan` / `pick`) and `catalog.json` schema, and [Development §5.12](DEVELOPMENT.md) for the shared CLI output-directory confirmation convention.
 
 - `reachreel scan <dir>` and `reachreel pick <catalog_dir>` (fast Tier 0 technical screening, duplicate grouping, Tier 1 semantic indexing, theme selection, and NLE/production handoff);
-- `reachreel batch ./videos/`;
+- Shipped. `reachreel make` produces one narrated video per entry in a saved selection or a folder of footage. It reports progress and failures, reuses finished jobs, and resumes pending stages;
 - watch folders and process new footage automatically;
 - project file (`project.json`) storing footage, script, style, BGM;
-- resume from checkpoint;
-- failed job queue;
-- progress/ETA.
+- Background task queue and estimated time remaining.
 
 ---
 
@@ -309,7 +307,7 @@ Do not use Gradio/Streamlit, and do not build a timeline editor.
 
 - export to Jianying/CapCut drafts;
 - publish directly to YouTube/Bilibili/Douyin (requires user authorization);
-- Done. Draft title options and a description with `reachreel prepare-post` or `run --prepare-post`.
+- Done. Draft title options and a description with `reachreel prepare-post` or `make --prepare-post`.
 - generate tags and a photo album from selected stills.
 
 `reachreel export` provides editing bundles with Premiere Pro / DaVinci Resolve XML and FCPXML timelines, plus separate media and caption files for Jianying and CapCut.
@@ -349,7 +347,7 @@ These would significantly increase complexity with little current payoff:
 
 ### v0.4 — Easy to use
 
-- batch/folder watching;
+- Folder watching;
 - local web UI;
 - project files;
 - model management;

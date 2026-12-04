@@ -1,6 +1,11 @@
 [English](README.md) | **简体中文**
 
-# ReachReel
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
+    <img alt="ReachReel" src="docs/assets/logo-wordmark.svg" width="320">
+  </picture>
+</h1>
 
 把一段原始视频做成带旁白、配音和字幕的成片。ReachReel 在你的 Mac 上看片、写稿、配音和混音，视频在本机处理。
 
@@ -14,14 +19,14 @@ cd ReachReel
 ./install.sh
 ```
 
-安装程序会提示你选择成片语言，配置完成后会检查环境。需要自行安装依赖时，按[手动安装指南](docs/zh-CN/USER_GUIDE.md#manual-installation)操作。
+安装程序会提示你选择成片语言和工作区。工作区用来存放任务和成片，直接回车就用 `ReachReel` 文件夹里的 `output`。需要自行安装依赖时，按[手动安装指南](docs/zh-CN/USER_GUIDE.md#manual-installation)操作。
 
 ## 2. 做出第一条视频
 
-继续在上一步进入的 `ReachReel` 文件夹里操作。把下面的示例路径换成你的视频路径。路径里有空格时，保留双引号。`--config config.toml` 会读取安装时选好的设置。
+继续在上一步进入的 `ReachReel` 文件夹里操作。把下面的示例路径换成你的视频路径。路径里有空格时，保留双引号。ReachReel 会自动读取安装时保存的设置。
 
 ```bash
-.venv/bin/reachreel run "$HOME/Movies/Trip.mp4" --config config.toml
+.venv/bin/reachreel make "$HOME/Movies/Trip.mp4"
 ```
 
 这一条命令会生成旁白、配音和字幕，再把它们和原片合成视频。出现路径确认时，确认原片和输出位置后输入 `y`。
@@ -31,10 +36,10 @@ cd ReachReel
 命令结束时会打印成片路径。以 `Trip.mp4` 为例，默认成片路径如下。
 
 ```text
-output/Trip_20261203_103000/Trip_narrated.mp4
+output/Trip_12ab34cd56ef7890/Trip_narrated.mp4
 ```
 
-中间的数字是任务创建时间，以终端实际显示的目录为准。同一目录下的 `subtitles.srt` 是独立字幕文件，`script.json` 保存旁白稿，`qa.json` 保存成片检查结果。
+用终端实际显示的任务目录。同一目录下的 `subtitles.srt` 是独立字幕文件，`script.json` 保存旁白稿，`qa.json` 保存成片检查结果。
 
 ## 按需要继续
 
@@ -43,7 +48,7 @@ output/Trip_20261203_103000/Trip_narrated.mp4
 做英文视频用 `--language en`，做中文视频用 `--language zh`。界面、旁白、字幕和配音会一起切换。要做英文成片，可在安装时选装英文配音包。
 
 ```bash
-.venv/bin/reachreel run "$HOME/Movies/Trip.mp4" --config config.toml --language en
+.venv/bin/reachreel make "$HOME/Movies/Trip.mp4" --language en
 ```
 
 想用中文界面做英文成片，再加 `--ui-language zh`。配音口音和英文配音环境的检查方法见[语言选项](docs/zh-CN/USER_GUIDE.md#choose-languages)。
@@ -51,13 +56,13 @@ output/Trip_20261203_103000/Trip_narrated.mp4
 ### 先看旁白稿，再制作视频
 
 ```bash
-.venv/bin/reachreel run "$HOME/Movies/Trip.mp4" --config config.toml --review-script
+.venv/bin/reachreel make "$HOME/Movies/Trip.mp4" --review-script
 ```
 
 打开这个任务目录中的 `script.md` 看旁白。要改文字，在 `script.json` 里改对应的 `text`。然后把下方路径换成刚生成的任务目录，继续配音和出片。
 
 ```bash
-.venv/bin/reachreel resume "output/Trip_20261203_103000"
+.venv/bin/reachreel make "output/Trip_12ab34cd56ef7890"
 ```
 
 ### 让观众在播放器里开关字幕
@@ -65,7 +70,7 @@ output/Trip_20261203_103000/Trip_narrated.mp4
 用已有任务重新生成成片。把示例目录换成你的任务目录。
 
 ```bash
-.venv/bin/reachreel render "output/Trip_20261203_103000" --subtitle-mode selectable
+.venv/bin/reachreel render "output/Trip_12ab34cd56ef7890" --subtitle-mode selectable
 ```
 
 ## 再查这些用法
@@ -76,6 +81,8 @@ output/Trip_20261203_103000/Trip_narrated.mp4
 | 试听和选择音色 | [选择音色](docs/zh-CN/USER_GUIDE.md#choose-voice) |
 | 调整配音的语速或口吻 | [调整配音](docs/zh-CN/USER_GUIDE.md#adjust-voiceover) |
 | 从许多素材里挑片 | [扫描素材和挑片](docs/zh-CN/USER_GUIDE.md#scan-and-pick) |
+| 自动挑片、审片，再逐条制作解说视频 | [审片与批量制作](docs/zh-CN/USER_GUIDE.md#batch-production) |
+| 一步完成扫描、挑片和制作 | [从素材文件夹自动出片](docs/zh-CN/USER_GUIDE.md#automatic-production) |
 | 交给 Premiere Pro、达芬奇、Final Cut Pro、剪映或 CapCut | [导出剪辑素材包](docs/zh-CN/USER_GUIDE.md#editor-export) |
 | 改旁白、裁片或导回剪辑结果 | [修改任务](docs/zh-CN/USER_GUIDE.md#edit-job) · [导回修改](docs/zh-CN/USER_GUIDE.md#import-edits) |
 | 在浏览器里查看或修改任务 | [打开剪辑面板](docs/zh-CN/USER_GUIDE.md#open-studio) |

@@ -17,7 +17,7 @@ Only `inputs/bgm/` is consumed today. `fonts/` and `models/` are reserved conven
 
 ## What it is for
 
-`reachreel run` picks an audio file from `inputs/bgm/` at random, loops it to fit the video, and lowers its volume while the narration plays.
+`reachreel make` picks an audio file from `inputs/bgm/` at random, loops it to fit the video, and lowers its volume while the narration plays.
 
 - If `inputs/bgm/` is missing or empty, the pipeline runs without BGM.
 - `--background-music FILE` selects a specific track. `--background-music-dir DIR` selects a folder to choose from.
@@ -40,7 +40,7 @@ inputs/bgm/
 ```
 
 ```bash
-reachreel run video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
 ```
 
 ## No bundled tracks
@@ -71,11 +71,11 @@ No BGM is bundled with the repository. Put your own tracks in `inputs/bgm/`; all
 
 ## Volume and fade-out
 
-To change only the sound of an existing job, use `mix` and then `resume` to update the finished video.
+To change only the sound of an existing job, use `mix` and then `make` to update the finished video.
 
 ```bash
 reachreel mix output/my-job --background-music-volume 0.15 --original-audio-volume 0.25
-reachreel resume output/my-job
+reachreel make output/my-job
 ```
 
 Both volume options are multipliers. For example, `0.25` uses a quarter of the input level before mixing. The defaults are `0.20` for background music and `0.16` for the original sound.

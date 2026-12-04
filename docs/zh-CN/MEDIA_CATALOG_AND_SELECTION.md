@@ -19,7 +19,7 @@ ReachReel 现有主流水线（`probe -> vlm -> script -> tts -> subtitles -> mi
 - **全本地优先**：素材与分析结果不出本机，默认不依赖云端 API。
 - **磁盘即真相**：所有素材索引状态落盘为显式文件（`catalog.json`、缩略图、审片页、选片结果）。
 - **原素材严格只读**：绝不删除、重命名或修改用户的原始素材文件。
-- **不做时间线编辑器**：定位依然是原始素材与下游制作/剪辑软件之间的自动化交接层，挑片后直接对接 `reachreel analyze` / `reachreel run` 或通过 `reachreel export` 导出到 Premiere Pro、DaVinci Resolve、FCPXML、剪映与 CapCut。
+- **不做时间线编辑器**：定位依然是原始素材与下游制作/剪辑软件之间的自动化交接层，挑片后直接对接 `reachreel analyze` / `reachreel make` 或通过 `reachreel export` 导出到 Premiere Pro、DaVinci Resolve、FCPXML、剪映与 CapCut。
 
 ### 1.2 与第一阶段深度视频分析的严格解耦
 
@@ -31,7 +31,7 @@ ReachReel 现有主流水线（`probe -> vlm -> script -> tts -> subtitles -> mi
 |---|---|---|---|
 | **Tier 0** | 客观技术体检、元数据读取、重复镜头分组 | 毫秒至约 1 秒/条（零 VLM） | 原始技术指标、硬伤标记、重复镜头组、缩略图 |
 | **Tier 1** | 轻量语义建索引（`scan`） | 约 1–3 秒/条（单次 VLM 速览） | 标题、描述、结构化标签、景别/运镜、推荐档位 |
-| **Tier 2** | 现有第一阶段深分析（`analyze` / `run`） | 分钟级/条（仅跑入选素材） | 带时间证据的动作核验、安全裁剪建议、旁白成片 |
+| **Tier 2** | 现有第一阶段深分析（`analyze` / `make`） | 分钟级/条（仅跑入选素材） | 带时间证据的动作核验、安全裁剪建议、旁白成片 |
 
 ---
 
@@ -57,7 +57,7 @@ ReachReel 现有主流水线（`probe -> vlm -> script -> tts -> subtitles -> mi
   │     • 输出 selections/<name>.json + 软链/复制/剪辑包交接
   │
   └─► Tier 2：深度分析与成片制作（仅针对挑出的少数正片）
-        • reachreel analyze / reachreel run / reachreel export
+        • reachreel analyze / reachreel make / reachreel export
 ```
 
 **核心原则**：**建索引（`scan`）与挑片（`pick`）必须分离。** 创作者对一次旅行素材只需扫描一次，随后可以反复秒级查询「美食特写」「日落无人空镜」「适合做开头 3 秒 Hook 的动感镜头」，无需重复解码原片。
@@ -109,10 +109,10 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
 
 素材索引特有的补充约定：
 
-- **默认子目录**：`<work_root>/catalogs/<source_name>/`（不带时间戳后缀，便于对同一素材库反复增量刷新，而不重复产生多份目录）：
+- **默认子目录**：`<workspace>/catalogs/<source_name>/`（不带时间戳后缀，便于对同一素材库反复增量刷新，而不重复产生多份目录）：
 
   ```text
-  <work_root>/catalogs/<source_name>/
+  <workspace>/catalogs/<source_name>/
   ├── catalog.json
   ├── thumbs/
   │   └── <video_key>/
@@ -132,7 +132,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
   Create output directory and start scan? [Y/n]
   ```
 
-- **索引随盘携带**时，把 `--work-root` 指向素材盘上的目录。如果直接选择素材目录，索引写入 `<source_dir>/catalogs/<source_name>/`，递归扫描会排除该索引目录。
+- **索引随盘携带**时，把 `--workspace` 指向素材盘上的目录。如果直接选择素材目录，索引写入 `<source_dir>/catalogs/<source_name>/`，递归扫描会排除该索引目录。
 
 ---
 
@@ -229,7 +229,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
 ```bash
 reachreel scan <source_dir> \
   [--config <file>] \
-  [--work-root <dir>] \
+  [--workspace <dir>] \
   [--basic] \
   [--include-live-photos] \
   [--long-clip-split-seconds 30] \
@@ -242,7 +242,7 @@ reachreel scan <source_dir> \
 ```
 
 行为说明：
-- `--work-root <dir>` 将索引写入 `<dir>/catalogs/<source_name>/`。根目录的取值优先级见[开发文档 §5.12](DEVELOPMENT.md)。
+- `--workspace <dir>` 将索引写入 `<dir>/catalogs/<source_name>/`。根目录的取值优先级见[开发文档 §5.12](DEVELOPMENT.md)。
 - 递归发现 `<source_dir>` 下的视频文件（自动跳过隐藏/系统目录和自身输出目录，统计跳过的图片与实况伴生视频）。
 - 执行 Tier 0 技术体检、代表帧缩略图抽取与重复镜头分组。
 - 除非传入 `--basic`，对通过基础读取的素材执行 Tier 1 轻量 VLM 索引（默认增量复用缓存，`--refresh` 强制刷新）。
@@ -280,9 +280,15 @@ reachreel pick <catalog_dir> \
   1. **离线审片**：浏览器直接打开 `review.html` 核对结果。
   2. **目录交接**：`--symlink-to <dir>`（本机零额外占空间）或 `--copy-to <dir>`（只把挑中的正片从外置盘拷回本机；支持外置盘重新挂载后通过 `--source-root <dir>` 自动重连）。
   3. **剪辑软件交接**：`--export-for-editing <dir>` 复用 `media/edit_export.py` 导出统一剪辑素材包（同时包含 Premiere Pro / DaVinci Resolve XML、FCPXML 以及剪映/CapCut 素材，可选 `--format mp4|mov`）。 素材文件按选片顺序编号并保留原片名，例如 `clips/0001_Dunes.mp4`。时间线和交接清单引用实际文件路径。
-  4. **成片制作交接**：直接将入选素材送入 `reachreel analyze` 或 `reachreel run`（Tier 2）。
+  4. **成片制作交接**：把选片文件传给 `reachreel make`，逐条制作解说成片（Tier 2）。
 
 具名选片在 `selections/` 下记录素材身份、原片区间、筛选条件和理由。更新索引时使用建议锁，扫描覆盖 JSON 前也会检查分析过程中是否有人编辑了索引。
+
+离线审片页支持勾选、取消勾选，并复制制作命令。命令用 `make --keep-clips` 传递所选条目的编号。编号由原片身份和选中区间计算，更新选片结果后不会悄悄制作别的片段。审片过程中原片和已保存的选片文件保持只读。
+
+### 7.3 批量制作交接
+
+`make` 按原有顺序读取选片条目，使用索引定位源目录并辅助重连。重连时核对原片指纹，搜索范围限于记录的源目录或显式传入的 `--source-root`。有入选区间时，以原片时间写入新任务的 `cuts.json`。同一套 `Pipeline` 分析原片，符合条件时复用共享分析缓存，并将裁剪应用到旁白和成片。后续的人工裁剪修改会保留。见[批量制作命令说明](USER_GUIDE.md#batch-production)。
 
 ---
 
@@ -296,7 +302,8 @@ reachreel pick <catalog_dir> \
 | `src/reachreel/media/inspect.py` | `media/` | Tier 0 体检工具：批量读取元数据、清晰度/曝光/抖动测量（复用 `media/scenes.py` 与 `media/scene_changes.py`）、实况伴生视频识别与轻量缩略图抽取。 |
 | `src/reachreel/engines/vlm.py` | `engines/` | 新增轻量单次结构化速览 `skim_clip()`，配套多语言提示词放在 `src/reachreel/prompts/<lang>/`；与第一阶段逐帧动作核验回路严格隔离。 |
 | `src/reachreel/pipeline/catalog.py` | `pipeline/` | `CatalogPipeline` 编排 `scan`、跨目录缓存合并（`core/cache.py`）、`pick`、静态 `review.html` 生成、软链/复制/重连以及剪辑素材包导出。 |
-| `src/reachreel/cli/main.py` | `cli/` | 薄 CLI 入口（`scan`、`pick`）、全局 `-q/--quiet`，以及供 `scan`、`analyze`、`run` 复用的共享输出目录解析与 `Y/n` 确认辅助函数 `_resolve_output_dir()`。 |
+| `src/reachreel/pipeline/batch.py` | `pipeline/` | `BatchPipeline` 管理跨任务的顺序、检查点和失败处理。素材索引负责挑片和重连，单视频流水线负责任务阶段和产物。 |
+| `src/reachreel/cli/main.py` | `cli/` | `scan`、`pick`、`make` 的薄入口、全局 `-q/--quiet` 与共享输出目录确认。 |
 | `src/reachreel/locales/{en,zh-CN}.toml` | `locales/` | 提示语、确认文案、摘要提示与硬伤标记的国际化词条（通过 `reachreel.i18n.t()` 渲染）。 |
 
 ---
@@ -305,9 +312,9 @@ reachreel pick <catalog_dir> \
 
 ### 阶段 A —— 统一 CLI 输出路径与确认机制（[开发文档 §5.12](DEVELOPMENT.md)）
 
-- 将 `analyze` 与 `run` 统一迁移到共享输出目录解析（`--work-root <父根目录>` > `config.toml` 显式 `work_root` > `<CWD>/output/...` 配合交互终端 `Y/n` 确认及源目录内 `[y/N]` 警告）。已有工作目录直接传给 `run` 或 `analyze`。在 `CHANGELOG.zh-CN.md`、`USER_GUIDE.md`、`CONFIGURATION.md` 中同步记录旧 `--workdir` 与 `--out` 的迁移说明。
+- 将 `analyze` 与 `make` 统一迁移到共享输出目录解析（`--workspace <父根目录>` > `config.toml` 显式 `workspace` > `<CWD>/output/...` 配合交互终端 `Y/n` 确认及源目录内 `[y/N]` 警告）。已有工作目录直接传给 `make` 或 `analyze`。在 `CHANGELOG.zh-CN.md`、`USER_GUIDE.md`、`CONFIGURATION.md` 中同步记录旧 `--workdir` 与 `--out` 的迁移说明。
 - 补齐 `-y/--yes` 与全局 `-q/--quiet`。
-- **验收测试**覆盖交互终端确认、非交互场景不阻塞、`--json`、显式根目录覆盖、默认输出落在源目录内的提醒，以及父目录不可写报错。`--work-root` 指向素材目录时，素材发现会排除索引目录。
+- **验收测试**覆盖交互终端确认、非交互场景不阻塞、`--json`、显式根目录覆盖、默认输出落在源目录内的提醒，以及父目录不可写报错。`--workspace` 指向素材目录时，素材发现会排除索引目录。
 
 ### 阶段 B —— MVP 1：`reachreel scan`（Tier 0 + Tier 1 + `review.html`）
 
@@ -321,6 +328,7 @@ reachreel pick <catalog_dir> \
 
 - 实现结构化筛选、预设切换（`broll` / `vlog` / `all`）、`--theme` 检索与可选 `--rerank`、`selections/*.json`、`--symlink-to` / `--copy-to` 含离线重连，以及对接剪辑包导出。
 - **验收**：单元与集成测试验证 `pick` 全程不重解码视频、断开外置盘后可离线选片、重新挂载后正确重连并产出可用的软链/复制目录与剪辑素材包。
+- 批量交接测试覆盖已保存选片重连、按区间分别渲染、逐条报告失败和重试时复用已完成的任务。
 
 ### 阶段 D —— 后续演进
 

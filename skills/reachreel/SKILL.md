@@ -33,7 +33,7 @@ Before running any heavy stage (VLM, TTS, Whisper, or FFmpeg render):
 
 3. **Dry-run before executing** (especially on new videos or option changes):
    ```bash
-   reachreel run <video> --work-root <root> --dry-run --json
+   reachreel make <video> --workspace <root> --dry-run --json
    ```
    Verify detected resolution/orientation, chosen models/voice, stage plan, and cache reuse.
 
@@ -41,11 +41,11 @@ Before running any heavy stage (VLM, TTS, Whisper, or FFmpeg render):
 
 ### Workflow A: Full end-to-end narration
 
-Use `--work-root` to choose the parent directory for a new job. Save the returned `workdir` for later commands.
+Use `--workspace` to choose the parent directory for a new job. Save the returned `workdir` for later commands.
 
 ```bash
-reachreel run <video> \
-  --work-root <root> \
+reachreel make <video> \
+  --workspace <root> \
   --language zh \
   --subtitle-preset douyin \
   --json
@@ -64,15 +64,15 @@ Inspect the returned JSON:
 
 1. Generate scenes and initial script:
    ```bash
-   reachreel run <video> --work-root <root> --review-script --json
+   reachreel make <video> --workspace <root> --review-script --json
    ```
 2. Treat the returned `workdir` as `<dir>`. Read `<dir>/script.md` (human-readable preview with scene evidence and estimated timings) and `<dir>/scenes.json` (per-scene timestamps, visual summaries, and extracted keyframe paths).
 3. Edit `<dir>/script.json` directly (e.g., refine `segments[].text`, adjust `tts_speed`, or set per-segment `voice` / `instruct` for Qwen3). See [references/artifacts-and-schemas.md](references/artifacts-and-schemas.md) for the exact editable schema.
 4. Resume downstream stages without re-running VLM or overwriting your edits:
    ```bash
-   reachreel resume <dir> --json
+   reachreel make <dir> --json
    ```
-   - To explicitly rerun selected stages, use `reachreel run <dir> --only voiceover,subtitles,mix,render,qa --json`.
+   - To explicitly rerun selected stages, use `reachreel make <dir> --only voiceover,subtitles,mix,render,qa --json`.
    - ReachReel detects manual edits via `generation.segments_key` and preserves them on resume.
    - Avoid `--rebuild` or `reachreel script <dir>` unless you intentionally want the LLM to overwrite `script.json`.
 

@@ -107,7 +107,7 @@ class QATests(unittest.TestCase):
         for command in ("script", "voiceover", "subtitle", "mix", "render", "check-video", "licenses"):
             args = parser.parse_args([command, "/tmp/workdir"])
             self.assertEqual(args.command, command)
-        args = parser.parse_args(["run", "/tmp/video.mp4", "--skip-video-check", "--fail-on-warning"])
+        args = parser.parse_args(["make", "/tmp/video.mp4", "--skip-video-check", "--fail-on-warning"])
         self.assertTrue(args.skip_video_check)
         self.assertTrue(args.fail_on_warning)
 
@@ -137,10 +137,10 @@ class QATests(unittest.TestCase):
         clean = parser.parse_args(["cache", "clean", "--dry-run"])
         self.assertEqual(clean.cache_command, "clean")
         self.assertTrue(clean.dry_run)
-        args = parser.parse_args(["--no-cache", "run", "/tmp/video.mp4"])
+        args = parser.parse_args(["--no-cache", "make", "/tmp/video.mp4"])
         self.assertTrue(args.no_cache)
         preset = parser.parse_args(
-            ["run", "/tmp/video.mp4", "--subtitle-preset", "douyin"]
+            ["make", "/tmp/video.mp4", "--subtitle-preset", "douyin"]
         )
         self.assertEqual(preset.subtitle_preset, "douyin")
         self.assertTrue(parser.parse_args(["doctor", "--json"]).json)
@@ -150,9 +150,9 @@ class QATests(unittest.TestCase):
         self.assertEqual(doc_en.content_language, "en")
         self.assertEqual(doc_en.voice_language, "en-GB")
         self.assertEqual(doc_en.voice, "bf_emma")
-        run_en = parser.parse_args(["run", "/tmp/video.mp4", "--content-language", "en"])
+        run_en = parser.parse_args(["make", "/tmp/video.mp4", "--content-language", "en"])
         self.assertEqual(run_en.content_language, "en")
-        review = parser.parse_args(["run", "/tmp/video.mp4", "--review-script"])
+        review = parser.parse_args(["make", "/tmp/video.mp4", "--review-script"])
         self.assertTrue(review.review_script)
         mix = parser.parse_args(["mix", "/tmp/workdir", "--background-music-fade-out", "3"])
         self.assertEqual(mix.background_music_fade_out, 3.0)
@@ -250,7 +250,7 @@ class QATests(unittest.TestCase):
 
     def test_run_dry_run_and_only_flags(self):
         args = build_parser().parse_args(
-            ["run", "/tmp/video.mp4", "--dry-run", "--only", "vlm,script"]
+            ["make", "/tmp/video.mp4", "--dry-run", "--only", "vlm,script"]
         )
         self.assertTrue(args.dry_run)
         self.assertEqual(args.only, "vlm,script")

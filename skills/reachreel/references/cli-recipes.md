@@ -19,8 +19,8 @@ reachreel voices --json
 ## 2. Chinese portrait short video (Douyin / Reels / Shorts)
 
 ```bash
-reachreel run video.mp4 \
-  --work-root output/clip_zh \
+reachreel make video.mp4 \
+  --workspace output/clip_zh \
   --language zh \
   --narration-preset oral \
   --video-context "Weekend indoor ski session in Shanghai" \
@@ -31,8 +31,8 @@ reachreel run video.mp4 \
 ## 3. English landscape narration
 
 ```bash
-reachreel run video.mp4 \
-  --work-root output/clip_en \
+reachreel make video.mp4 \
+  --workspace output/clip_en \
   --language en \
   --voice-engine kokoro \
   --voice af_heart \
@@ -40,14 +40,14 @@ reachreel run video.mp4 \
   --json
 
 # Use a Chinese interface and British English voiceover for an English video
-reachreel run video.mp4 --language en --ui-language zh --voice-language en-GB
+reachreel make video.mp4 --language en --ui-language zh --voice-language en-GB
 ```
 
 ## 4. Qwen3-TTS CustomVoice with delivery instruction
 
 ```bash
-reachreel run video.mp4 \
-  --work-root output/clip_qwen3 \
+reachreel make video.mp4 \
+  --workspace output/clip_qwen3 \
   --voice-engine qwen3 \
   --voice Serena \
   --voice-instructions "Warm, natural, relaxed storytelling tone" \
@@ -57,8 +57,8 @@ reachreel run video.mp4 \
 ## 5. Qwen3-TTS voice cloning
 
 ```bash
-reachreel run video.mp4 \
-  --work-root output/clip_clone \
+reachreel make video.mp4 \
+  --workspace output/clip_clone \
   --voice-engine qwen3 \
   --voice-reference-audio /path/to/ref_5s.wav \
   --voice-reference-text "Exact transcript of the reference audio clip." \
@@ -69,25 +69,42 @@ reachreel run video.mp4 \
 
 ```bash
 # Step 1: Stop after script generation (writes scenes.json, script.json, script.md)
-reachreel run video.mp4 \
-  --work-root output/clip_edit \
+result=$(reachreel make video.mp4 \
+  --workspace output/clip_edit \
   --video-context "Context about the location and people" \
   --review-script \
-  --json
+  --json)
 
-# Step 2: Set workdir to the returned workdir value, then edit its script.json
-workdir=output/clip_edit/video_20261203_090000
+# Step 2: Read the job path from the response, then edit "$workdir/script.json"
+workdir=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["workdir"])' <<< "$result")
 
 # Step 3: Check what is pending/stale
 reachreel status "$workdir" --json
 
 # Step 4: Resume all remaining stages (TTS through QA) in one command
-reachreel resume "$workdir" --json
+reachreel make "$workdir" --json
 ```
 
-## 7. Targeted stage reruns on an existing workdir
+## 7. Produce a folder or saved selection
 
-Replace `output/clip_zh` in the remaining examples with your existing job directory.
+Set `selection` to the `output` path returned by `reachreel pick --json` for the saved-selection commands.
+
+```bash
+# Generate one narrated video per source clip in a folder
+reachreel make videos --workspace output --json
+
+# Produce the clips and source ranges in a saved selection
+reachreel make "$selection" --workspace output --dry-run --json
+reachreel make "$selection" --workspace output --json
+```
+
+To keep only the clips checked on the review page, use the production command copied from that page, which includes `--keep-clips`.
+
+The batch writes `batch.json` under `output/batches/`. Use its `items` to find each status, job directory, finished video, or error. A dry run previews the batch without writing the report. Rerun the same command to retry failed or incomplete jobs and reuse completed videos.
+
+## 8. Targeted stage reruns on an existing workdir
+
+Replace `output/clip_zh` in the remaining examples with the `workdir` returned for your job.
 
 ```bash
 # Change voice only -> rebuild TTS, subtitles, mix, render, QA
@@ -114,7 +131,7 @@ reachreel render output/clip_zh --subtitle-mode selectable
 reachreel render output/clip_zh --subtitle-mode always-on --subtitle-style background
 ```
 
-## 8. Export for external NLE & license check
+## 9. Export for external NLE & license check
 
 ```bash
 # Export H.264 MP4 editing bundle (default: <workdir>/edit)
@@ -141,7 +158,7 @@ reachreel import output/clip_zh --cut-list saved-cuts.json --dry-run
 reachreel licenses output/clip_zh
 ```
 
-## 9. Shared cache management
+## 10. Shared cache management
 
 ```bash
 reachreel cache info

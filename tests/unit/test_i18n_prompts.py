@@ -45,9 +45,9 @@ class I18nPromptTests(unittest.TestCase):
 
     def test_ui_language_switch(self):
         set_language("zh-CN")
-        self.assertEqual(t("cli.run"), "完整跑一遍")
+        self.assertEqual(t("cli.run"), "扫描素材文件夹、自动挑片，并逐条制作成片")
         set_language("en")
-        self.assertEqual(t("cli.run"), "Run the full pipeline")
+        self.assertEqual(t("cli.run"), "Scan a footage folder, pick clips, and make videos automatically")
 
     def test_settings_normalize_languages(self):
         settings = Settings.load(

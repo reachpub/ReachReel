@@ -33,13 +33,38 @@ class OutputDirectoryTests(unittest.TestCase):
     def cli(self, *options: str) -> int:
         return main(["--ui-language", "en", "analyze", str(self.video), *options])
 
-    def test_work_root_override_uses_settings_string_type(self) -> None:
-        args = build_parser().parse_args(["run", str(self.video), "--work-root", "parent"])
-        self.assertEqual(_settings(args).work_root, "parent")
+    def test_workspace_override_uses_settings_string_type(self) -> None:
+        args = build_parser().parse_args(["make", str(self.video), "--workspace", "parent"])
+        self.assertEqual(_settings(args).workspace, "parent")
+
+    def test_workspace_is_the_public_option_and_config_key(self) -> None:
+        config = self.cwd / "config.toml"
+        config.write_text('workspace = "new folder"\n', encoding="utf-8")
+        self.assertEqual(self.cli("--config", str(config), "--json"), 0)
+        self.assertEqual(Path(json.loads(self.stdout.getvalue())["workdir"]).parent, self.cwd / "new folder")
+        self.stdout.seek(0)
+        self.stdout.truncate(0)
+        with self.assertRaises(SystemExit):
+            main(["--ui-language", "en", "make", "--help"])
+        self.assertIn("--workspace", self.stdout.getvalue())
+        self.assertNotIn("--work-root", self.stdout.getvalue())
+
+    def test_legacy_workspace_config_preserves_the_output_location(self) -> None:
+        config = self.cwd / "settings" / "config.toml"
+        config.parent.mkdir()
+        for contents, folder in (
+            ('work_root = "original folder"\n', "original folder"),
+            ('work_root = "original folder"\nworkspace = "new folder"\n', "new folder"),
+        ):
+            with self.subTest(folder=folder), redirect_stdout(io.StringIO()) as stdout:
+                config.write_text(contents, encoding="utf-8")
+                self.assertEqual(self.cli("--config", str(config), "--json"), 0)
+                self.assertEqual(Path(json.loads(stdout.getvalue())["workdir"]).parent, config.parent / folder)
+        self.answer.assert_not_called()
 
     def test_entry_commands_reject_exact_destination_flags(self) -> None:
         parser = build_parser()
-        for command in ("run", "analyze", "scan"):
+        for command in ("make", "analyze", "scan"):
             for option in ("--out", "--workdir"):
                 with self.subTest(command=command, option=option), self.assertRaises(SystemExit) as result:
                     parser.parse_args([command, str(self.video), option, "exact"])
@@ -62,17 +87,39 @@ class OutputDirectoryTests(unittest.TestCase):
         self.assertEqual(status, 0, self.stderr.getvalue())
         self.assertEqual(Path(self.stdout.getvalue().strip()), job / "scenes.json")
         with patch("reachreel.cli.main.Pipeline.run", return_value=job / "script.json") as run:
-            self.assertEqual(main(["run", str(job), "--only", "script"]), 0)
+            self.assertEqual(main(["make", str(job), "--only", "script"]), 0)
         self.assertEqual(run.call_args.kwargs["only"], ["script"])
         self.assertEqual(Path(self.stdout.getvalue().splitlines()[-1]), job / "script.json")
         self.assertFalse((self.cwd / "output").exists())
         self.answer.assert_not_called()
 
+    def test_existing_jobs_keep_saved_settings_until_a_config_is_passed(self) -> None:
+        installed_module = self.cwd / "src/reachreel/cli/main.py"
+        installed_module.parent.mkdir(parents=True)
+        (self.cwd / "install.sh").touch()
+        config = self.cwd / "config.toml"
+        config.write_text('content_language = "zh"\n', encoding="utf-8")
+        job = self.cwd / "existing"
+        job.mkdir()
+        (job / "manifest.json").write_text(json.dumps({
+            "video": {"path": str(self.video)},
+            "settings_snapshot": {"content_language": "en"},
+        }), encoding="utf-8")
+        info = VideoInfo(str(self.video), 1.0, 720, 480, 30.0, False)
+        with (
+            patch("reachreel.cli.main.__file__", str(installed_module)),
+            patch("reachreel.pipeline.orchestrator.probe_video", return_value=info),
+        ):
+            for options, language in (([], "en"), (["--config", str(config)], "zh")):
+                with self.subTest(language=language), redirect_stdout(io.StringIO()) as stdout:
+                    self.assertEqual(main(["make", str(job), "--dry-run", "--json", *options]), 0)
+                    self.assertEqual(json.loads(stdout.getvalue())["language"]["content"], language)
+
     def test_first_run_with_missing_scenes_suggests_analysis_from_video(self) -> None:
-        self.assertEqual(main(["--ui-language", "en", "run", str(self.video), "--work-root", "root",
+        self.assertEqual(main(["--ui-language", "en", "make", str(self.video), "--workspace", "root",
                                "--only", "script", "--json"]), 1)
         result = json.loads(self.stdout.getvalue())
-        self.assertIn(f"reachreel analyze {self.video} --work-root {self.cwd / 'root'}", result["error"])
+        self.assertIn(f"reachreel analyze {self.video} --workspace {self.cwd / 'root'}", result["error"])
 
     def test_automatic_directory_cannot_reuse_a_different_video(self) -> None:
         workdir = self.cwd / "parent" / "clip_20261203_123456"
@@ -82,7 +129,7 @@ class OutputDirectoryTests(unittest.TestCase):
             patch("reachreel.cli.main.Pipeline.default_workdir_name", return_value=workdir.name),
             self.assertRaises(SystemExit) as result,
         ):
-            self.cli("--work-root", "parent")
+            self.cli("--workspace", "parent")
         self.assertEqual(result.exception.code, 2)
         self.assertIn("different video", self.stderr.getvalue())
         self.answer.assert_not_called()
@@ -90,11 +137,24 @@ class OutputDirectoryTests(unittest.TestCase):
     def test_dry_run_preserves_the_filesystem(self) -> None:
         info = VideoInfo(str(self.video), 1.0, 720, 480, 30.0, False)
         with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info):
-            rc = main(["run", str(self.video), "--dry-run", "--only", "probe", "--json"])
+            rc = main(["make", str(self.video), "--dry-run", "--only", "probe", "--json"])
         self.assertEqual(rc, 0)
         self.assertTrue(json.loads(self.stdout.getvalue())["dry_run"])
         self.assertFalse((self.cwd / "output").exists())
         self.answer.assert_not_called()
+
+    def test_make_uses_a_stable_job_for_the_same_video_and_settings(self) -> None:
+        info = VideoInfo(str(self.video), 1.0, 720, 480, 30.0, False)
+        plans = []
+        with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info):
+            for options in ([], [], ["--language", "en"]):
+                with redirect_stdout(io.StringIO()) as stdout:
+                    result = main(["make", str(self.video), "--dry-run", "--json", *options])
+                self.assertEqual(result, 0, stdout.getvalue())
+                plans.append(json.loads(stdout.getvalue()))
+        self.assertEqual(plans[0]["workdir"], plans[1]["workdir"])
+        self.assertNotEqual(plans[0]["workdir"], plans[2]["workdir"])
+        self.assertFalse(Path(plans[0]["workdir"]).exists())
 
     def test_tty_default_prints_paths_and_quiet_still_confirms(self) -> None:
         self.assertEqual(self.cli("-q"), 0)
@@ -137,16 +197,16 @@ class OutputDirectoryTests(unittest.TestCase):
         self.assertEqual(self.cli("-y"), 0)
         self.answer.assert_not_called()
 
-    def test_work_root_selects_the_parent_without_a_prompt(self) -> None:
-        self.assertEqual(self.cli("--work-root", "root"), 0)
+    def test_workspace_selects_the_parent_without_a_prompt(self) -> None:
+        self.assertEqual(self.cli("--workspace", "root"), 0)
         job = Path(self.stdout.getvalue().strip()).parent
         self.assertEqual(job.parent, self.cwd / "root")
         self.assertRegex(job.name, r"^clip_\d{8}_\d{6}$")
         self.answer.assert_not_called()
 
-    def test_explicit_work_root_even_with_builtin_value(self) -> None:
+    def test_explicit_workspace_even_with_builtin_value(self) -> None:
         config = self.cwd / "config.toml"
-        config.write_text('work_root = "output"\n', encoding="utf-8")
+        config.write_text('workspace = "output"\n', encoding="utf-8")
         self.assertEqual(self.cli("--config", str(config)), 0)
         self.answer.assert_not_called()
         config.write_text('content_language = "en"\n', encoding="utf-8")
@@ -158,9 +218,9 @@ class OutputDirectoryTests(unittest.TestCase):
         locked.mkdir(mode=0o500)
         self.addCleanup(locked.chmod, 0o700)
         with self.assertRaises(SystemExit) as result:
-            self.cli("--work-root", str(locked / "new"))
+            self.cli("--workspace", str(locked / "new"))
         self.assertEqual(result.exception.code, 2)
-        self.assertIn("--work-root", self.stderr.getvalue())
+        self.assertIn("--workspace", self.stderr.getvalue())
         self.assertIn("not writable", self.stderr.getvalue())
         self.answer.assert_not_called()
         self.analyze.assert_not_called()

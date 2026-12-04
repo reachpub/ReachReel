@@ -796,7 +796,7 @@ class ImportAndTunePipelineTest(unittest.TestCase):
     def test_cli_wiring_edit_import_resume_export(self) -> None:
         parser = build_parser()
         # resume now accepts subtitle layout options (zero-overlap global path).
-        res_args = parser.parse_args(["resume", "output/job", "--subtitle-size", "52"])
+        res_args = parser.parse_args(["make", "output/job", "--subtitle-size", "52"])
         self.assertEqual(res_args.subtitle_size, 52)
         exp_args = parser.parse_args(["export", "output/job", "--split-narration"])
         self.assertTrue(exp_args.split_narration)
@@ -854,7 +854,7 @@ class ImportAndTunePipelineTest(unittest.TestCase):
             self.assertEqual(code2, 0)
             payload2 = json.loads(buf2.getvalue())
             self.assertTrue(payload2["dry_run"])
-            self.assertNotIn("resume", payload2)
+            self.assertNotIn("apply", payload2)
             self.assertEqual(payload2["affected_stages"], ["render", "qa"])
             self.assertEqual((workdir / "subtitles.srt").read_bytes(), saved_srt)
 

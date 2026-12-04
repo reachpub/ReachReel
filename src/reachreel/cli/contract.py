@@ -72,11 +72,11 @@ def _analysis_workflow() -> dict[str, Any]:
     return {
         "sequence": [
             "analyze", "evidence", "script", "measure_narration", "suggest_cuts",
-            "review_cut", "preview_selection", "accept_selection", "resume", "qa", "review_rendered_cuts",
+            "review_cut", "preview_selection", "accept_selection", "make", "qa", "review_rendered_cuts",
         ],
         "steps": {
             "analyze": {
-                "argv": ["analyze", "<video>", "--work-root", "<work_root>", "--json"],
+                "argv": ["analyze", "<video>", "--workspace", "<workspace>", "--json"],
                 "writes_workdir": True,
                 "workdir_field": "workdir",
                 "json_fields": ["workdir", "output", "quality_flags"],
@@ -126,8 +126,8 @@ def _analysis_workflow() -> dict[str, Any]:
                 "writes_workdir": True,
                 "json_fields": ["accepted_cut_ids", "cuts", "next_stage", "can_apply", "narration_timing"],
             },
-            "resume": {
-                "argv": ["resume", "<workdir>", "--subtitle-timing", "segments", "--skip-video-check", "--json"],
+            "make": {
+                "argv": ["make", "<workdir>", "--subtitle-timing", "segments", "--skip-video-check", "--json"],
                 "writes_workdir": True,
                 "json_fields": ["output", "stages_executed"],
             },

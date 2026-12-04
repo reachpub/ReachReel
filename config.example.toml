@@ -85,7 +85,7 @@ audio_bitrate = "192k"
 output_height = 0   # 0 = keep source resolution; 1080 is recommended for 4K sources
 output_fps = 0      # 0 = keep source fps; 30 is recommended for 4K60 sources
 burn_subtitles = true # true: always visible, false: selectable in the player
-work_root = "output"
+workspace = "output"
 
 # Shared cache across work directories. Empty cache_dir = platform cache dir
 # (macOS: ~/Library/Caches/reachreel; legacy ~/.cache/reachreel is reused if present).

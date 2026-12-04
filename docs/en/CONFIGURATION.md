@@ -6,21 +6,28 @@ This document lists every `config.toml` field, default value, environment variab
 
 ---
 
+<a name="config-loading"></a>
+
 ## 1. How configuration is loaded
 
-```bash
-cp config.example.toml config.toml
-reachreel run video.mp4 --config config.toml
-```
+`./install.sh` saves your settings as `config.toml` in the ReachReel installation folder. New jobs load this file automatically, even when you invoke ReachReel from another folder. If you install from a source checkout in editable mode, you can copy `config.example.toml` to `config.toml` in that checkout. Wheel installs, including `uv tool install`, use built-in defaults unless you pass `--config FILE`.
 
-Pass `--config` to load a `config.toml` file. Without it, a new job starts from built-in defaults. An existing job also uses the settings saved in its work directory.
+Existing jobs continue to use the settings saved in their work directories. Use `--config FILE` to choose another file for a new job or to override settings for an existing job.
+
+The installer asks where to save scans, jobs, and finished videos. Press Enter for `output` inside the installation folder. To change the default later, edit `workspace` in `config.toml`. For one command, pass `--workspace DIR`.
+
+When upgrading, rename `work_root` to `workspace` in `config.toml`. ReachReel still reads `work_root` if the file has no `workspace` key.
+
+```bash
+reachreel make video.mp4 --config alternate.toml
+```
 
 ### Precedence
 
 From lowest to highest:
 
 1. Built-in defaults.
-2. Saved work directory settings, when present.
+2. The installation's `config.toml` for new jobs started without `--config`. For existing jobs, the settings saved in the work directory.
 3. Keys explicitly set in the file passed with `--config`.
 4. Environment variables (`REACHREEL_*`).
 5. Command-line options.
@@ -29,11 +36,11 @@ The work directory snapshot saves the Ollama host, port, and proxy path. URL use
 
 ### Path resolution
 
-- In `config.toml`, relative `bgm_dir`, `bgm_file`, and `work_root` values resolve relative to the **directory containing the config file**.
+- In `config.toml`, relative `bgm_dir`, `bgm_file`, and `workspace` values resolve relative to the **directory containing the config file**.
 - Paths passed on the command line resolve relative to the **current working directory**.
 - `~` expands to your home directory.
 
-For `run`, `analyze`, and `scan`, an explicit `work_root` such as `work_root = "output"` selects the parent of the automatically named work directory and skips the default output confirmation. Override it for one invocation with `--work-root DIR`.
+For `make`, `analyze`, `scan`, and `run`, setting `workspace` in the loaded configuration selects the output parent and skips the default output confirmation. Override it for one invocation with `--workspace DIR`.
 
 ---
 
@@ -57,7 +64,7 @@ output_fps = 30
 | `ui_language` | `en` | Interface language (`en` or `zh-CN`), overridden by `--ui-language` | `--ui-language` |
 | `content_language` | `zh` | Narration and subtitle text (`zh` or `en`), overridden by `--content-language`; selects `prompts/<lang>/` | `--content-language` |
 
-On `run` and other commands that offer it, `--language` sets the interface and content language and makes voiceover follow the content language. `--ui-language`, `--content-language`, and `--voice-language` can override their own settings. For example, `--language en --ui-language zh` uses a Chinese interface for an English video. Pass `--voice-language ""` to clear a saved or configured voiceover language. When the effective voiceover language changes, an incompatible Kokoro voice from an earlier settings layer gives way to the default voice for that language.
+On `make` and other commands that offer it, `--language` sets the interface and content language and makes voiceover follow the content language. `--ui-language`, `--content-language`, and `--voice-language` can override their own settings. For example, `--language en --ui-language zh` uses a Chinese interface for an English video. Pass `--voice-language ""` to clear a saved or configured voiceover language. When the effective voiceover language changes, an incompatible Kokoro voice from an earlier settings layer gives way to the default voice for that language.
 
 ---
 
@@ -70,7 +77,7 @@ On `run` and other commands that offer it, `--language` sets the interface and c
 | `llm_model` | `qwen3:30b-instruct` | Script-writing model; `qwen3.5:9b` and `qwen3:8b` are alternatives | `--llm-model` |
 | `vlm_workers` | `2` | VLM concurrency; higher is faster but uses more memory | `--vlm-workers` |
 | `vlm_frames_per_scene` | `3` | Number of keyframes extracted per scene | `--vlm-frames` |
-| `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `run` to specify the check explicitly. | `--cut-completion` |
+| `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `make` to specify the check explicitly. | `--cut-completion` |
 | `vlm_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory | — |
 | `vlm_frame_dedup` | `4.0` | Frames whose 16x16 grayscale difference from the previous kept frame is below this are dropped before the VLM call; `0` disables it and sends every frame | `--vlm-dedup` |
 | `llm_temperature` | `0.6` | Script-writing temperature; lower is steadier, higher is more varied | — |
@@ -85,7 +92,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --work-root output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 Verify the effective context and model memory with `ollama ps` during analysis. Compare labeled occurrences, subject attribution, unsupported claims, and cuts against a separate work directory using the base model. Omit the model override on the next job to use the configured model again. [Ollama Modelfile reference](https://docs.ollama.com/modelfile)
@@ -200,7 +207,7 @@ Kokoro English voices (requires `uv pip install 'reachreel[tts-en]'` and `python
 
 ### Advanced voiceover settings
 
-Use these options with `run` or `voiceover` to override the corresponding configuration fields for one command.
+Use these options with `make` or `voiceover` to override the corresponding configuration fields for one command.
 
 | Option | Configuration field | What it does |
 |---|---|---|
@@ -213,19 +220,19 @@ To make the voice lower and slightly louder in an existing job, regenerate the v
 
 ```bash
 reachreel voiceover output/my-job --voice-pitch -1.5 --voice-volume 1.15
-reachreel resume output/my-job
+reachreel make output/my-job
 ```
 
 To use a recording as a voice sample, check the file with `doctor`, then give Qwen3 the recording and the words spoken in it. Replace the example path and text with your own.
 
 ```bash
 reachreel doctor --language en --voice-engine qwen3 --voice-reference-audio "./voice-sample.wav"
-reachreel run video.mp4 --language en --voice-engine qwen3 \
+reachreel make video.mp4 --language en --voice-engine qwen3 \
   --voice-reference-audio "./voice-sample.wav" \
   --voice-reference-text "This is my reference recording."
 ```
 
-Sampling options such as `--tts-temperature`, `--tts-top-p`, `--tts-top-k`, `--tts-repetition-penalty`, and `--tts-seed` appear under **Advanced voiceover settings** in `run --help` and `voiceover --help`.
+Sampling options such as `--tts-temperature`, `--tts-top-p`, `--tts-top-k`, `--tts-repetition-penalty`, and `--tts-seed` appear under **Advanced voiceover settings** in `make --help` and `voiceover --help`.
 
 ---
 
@@ -353,7 +360,7 @@ ambient_duck_db = -8.0
 | `preset` | `medium` | x264 preset: `veryfast` / `fast` / `medium` / `slow` | — |
 | `audio_bitrate` | `192k` | AAC bitrate | — |
 | `burn_subtitles` | `true` | `true` puts subtitles on the video. `false` lets viewers turn them on or off. The corresponding CLI values are `--subtitle-mode always-on` and `--subtitle-mode selectable` | `--subtitle-mode` |
-| `work_root` | `output` | Default work directory root | `--work-root` |
+| `workspace` | `output` | Folder for catalogs, job folders, and finished videos | `--workspace` |
 | `cache_enabled` | `true` | Reuse VLM analysis and TTS audio across work directories | `--no-cache` |
 | `cache_dir` | `""` | Shared cache root; empty means the platform cache dir (`~/Library/Caches/reachreel` on macOS, legacy `~/.cache/reachreel` reused if present) | `--cache-dir` |
 
@@ -384,7 +391,7 @@ subtitle_margin_v = 220
 
 ## 10. QA thresholds
 
-QA thresholds can be overridden in the config file with the `[qa]` table. Both `reachreel run` and `reachreel check-video --config` read it; `qa.json` records the thresholds actually used for that run.
+QA thresholds can be overridden in the config file with the `[qa]` table. Both `reachreel make` and `reachreel check-video --config` read it; `qa.json` records the thresholds actually used for that run.
 
 ```toml
 [qa]
@@ -441,7 +448,7 @@ Example:
 ```bash
 export REACHREEL_OLLAMA_URL=http://127.0.0.1:11434
 export REACHREEL_VLM_MODEL=qwen3-vl:4b-instruct
-reachreel run video.mp4
+reachreel make video.mp4
 ```
 
 ---
@@ -524,7 +531,7 @@ crf = 20
 preset = "medium"
 audio_bitrate = "192k"
 burn_subtitles = true
-work_root = "output"
+workspace = "output"
 cache_enabled = true
 cache_dir = ""
 

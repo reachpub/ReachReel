@@ -772,7 +772,7 @@ def replay(spec, folder: Path, *, package_root: Path) -> None:
     env = {"PYTHONPATH": pythonpath, "PYTHONDONTWRITEBYTECODE": "1"}
     stages = {}
     required = _stages_for(spec)
-    stage_args = {"analyze": ["analyze", str(spec["source"]), "--work-root", str(folder)]}
+    stage_args = {"analyze": ["analyze", str(spec["source"]), "--workspace", str(folder)]}
     if "preview" in required:
         stage_args["analyze"].append("--suggest-cuts")
     progress = folder / "stages.json"

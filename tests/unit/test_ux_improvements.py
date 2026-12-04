@@ -152,7 +152,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             ("--original-audio-volume", "--ambient-volume", "0.2", "ambient_volume", 0.2),
             ("--original-audio-reduction", "--ambient-duck-db", "-12", "ambient_duck_db", -12.0),
         )
-        for command in ("run", "resume", "mix"):
+        for command in ("make", "mix"):
             base = [command, "job"]
             for new, old, raw, key, expected in options:
                 with self.subTest(command=command, option=new):
@@ -169,7 +169,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_skip_video_check_uses_the_same_name_across_commands(self) -> None:
         parser = build_parser()
-        for command in ("run", "resume", "edit", "import"):
+        for command in ("make", "edit", "import"):
             with self.subTest(command=command):
                 self.assertTrue(parser.parse_args([command, "job", "--skip-video-check"]).skip_video_check)
                 with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
@@ -180,8 +180,8 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
         parser = build_parser()
         self.assertTrue(parser.parse_args(["studio", "--open"]).open)
         self.assertEqual(parser.parse_args(["prepare-post", "job"]).workdir, Path("job"))
-        self.assertTrue(parser.parse_args(["run", "video.mp4", "--prepare-post"]).prepare_post)
-        for command in ("check-video", "run", "resume", "edit", "import"):
+        self.assertTrue(parser.parse_args(["make", "video.mp4", "--prepare-post"]).prepare_post)
+        for command in ("check-video", "make", "edit", "import"):
             with self.subTest(command=command):
                 self.assertTrue(parser.parse_args([command, "job", "--fail-on-warning"]).fail_on_warning)
         for argv in (
@@ -189,8 +189,8 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             ["serve"],
             ["package", "job"],
             ["check-video", "job", "--strict"],
-            ["run", "video.mp4", "--package"],
-            ["run", "video.mp4", "--qa-strict"],
+            ["make", "video.mp4", "--package"],
+            ["make", "video.mp4", "--qa-strict"],
         ):
             with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
                 parser.parse_args(argv)
@@ -219,7 +219,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
         parser = build_parser()
         for tag, ui, voice in (("en", "en", "en-US"), ("zh", "zh-CN", "zh-CN")):
             with self.subTest(tag=tag):
-                args = parser.parse_args(["run", "video.mp4", "--language", tag])
+                args = parser.parse_args(["make", "video.mp4", "--language", tag])
                 settings = Settings.load(
                     overrides=_overrides(args),
                     inherited={"content_language": "en", "tts_language": "en-GB"},
@@ -236,7 +236,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             (["--voice-language", "en-GB"], ("en", "en", "en-GB")),
         ):
             with self.subTest(options=options):
-                args = parser.parse_args([*options, "run", "video.mp4", "--language=en"])
+                args = parser.parse_args([*options, "make", "video.mp4", "--language=en"])
                 settings = Settings.load(overrides=_overrides(args))
                 self.assertEqual((settings.ui_language, settings.content_language, settings.tts_language),
                                  expected)
@@ -246,7 +246,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             config = Path(tmp) / "settings.toml"
             config.write_text('voice = "zf_xiaoxiao"\n', encoding="utf-8")
-            args = parser.parse_args(["run", "video.mp4", "--language", "en"])
+            args = parser.parse_args(["make", "video.mp4", "--language", "en"])
             settings = Settings.load(config, _overrides(args))
             self.assertEqual(settings.voice, "")
             self.assertEqual(settings.resolved_voice(), "af_heart")
@@ -296,9 +296,9 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_language_flags_localize_help_before_argparse_exits(self) -> None:
         for argv, expected in (
-            (["--language=zh", "run", "--help"], "zh-CN"),
-            (["run", "--language", "en", "--ui-language=zh-CN", "--help"], "zh-CN"),
-            (["--ui-language", "zh", "run", "--ui-language", "en", "--help"], "en"),
+            (["--language=zh", "make", "--help"], "zh-CN"),
+            (["make", "--language", "en", "--ui-language=zh-CN", "--help"], "zh-CN"),
+            (["--ui-language", "zh", "make", "--ui-language", "en", "--help"], "en"),
         ):
             with self.subTest(argv=argv), redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as result:
                 main(argv)
@@ -312,7 +312,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             ["doctor", "--lang=en"],
             ["cache", "info", "--lang", "en"],
             ["doctor", "--tts-language", "en-GB"],
-            ["run", "video.mp4", "--language", "en-GB"],
+            ["make", "video.mp4", "--language", "en-GB"],
         ):
             with self.subTest(argv=argv), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as result:
                 parser.parse_args(argv)
@@ -356,7 +356,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
     def test_global_flags_accepted_after_subcommand(self) -> None:
         parser = build_parser()
         args = parser.parse_args([
-            "run", "/tmp/video.mp4", "--ui-language", "zh-CN", "--no-cache",
+            "make", "/tmp/video.mp4", "--ui-language", "zh-CN", "--no-cache",
             "--cache-dir", "/tmp/rr", "--verbose", "--crf", "20",
             "--background-music-volume", "0.25", "--target-lufs", "-16",
         ])
@@ -389,7 +389,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
     def test_voice_engine_option_updates_settings_and_replaces_tts_flag(self) -> None:
         parser = build_parser()
         for invocation in (
-            ["run", "video.mp4"],
+            ["make", "video.mp4"],
             ["voiceover", "output/job"],
             ["doctor"],
             ["voices"],
@@ -407,7 +407,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_voice_controls_apply_to_run_voiceover_and_preview(self) -> None:
         parser = build_parser()
-        for invocation in (["run", "video.mp4"], ["voiceover", "output/job"], ["voices", "--preview", "Serena"]):
+        for invocation in (["make", "video.mp4"], ["voiceover", "output/job"], ["voices", "--preview", "Serena"]):
             with self.subTest(invocation=invocation):
                 args = parser.parse_args([*invocation, "--voice-speed", "0.9", "--voice-instructions", "Warm tone"])
                 settings = Settings.load(overrides=_overrides(args))
@@ -431,7 +431,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             ("--voice-reference-text", "--tts-ref-text", "tts_ref_text", "A recorded line."),
         )
         for invocation, options in (
-            (["run", "video.mp4"], advanced),
+            (["make", "video.mp4"], advanced),
             (["voiceover", "output/job"], advanced),
             (["doctor"], (reference_audio,)),
         ):
@@ -526,7 +526,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_subtitle_mode_and_style_override_saved_preferences(self) -> None:
         parser = build_parser()
-        for command in ("run", "resume", "render"):
+        for command in ("make", "render"):
             with self.subTest(command=command):
                 base = [command, "/tmp/job"]
                 inherited = {"burn_subtitles": False, "subtitle_render": "box"}
@@ -548,12 +548,12 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_new_run_options_use_the_existing_settings(self) -> None:
         parser = build_parser()
-        arguments = describe_cli(parser, "run")["commands"]["run"]["arguments"]
+        arguments = describe_cli(parser, "make")["commands"]["make"]["arguments"]
         flags = {flag for argument in arguments for flag in argument["flags"]}
         self.assertIn("--video-context", flags)
 
         args = parser.parse_args([
-            "run", "clip.mp4", "--video-context", "A trip to the lake", "--narration-style", "Conversational",
+            "make", "clip.mp4", "--video-context", "A trip to the lake", "--narration-style", "Conversational",
             "--narration-preset", "casual", "--narration-amount", "0.4", "--subtitle-timing", "segments",
             "--subtitle-chars-per-line", "14", "--subtitle-margin-bottom", "220",
             "--subtitle-background-padding", "8", "--rebuild", "--redo-scenes-and-script",
@@ -573,13 +573,13 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
     def test_first_batch_rejects_retired_flags(self) -> None:
         parser = build_parser()
         for command, options in (
-            ("run", ("--brief=trip", "--style=casual", "--style-preset=oral", "--density=0.5",
+            ("make", ("--brief=trip", "--style=casual", "--style-preset=oral", "--density=0.5",
                      "--force", "--no-resume", "--asr=none")),
             ("analyze", ("--force",)),
             ("scan", ("--force",)),
             ("prepare-post", ("--brief=trip",)),
             ("subtitle", ("--subtitle-chars=14", "--asr=none")),
-            ("resume", ("--subtitle-chars=14", "--asr=none")),
+            ("make", ("--subtitle-chars=14", "--asr=none")),
             ("render", ("--subtitle-margin-v=36", "--subtitle-box-padding=0")),
             ("import", ("--asr=none",)),
             ("edit", ("--asr=none",)),
@@ -595,7 +595,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
     def test_subtitle_contract_uses_only_the_new_option_names(self) -> None:
         parser = build_parser()
-        for command in ("run", "resume", "render", "subtitle"):
+        for command in ("make", "render", "subtitle"):
             with self.subTest(command=command):
                 arguments = describe_cli(parser, command)["commands"][command]["arguments"]
                 options = {flag: argument for argument in arguments for flag in argument["flags"]}
@@ -627,7 +627,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(workdir),
+                    "make", str(workdir),
                     "--only", "voiceover,subtitles,mix,render,qa", "--json",
                 ])
             self.assertEqual(rc, 0)
@@ -673,7 +673,7 @@ class ResumeAndPortabilityTests(unittest.TestCase):
             _, workdir = _seed_post_script_workdir(Path(tmp))
             report = workdir_status(workdir)
             self.assertEqual(report["pending_stages"], ["tts", "subtitles", "mix", "render", "qa"])
-            self.assertEqual(report["resume_command"], f"reachreel resume {workdir.resolve()}")
+            self.assertEqual(report["resume_command"], f"reachreel make {workdir.resolve()}")
 
     def test_resume_executes_only_pending_stages(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -690,7 +690,7 @@ class ResumeAndPortabilityTests(unittest.TestCase):
                 patch.object(Pipeline, "run", fake_run),
                 redirect_stdout(buf),
             ):
-                rc = main(["resume", str(workdir), "--json"])
+                rc = main(["make", str(workdir), "--json"])
             self.assertEqual(rc, 0)
             self.assertEqual(captured_only, [["tts", "subtitles", "mix", "render", "qa"]])
             payload = json.loads(buf.getvalue())

@@ -114,7 +114,7 @@ Field notes:
 }
 ```
 
-### `reachreel run <video> ... --dry-run --json`
+### `reachreel make <video> ... --dry-run --json`
 
 Returns the planned execution without calling models or creating files:
 - `dry_run`: `true`
@@ -126,7 +126,7 @@ Returns the planned execution without calling models or creating files:
 - `qa`: `enabled`, `strict`
 - `stages`: list of `{stage, action ("run"|"skip"), label, note}`
 
-### `reachreel run <video> ... --json`
+### `reachreel make <video> ... --json`
 
 Returns a summary after execution (exit code `0` on success, `1` on runtime error or QA failure / strict QA warning):
 - On success or QA completion: `ok`, `exit_code`, `dry_run: false`, `workdir`, `video`, `output`, `stages_executed`, `review_script`, `burned_subtitles`, `artifacts`, `quality_flags`, `qa` (full QA report with `exit_code`, or `null`), `next_stage`, `next_command`.

@@ -104,7 +104,7 @@ hint = "Start it with `ollama serve`, or set [llm].base_url"
 ### 3.3 CLI
 
 ```bash
-reachreel run video.mp4 --language en --ui-language zh
+reachreel make video.mp4 --language en --ui-language zh
 reachreel doctor --json          # 结构与语言无关，面板自己渲染
 ```
 

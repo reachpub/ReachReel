@@ -17,8 +17,8 @@ from typing import Any
 
 from .. import __version__
 from ..core.config import CUT_COMPLETIONS, STYLE_PRESETS, Settings
-from ..core.progress import progress
-from ..core.util import LOG, read_json, setup_logging
+from ..core.progress import path_progress, progress
+from ..core.util import LOG, media_filename, read_json, setup_logging, sha1_text
 from ..domain.catalog import DEFECT_FLAGS, PRESETS, PickOptions
 from ..domain.cuts import parse_ranges, parse_timestamp
 from ..i18n import current_language, negotiate_language, set_language, supported_languages, t
@@ -27,9 +27,11 @@ from ..pipeline.orchestrator import (
     MANIFEST_SCHEMA_VERSION,
     STAGE_ORDER,
     Pipeline,
+    affected_stages,
     doctor,
     print_status,
     review_stages,
+    settings_changed_stages,
     stage_name,
     workdir_status,
 )
@@ -38,7 +40,7 @@ from .contract import describe_cli
 _SUBTITLE_MODES = {"always-on": True, "selectable": False}
 _SUBTITLE_TIMING_ENGINES = {"speech": "mlx-whisper", "segments": "none"}
 _CONTENT_LANGUAGES = ("zh", "en")
-_VOICE_LANGUAGE_COMMANDS = {"run", "resume", "voiceover", "doctor", "voices"}
+_VOICE_LANGUAGE_COMMANDS = {"run", "make", "voiceover", "doctor", "voices"}
 _CONTENT_LANGUAGE_COMMANDS = _VOICE_LANGUAGE_COMMANDS | {
     "analyze", "script", "subtitle", "scan", "pick", "prepare-post",
 }
@@ -82,7 +84,7 @@ def _print_cut_suggestions(result: dict[str, Any]) -> None:
 
 
 def _overrides(args: argparse.Namespace) -> dict:
-    work_root = getattr(args, "work_root", None)
+    workspace = getattr(args, "workspace", None)
     language = getattr(args, "language", None)
     return {
         "ui_language": getattr(args, "ui_language", language),
@@ -138,16 +140,31 @@ def _overrides(args: argparse.Namespace) -> dict:
         "ambient_volume": getattr(args, "original_audio_volume", None),
         "ambient_duck_db": getattr(args, "original_audio_reduction", None),
         "target_lufs": getattr(args, "target_lufs", None),
-        "work_root": str(work_root) if work_root is not None else None,
+        "workspace": str(workspace) if workspace is not None else None,
         "burn_subtitles": _SUBTITLE_MODES.get(getattr(args, "subtitle_mode", None)),
         "cache_dir": getattr(args, "cache_dir", None),
         "cache_enabled": False if getattr(args, "no_cache", None) else None,
     }
 
 
+def _installed_config() -> Path | None:
+    """Find the installer's config beside its editable checkout, regardless of cwd."""
+    source = Path(__file__).resolve().parents[2]
+    checkout = source.parent
+    config = checkout / "config.toml"
+    if source.name == "src" and (checkout / "install.sh").is_file() and config.is_file():
+        return config
+    return None
+
+
+def _config_path(args: argparse.Namespace, *, use_installed: bool = False) -> Path | None:
+    if explicit := getattr(args, "config", None):
+        return Path(explicit).expanduser()
+    return _installed_config() if use_installed else None
+
+
 def _settings(args: argparse.Namespace) -> Settings:
-    config = Path(args.config).expanduser() if getattr(args, "config", None) else None
-    return Settings.load(config, _overrides(args))
+    return Settings.load(_config_path(args, use_installed=True), _overrides(args))
 
 
 def _workdir_context(
@@ -168,7 +185,7 @@ def _workdir_context(
     if not video_raw or (require_source and not video.is_file()):
         parser.error(t("error.workdir_no_video", workdir=workdir))
 
-    config = Path(args.config).expanduser() if getattr(args, "config", None) else None
+    config = _config_path(args)
     old_settings = manifest.get("settings") or {}
     snapshot = manifest.get("settings_snapshot") or {}
     render_settings = manifest.get("render_settings") or {}
@@ -208,8 +225,8 @@ def _resolve_output_dir(
     preview: Callable[[Path], str] | None = None,
 ) -> Path:
     """Resolve and authorize an entry command destination without creating it."""
-    fallback = args.work_root is None and not settings.work_root_configured
-    root = Path(settings.work_root).expanduser().resolve()
+    fallback = args.workspace is None and not settings.workspace_configured
+    root = Path(settings.workspace).expanduser().resolve()
     output = (root / default_subdir).resolve()
     if not output.is_relative_to(root):
         parser.error(t("output.escape", path=output, root=root))
@@ -243,13 +260,20 @@ def _resolve_output_dir(
     return output
 
 
+def _check_job_paths(workdir: Path, parser: argparse.ArgumentParser) -> None:
+    inputs = [workdir / name for name in ("manifest.json", "scenes.json")]
+    if any(not path.resolve().is_relative_to(workdir) for path in inputs):
+        parser.error(t("output.escape", path=workdir, root=workdir))
+
+
 def _source_context(
-    args: argparse.Namespace, parser: argparse.ArgumentParser
+    args: argparse.Namespace, parser: argparse.ArgumentParser, *,
+    name: Callable[[Path, Settings], str] | None = None,
 ) -> tuple[Path, Path, Settings, dict]:
     source = args.video.expanduser().resolve()
     existing_job = source.is_dir()
     if existing_job:
-        if args.work_root is not None:
+        if args.workspace is not None:
             parser.error(t("output.work_root_existing_job"))
         workdir = source
         if not getattr(args, "dry_run", False):
@@ -258,13 +282,10 @@ def _source_context(
         if not source.is_file():
             parser.error(t("error.video_not_found", video=source))
         settings = _settings(args)
-        workdir = _resolve_output_dir(
-            args, parser, settings, source, Path(Pipeline.default_workdir_name(source))
-        )
-    inputs = [workdir / name for name in ("manifest.json", "scenes.json")]
-    if any(not path.resolve().is_relative_to(workdir) for path in inputs):
-        parser.error(t("output.escape", path=workdir, root=workdir))
-    if existing_job or any(path.is_file() for path in inputs):
+        directory = name(source, settings) if name else Pipeline.default_workdir_name(source)
+        workdir = _resolve_output_dir(args, parser, settings, source, Path(directory))
+    _check_job_paths(workdir, parser)
+    if existing_job or any((workdir / name).is_file() for name in ("manifest.json", "scenes.json")):
         video, settings, manifest = _workdir_context(workdir, args, parser)
         if not existing_job and video.resolve() != source:
             parser.error(t("error.workdir_other_video", video=video, current=source))
@@ -273,7 +294,7 @@ def _source_context(
 
 
 def _add_output_flags(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--work-root", type=Path, help=t("cli.output_work_root"))
+    p.add_argument("--workspace", type=Path, help=t("cli.output_work_root"))
     p.add_argument("-y", "--yes", action="store_true", help=t("cli.yes"))
 
 
@@ -477,67 +498,69 @@ def build_parser() -> argparse.ArgumentParser:
         )
         target.add_argument("--target-lufs", type=float, default=None, help=t("cli.target_lufs"))
 
+    # ---- make ----
+    make = sub.add_parser("make", help=t("cli.make"), description=t("cli.make"))
+    make.add_argument("video", type=Path, metavar="SOURCE", help=t("cli.make_source"))
+
+    make_general = make.add_argument_group(t("cli.group_general"))
+    make_general.add_argument("--config", help=t("cli.config"))
+    make_general.add_argument("--source-root", type=Path, help=t("batch.source_root"))
+    make_general.add_argument("--keep-clips", metavar="IDS", help=t("batch.keep_clips"))
+    _add_output_flags(make_general)
+    _add_global_flags(make_general, "make")
+
+    make_script = make.add_argument_group(t("cli.group_script"))
+    add_script_options(make_script)
+
+    make_tts = make.add_argument_group(t("cli.group_tts"))
+    add_voice_options(make_tts)
+    add_voice_delivery_options(make_tts)
+
+    make_sub = make.add_argument_group(t("cli.group_subtitles"))
+    add_subtitle_mode(make_sub)
+    add_subtitle_options(make_sub)
+
+    make_bgm = make.add_argument_group(t("cli.group_audio"))
+    add_audio_options(make_bgm)
+
+    make_vision = make.add_argument_group(t("cli.group_vision"))
+    make_vision.add_argument("--ollama-url", default=None, help=t("cli.ollama_url"))
+    add_vision_options(make_vision)
+    make_vision.add_argument("--cut-completion", choices=CUT_COMPLETIONS, help=t("cli.cut_completion"))
+
+    make_video = make.add_argument_group(t("cli.group_video"))
+    make_video.add_argument("--height", type=int, default=None, help=t("cli.height"))
+    make_video.add_argument("--fps", type=float, default=None, help=t("cli.fps"))
+    make_video.add_argument("--crf", type=int, default=None, help=t("cli.render_crf"))
+
+    make_exec = make.add_argument_group(t("cli.group_execution"))
+    make_exec.add_argument("--review-script", action="store_true", help=t("cli.review_script"))
+    make_exec.add_argument("--prepare-post", action="store_true", help=t("cli.prepare_post_flag"))
+    make_exec.add_argument("--only", default=None, help=t("cli.only"))
+    make_exec.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
+    make_exec.add_argument("--rebuild", action="store_true", help=t("cli.rebuild"))
+    make_exec.add_argument("--redo-scenes-and-script", action="store_true", help=t("cli.redo_scenes_and_script"))
+    make_exec.add_argument("--skip-video-check", action="store_true", help=t("cli.skip_video_check"))
+    make_exec.add_argument("--fail-on-warning", action="store_true", help=t("cli.fail_on_warning"))
+    make_exec.add_argument("--json", action="store_true", help=t("cli.json"))
+    add_advanced_voice_options(make.add_argument_group(t("cli.group_voice_advanced")))
+
+    make.set_defaults(subtitle_timing=None)
+
     # ---- run ----
-    run = sub.add_parser("run", help=t("cli.run"))
-    run.add_argument("video", type=Path, metavar="VIDEO_OR_WORKDIR", help=t("cli.video_or_workdir"))
-
-    run_general = run.add_argument_group(t("cli.group_general"))
-    run_general.add_argument("--config", help=t("cli.config"))
-    _add_output_flags(run_general)
-    _add_global_flags(run_general, "run")
-
-    run_script = run.add_argument_group(t("cli.group_script"))
-    add_script_options(run_script)
-
-    run_tts = run.add_argument_group(t("cli.group_tts"))
-    add_voice_options(run_tts)
-    add_voice_delivery_options(run_tts)
-
-    run_sub = run.add_argument_group(t("cli.group_subtitles"))
-    add_subtitle_mode(run_sub)
-    add_subtitle_options(run_sub)
-
-    run_bgm = run.add_argument_group(t("cli.group_audio"))
-    add_audio_options(run_bgm)
-
-    run_vision = run.add_argument_group(t("cli.group_vision"))
-    run_vision.add_argument("--ollama-url", default=None, help=t("cli.ollama_url"))
-    add_vision_options(run_vision)
-    run_vision.add_argument("--cut-completion", choices=CUT_COMPLETIONS, help=t("cli.cut_completion"))
-
-    run_video = run.add_argument_group(t("cli.group_video"))
-    run_video.add_argument("--height", type=int, default=None, help=t("cli.height"))
-    run_video.add_argument("--fps", type=float, default=None, help=t("cli.fps"))
-    run_video.add_argument("--crf", type=int, default=None, help=t("cli.render_crf"))
-
-    run_exec = run.add_argument_group(t("cli.group_execution"))
-    run_exec.add_argument("--review-script", action="store_true", help=t("cli.review_script"))
-    run_exec.add_argument("--prepare-post", action="store_true", help=t("cli.prepare_post_flag"))
-    run_exec.add_argument("--only", default=None, help=t("cli.only"))
-    run_exec.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
-    run_exec.add_argument("--rebuild", action="store_true", help=t("cli.rebuild"))
-    run_exec.add_argument("--redo-scenes-and-script", action="store_true", help=t("cli.redo_scenes_and_script"))
-    run_exec.add_argument("--skip-video-check", action="store_true", help=t("cli.skip_video_check"))
-    run_exec.add_argument("--fail-on-warning", action="store_true", help=t("cli.fail_on_warning"))
-    run_exec.add_argument("--json", action="store_true", help=t("cli.json"))
-    add_advanced_voice_options(run.add_argument_group(t("cli.group_voice_advanced")))
-
-    # ---- resume ----
-    res = sub.add_parser("resume", help=t("cli.resume"))
-    res.add_argument("workdir", type=Path, help=t("cli.workdir_pos"))
-    res.add_argument("--config", help=t("cli.config"))
-    add_subtitle_timing(res)
-    add_subtitle_mode(res)
-    add_subtitle_layout_options(res)
-    add_audio_options(res)
-    res.add_argument("--height", type=int, default=None, help=t("cli.height"))
-    res.add_argument("--fps", type=float, default=None, help=t("cli.fps"))
-    res.add_argument("--crf", type=int, default=None, help=t("cli.render_crf"))
-    res.add_argument("--skip-video-check", action="store_true", help=t("cli.skip_video_check"))
-    res.add_argument("--fail-on-warning", action="store_true", help=t("cli.fail_on_warning"))
-    res.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
-    res.add_argument("--json", action="store_true", help=t("cli.json"))
-    _add_global_flags(res, "resume")
+    auto = sub.add_parser("run", help=t("cli.run"), description=t("cli.run"))
+    auto.add_argument("video", type=Path, metavar="SOURCE_VIDEO_FOLDER", help=t("catalog.source_dir"))
+    auto.add_argument("--config", help=t("cli.config"))
+    _add_output_flags(auto)
+    _add_global_flags(auto, "run")
+    auto.add_argument("--basic", action="store_true", help=t("catalog.basic_scan"))
+    auto.add_argument("--theme", default="", help=t("catalog.theme"))
+    auto.add_argument("--preset", choices=PRESETS, default="broll", help=t("catalog.preset"))
+    auto.add_argument("--top", type=int, help=t("catalog.top"))
+    auto.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
+    auto.add_argument("--skip-video-check", action="store_true", help=t("cli.skip_video_check"))
+    auto.add_argument("--fail-on-warning", action="store_true", help=t("cli.fail_on_warning"))
+    auto.add_argument("--json", action="store_true", help=t("cli.json"))
 
     # ---- analyze ----
     analyze = sub.add_parser("analyze", help=t("cli.analyze"))
@@ -755,7 +778,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ---- studio ----
     srv = sub.add_parser("studio", help=t("cli.studio"))
     srv.add_argument("workdir", nargs="?", type=Path, default=None, help=t("cli.serve_workdir"))
-    srv.add_argument("--work-root", type=Path, default=None, help=t("cli.serve_work_root"))
+    srv.add_argument("--workspace", type=Path, default=None, help=t("cli.serve_work_root"))
     srv.add_argument("--host", default="127.0.0.1", help=t("cli.serve_host"))
     srv.add_argument("--port", type=int, default=8760, help=t("cli.serve_port"))
     srv.add_argument("--open", action="store_true", help=t("cli.serve_open"))
@@ -894,13 +917,342 @@ def _apply_pending_stages(
     return summary, int(summary["exit_code"])
 
 
+def _subtitle_engine(args: argparse.Namespace, manifest: dict | None = None) -> str:
+    if getattr(args, "subtitle_timing", None):
+        return _SUBTITLE_TIMING_ENGINES[args.subtitle_timing]
+    return (manifest or {}).get("subtitle_engine") or "mlx-whisper"
+
+
+def _make_many(args: argparse.Namespace, parser: argparse.ArgumentParser, *, automatic: bool = False) -> int:
+    from ..pipeline.batch import BatchOptions, BatchPipeline
+    from ..pipeline.catalog import CatalogPipeline
+
+    if not automatic and any((args.only, args.review_script, args.prepare_post,
+                              args.rebuild, args.redo_scenes_and_script)):
+        parser.error(t("cli.make_one_options"))
+
+    source = args.video.expanduser()
+    try:
+        with _guard_json_stdout(args.json and not (automatic and args.dry_run)):
+            settings = _settings(args)
+            artifacts = {}
+            if automatic:
+                source = source.resolve()
+                if not source.is_dir() or any((source / name).is_file() for name in (
+                    "manifest.json", "scenes.json", "catalog.json", "batch.json",
+                )):
+                    raise ValueError(t("cli.run_source", path=source))
+                if args.top is not None and args.top < 1:
+                    raise ValueError(t("catalog.invalid_top"))
+                name = source.name or "root"
+                catalog_dir = _resolve_output_dir(
+                    args, parser, settings, source, Path("catalogs") / name,
+                )
+                if args.dry_run:
+                    plan = {"ok": True, "dry_run": True, "source": str(source),
+                            "catalog_dir": str(catalog_dir), "actions": ["scan", "pick", "make"]}
+                    if args.json:
+                        _emit_json(plan)
+                    else:
+                        print(t("cli.run_preview", source=source, catalog=catalog_dir))
+                    return 0
+                catalog = CatalogPipeline(catalog_dir, settings)
+                catalog.scan(source, tier0_only=args.basic)
+                selection = catalog.pick(
+                    PickOptions(theme=args.theme.strip(), preset=args.preset, best_per_group=True, top=args.top),
+                    name="automatic",
+                )
+                if not selection["count"]:
+                    raise ValueError(t("cli.run_empty", review=selection["review"]))
+                artifacts = {"catalog_dir": str(catalog_dir), "selection": selection["output"],
+                             "review": selection["review"]}
+                source = Path(selection["output"])
+                args = argparse.Namespace(**{**vars(args), "yes": True})
+            elif source.is_dir() and ((source / "catalog.json").is_file() or (source / "batch.json").is_file()):
+                raise ValueError(t("cli.make_artifact_folder", path=source))
+
+            batch = BatchPipeline(
+                source, settings, source_root=getattr(args, "source_root", None),
+                keep_clips=getattr(args, "keep_clips", None),
+            )
+            output = _resolve_output_dir(args, parser, settings, batch.source_root, batch.directory_name)
+            music = getattr(args, "background_music", None)
+            options = BatchOptions(
+                asr_engine=_subtitle_engine(args),
+                bgm_file=Path(music).expanduser() if music else None,
+                no_bgm=getattr(args, "no_background_music", False),
+                qa=not args.skip_video_check,
+                qa_strict=args.fail_on_warning,
+            )
+            result = {**batch.run(output, options, dry_run=args.dry_run), **artifacts}
+    except (OSError, RuntimeError, ValueError) as exc:
+        if args.json:
+            _emit_json({"ok": False, "error": str(exc)})
+            return 1
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    if args.json:
+        _emit_json(result)
+    elif args.dry_run:
+        print(t("batch.preview", path=result["batch_dir"], count=len(result["items"])))
+        for item in result["items"]:
+            print(f"  {path_progress(item['error'] or item['workdir'], item['relative_path'])}")
+    else:
+        print(t("batch.summary", **result["counts"]), file=sys.stderr)
+        for item in result["items"]:
+            if item["status"] in {"complete", "reused"}:
+                print(item["output"])
+        print(result["report"])
+    return 0 if result["ok"] else 1
+
+
+def _continue_job(args: argparse.Namespace, parser: argparse.ArgumentParser, workdir: Path) -> int:
+    if not workdir.is_dir():
+        parser.error(t("error.workdir_not_found", workdir=workdir))
+    report = workdir_status(workdir)
+    video, settings, manifest = _workdir_context(workdir, args, parser, require_source=False)
+    explicit_fields = None
+    if _config_path(args) is None:
+        explicit_fields = set(Settings.environment_values())
+        explicit_fields.update(key for key, value in _overrides(args).items() if value is not None)
+    changed_stages = settings_changed_stages(settings, manifest, explicit_fields)
+    if args.no_background_music and not manifest.get("no_bgm"):
+        changed_stages.add("mix")
+    if args.subtitle_timing and _subtitle_engine(args) != (manifest.get("subtitle_engine") or "mlx-whisper"):
+        changed_stages.add("subtitles")
+    pending = affected_stages(set(report["pending_stages"]) | changed_stages)
+    if args.skip_video_check:
+        pending = [stage for stage in pending if stage != "qa"]
+    elif (qa := report.get("qa")) and "qa" not in pending and (
+        qa["status"] == "fail" or (args.fail_on_warning and qa["status"] == "warn")
+    ):
+        pending.append("qa")
+    if not pending:
+        if args.json:
+            _emit_json(
+                {
+                    "ok": True,
+                    "exit_code": 0,
+                    "complete": True,
+                    "dry_run": args.dry_run,
+                    "workdir": str(workdir),
+                    "output": report["artifacts"].get("output"),
+                    "stages_executed": [],
+                    "next_stage": None,
+                    "next_command": None,
+                }
+            )
+        else:
+            print(t("resume.already_complete", workdir=workdir), file=sys.stderr)
+            if output := report["artifacts"].get("output"):
+                print(output)
+        return 0
+    if any(stage in {"probe", "vlm", "mix", "render"} for stage in pending) and not video.is_file():
+        parser.error(t("error.workdir_no_video", workdir=workdir))
+    pipeline = Pipeline(
+        video,
+        settings,
+        workdir=workdir,
+        resume=True,
+        force=False,
+        create_dir=not args.dry_run,
+    )
+    bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
+    if bgm_source:
+        pipeline.bgm_source = Path(bgm_source)
+    bgm_arg = Path(args.background_music).expanduser() if args.background_music else None
+    try:
+        if args.dry_run and args.json:
+            with _guard_json_stdout(True):
+                plan = pipeline.dry_run_plan(
+                    pending,
+                    qa=not args.skip_video_check,
+                    qa_strict=args.fail_on_warning,
+                    burn=settings.burn_subtitles,
+                    explicit=False,
+                    review=False,
+                    asr_engine=_subtitle_engine(args, manifest),
+                    bgm_file=bgm_arg,
+                    no_bgm=args.no_background_music,
+                )
+            _emit_json(plan)
+            return 0
+        with _guard_json_stdout(args.json):
+            pipeline.run(
+                asr_engine=_subtitle_engine(args, manifest),
+                bgm_file=bgm_arg,
+                no_bgm=args.no_background_music,
+                burn=settings.burn_subtitles,
+                qa=not args.skip_video_check,
+                qa_strict=args.fail_on_warning,
+                only=pending,
+                dry_run=args.dry_run,
+                print_qa=not args.json,
+                force_selected=False,
+                invalidate_settings_stages=tuple(
+                    stage for stage in affected_stages(changed_stages) if stage in pending
+                ),
+            )
+    except (OSError, RuntimeError, ValueError) as exc:
+        if args.json:
+            _emit_json(
+                {
+                    "ok": False,
+                    "exit_code": 1,
+                    "workdir": str(pipeline.workdir),
+                    "video": str(pipeline.video),
+                    "error": str(exc),
+                }
+            )
+            return 1
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    if args.dry_run:
+        return 0
+    output = pipeline.output_path
+    if args.json:
+        summary = pipeline.run_summary(output, qa_strict=args.fail_on_warning)
+        _emit_json(summary)
+        return int(summary["exit_code"])
+    print(output)
+    if pipeline.qa_report is not None:
+        return pipeline.qa_report.exit_code(strict=args.fail_on_warning)
+    return 0
+
+
+def _make_job_name(video: Path, settings: Settings, args: argparse.Namespace) -> str:
+    from ..core.cache import video_key
+    from ..pipeline.batch import BatchOptions
+
+    options = BatchOptions(_subtitle_engine(args), None, args.no_background_music, True, False)
+    key = sha1_text(json.dumps([str(video), video_key(video), options.recipe(settings)]))
+    return media_filename(video.stem, suffix=f"_{key}")
+
+
+def _make_one(args: argparse.Namespace, parser: argparse.ArgumentParser, *, job: bool) -> int:
+    from ..pipeline.orchestrator import parse_only
+
+    if args.source_root is not None or args.keep_clips is not None:
+        parser.error(t("cli.make_selection_options"))
+    explicit_stages = any((args.only, args.review_script, args.prepare_post, args.rebuild, args.redo_scenes_and_script))
+    if job and not explicit_stages:
+        if args.workspace is not None:
+            parser.error(t("output.work_root_existing_job"))
+        workdir = args.video.expanduser().resolve()
+        _check_job_paths(workdir, parser)
+        return _continue_job(args, parser, workdir)
+
+    try:
+        only = parse_only(args.only)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if args.review_script and only is not None and "script" not in only:
+        parser.error(t("error.review_script_needs_script"))
+    try:
+        video, workdir, settings, manifest = _source_context(args, parser, name=partial(_make_job_name, args=args))
+    except (OSError, RuntimeError, ValueError) as exc:
+        if args.json:
+            _emit_json({"ok": False, "exit_code": 1, "error": str(exc)})
+            return 1
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    if manifest and not explicit_stages:
+        return _continue_job(args, parser, workdir)
+    pipeline = Pipeline(
+        video,
+        settings,
+        workdir=workdir,
+        resume=not args.redo_scenes_and_script,
+        force=args.rebuild,
+        create_dir=not args.dry_run,
+    )
+    bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
+    if bgm_source:
+        pipeline.bgm_source = Path(bgm_source)
+    bgm_arg = Path(args.background_music).expanduser() if args.background_music else None
+    if args.dry_run and args.json:
+        selected = (
+            review_stages(only or list(STAGE_ORDER))
+            if args.review_script
+            else only
+        )
+        try:
+            with _guard_json_stdout(True):
+                plan = pipeline.dry_run_plan(
+                    selected,
+                    qa=not args.skip_video_check,
+                    qa_strict=args.fail_on_warning,
+                    burn=settings.burn_subtitles,
+                    explicit=only is not None,
+                    review=args.review_script,
+                    asr_engine=_subtitle_engine(args, manifest),
+                    bgm_file=bgm_arg,
+                    no_bgm=args.no_background_music,
+                    package=args.prepare_post,
+                )
+        except RuntimeError as exc:
+            _emit_json(
+                {
+                    "ok": False,
+                    "exit_code": 1,
+                    "dry_run": True,
+                    "workdir": str(pipeline.workdir),
+                    "video": str(pipeline.video),
+                    "error": str(exc),
+                }
+            )
+            return 1
+        _emit_json(plan)
+        return 0
+    try:
+        with _guard_json_stdout(args.json):
+            out = pipeline.run(
+                asr_engine=_subtitle_engine(args, manifest),
+                bgm_file=bgm_arg,
+                no_bgm=args.no_background_music,
+                burn=settings.burn_subtitles,
+                qa=not args.skip_video_check,
+                qa_strict=args.fail_on_warning,
+                only=only,
+                dry_run=args.dry_run,
+                review_script=args.review_script,
+                package=args.prepare_post,
+                print_qa=not args.json,
+            )
+    except (OSError, RuntimeError, ValueError) as exc:
+        if args.json:
+            _emit_json(
+                {
+                    "ok": False,
+                    "exit_code": 1,
+                    "dry_run": False,
+                    "workdir": str(pipeline.workdir),
+                    "video": str(pipeline.video),
+                    "error": str(exc),
+                }
+            )
+            return 1
+        parser.exit(1, f"{parser.prog}: {exc}\n")
+    if args.dry_run:
+        return 0
+    if args.json:
+        summary = pipeline.run_summary(
+            out,
+            review_script=args.review_script,
+            qa_strict=args.fail_on_warning,
+        )
+        _emit_json(summary)
+        return int(summary["exit_code"])
+    print(out)
+    if pipeline.qa_report is not None:
+        return pipeline.qa_report.exit_code(strict=args.fail_on_warning)
+    return 0
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    config_path = _scan_option(argv, "--config")
+    explicit = _scan_option(argv, "--config")
+    config_path = Path(explicit).expanduser() if explicit else _installed_config()
     config_language = None
     if config_path:
         try:
-            config_language = Settings.load(Path(config_path).expanduser()).ui_language
+            config_language = Settings.load(config_path).ui_language
         except Exception:  # noqa: BLE001 - config errors are reported later
             config_language = None
     set_language(
@@ -914,6 +1266,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     args = parser.parse_args(argv)
+    if (provided_config := _config_path(args)) is not None and not provided_config.is_file():
+        message = t("error.config_missing", path=provided_config)
+        if getattr(args, "json", False):
+            _emit_json({"ok": False, "exit_code": 1, "error": message})
+            return 1
+        parser.error(message)
     if args.verbose and args.quiet:
         parser.error(t("error.verbosity_conflict"))
     for option, commands in (
@@ -956,7 +1314,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.preview:
             engine_override = None if args.voice_engine == "all" else args.voice_engine
             settings = Settings.load(
-                Path(args.config) if args.config else None,
+                _config_path(args, use_installed=True),
                 {
                     **_overrides(args),
                     "tts_engine": engine_override,
@@ -1055,199 +1413,15 @@ def main(argv: list[str] | None = None) -> int:
             print_status(report)
         return 0
 
-    if args.command == "resume":
-        workdir = args.workdir.expanduser().resolve()
-        if not workdir.is_dir():
-            parser.error(t("error.workdir_not_found", workdir=workdir))
-        report = workdir_status(workdir)
-        pending = list(report.get("pending_stages") or [])
-        if args.skip_video_check:
-            pending = [stage for stage in pending if stage != "qa"]
-        if not pending:
-            if args.json:
-                _emit_json(
-                    {
-                        "ok": True,
-                        "exit_code": 0,
-                        "complete": True,
-                        "workdir": str(workdir),
-                        "output": report["artifacts"].get("output"),
-                        "stages_executed": [],
-                        "next_stage": None,
-                        "next_command": None,
-                    }
-                )
-            else:
-                print(t("resume.already_complete", workdir=workdir))
-            return 0
-        needs_source = any(stage in {"probe", "vlm", "mix", "render"} for stage in pending)
-        video, settings, manifest = _workdir_context(
-            workdir, args, parser, require_source=needs_source
-        )
-        pipeline = Pipeline(
-            video,
-            settings,
-            workdir=workdir,
-            resume=True,
-            force=False,
-            create_dir=not args.dry_run,
-        )
-        bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
-        if bgm_source:
-            pipeline.bgm_source = Path(bgm_source)
-        bgm_arg = Path(args.background_music).expanduser() if args.background_music else None
-        if args.dry_run and args.json:
-            with _guard_json_stdout(True):
-                plan = pipeline.dry_run_plan(
-                    pending,
-                    qa=not args.skip_video_check,
-                    qa_strict=args.fail_on_warning,
-                    burn=settings.burn_subtitles,
-                    explicit=False,
-                    review=False,
-                    asr_engine=_SUBTITLE_TIMING_ENGINES[args.subtitle_timing],
-                    bgm_file=bgm_arg,
-                    no_bgm=args.no_background_music,
-                )
-            _emit_json(plan)
-            return 0
-        try:
-            with _guard_json_stdout(args.json):
-                out = pipeline.run(
-                    asr_engine=_SUBTITLE_TIMING_ENGINES[args.subtitle_timing],
-                    bgm_file=bgm_arg,
-                    no_bgm=args.no_background_music,
-                    burn=settings.burn_subtitles,
-                    qa=not args.skip_video_check,
-                    qa_strict=args.fail_on_warning,
-                    only=pending,
-                    dry_run=args.dry_run,
-                    print_qa=not args.json,
-                    force_selected=False,
-                )
-        except RuntimeError as exc:
-            if args.json:
-                _emit_json(
-                    {
-                        "ok": False,
-                        "exit_code": 1,
-                        "workdir": str(pipeline.workdir),
-                        "video": str(pipeline.video),
-                        "error": str(exc),
-                    }
-                )
-                return 1
-            parser.exit(1, f"{parser.prog}: {exc}\n")
-        if args.dry_run:
-            return 0
-        if args.json:
-            summary = pipeline.run_summary(out, qa_strict=args.fail_on_warning)
-            _emit_json(summary)
-            return int(summary["exit_code"])
-        print(out)
-        if pipeline.qa_report is not None:
-            return pipeline.qa_report.exit_code(strict=args.fail_on_warning)
-        return 0
+    if args.command == "make":
+        source = args.video.expanduser().resolve()
+        job = source.is_dir() and any((source / name).is_file() for name in ("manifest.json", "scenes.json"))
+        if (source.is_dir() and not job) or source.suffix.lower() == ".json":
+            return _make_many(args, parser)
+        return _make_one(args, parser, job=job)
 
     if args.command == "run":
-        from ..pipeline.orchestrator import parse_only
-
-        try:
-            only = parse_only(args.only)
-        except ValueError as exc:
-            parser.error(str(exc))
-        if args.review_script and only is not None and "script" not in only:
-            parser.error(t("error.review_script_needs_script"))
-        video, workdir, settings, manifest = _source_context(args, parser)
-        pipeline = Pipeline(
-            video,
-            settings,
-            workdir=workdir,
-            resume=not args.redo_scenes_and_script,
-            force=args.rebuild,
-            create_dir=not args.dry_run,
-        )
-        bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
-        if bgm_source:
-            pipeline.bgm_source = Path(bgm_source)
-        bgm_arg = Path(args.background_music).expanduser() if args.background_music else None
-        if args.dry_run and args.json:
-            selected = (
-                review_stages(only or list(STAGE_ORDER))
-                if args.review_script
-                else only
-            )
-            try:
-                with _guard_json_stdout(True):
-                    plan = pipeline.dry_run_plan(
-                        selected,
-                        qa=not args.skip_video_check,
-                        qa_strict=args.fail_on_warning,
-                        burn=settings.burn_subtitles,
-                        explicit=only is not None,
-                        review=args.review_script,
-                        asr_engine=_SUBTITLE_TIMING_ENGINES[args.subtitle_timing],
-                        bgm_file=bgm_arg,
-                        no_bgm=args.no_background_music,
-                        package=args.prepare_post,
-                    )
-            except RuntimeError as exc:
-                _emit_json(
-                    {
-                        "ok": False,
-                        "exit_code": 1,
-                        "dry_run": True,
-                        "workdir": str(pipeline.workdir),
-                        "video": str(pipeline.video),
-                        "error": str(exc),
-                    }
-                )
-                return 1
-            _emit_json(plan)
-            return 0
-        try:
-            with _guard_json_stdout(args.json):
-                out = pipeline.run(
-                    asr_engine=_SUBTITLE_TIMING_ENGINES[args.subtitle_timing],
-                    bgm_file=bgm_arg,
-                    no_bgm=args.no_background_music,
-                    burn=settings.burn_subtitles,
-                    qa=not args.skip_video_check,
-                    qa_strict=args.fail_on_warning,
-                    only=only,
-                    dry_run=args.dry_run,
-                    review_script=args.review_script,
-                    package=args.prepare_post,
-                    print_qa=not args.json,
-                )
-        except (OSError, RuntimeError, ValueError) as exc:
-            if args.json:
-                _emit_json(
-                    {
-                        "ok": False,
-                        "exit_code": 1,
-                        "dry_run": False,
-                        "workdir": str(pipeline.workdir),
-                        "video": str(pipeline.video),
-                        "error": str(exc),
-                    }
-                )
-                return 1
-            parser.exit(1, f"{parser.prog}: {exc}\n")
-        if args.dry_run:
-            return 0
-        if args.json:
-            summary = pipeline.run_summary(
-                out,
-                review_script=args.review_script,
-                qa_strict=args.fail_on_warning,
-            )
-            _emit_json(summary)
-            return int(summary["exit_code"])
-        print(out)
-        if pipeline.qa_report is not None:
-            return pipeline.qa_report.exit_code(strict=args.fail_on_warning)
-        return 0
+        return _make_many(args, parser, automatic=True)
 
     if args.command == "analyze":
         video, workdir, settings, _ = _source_context(args, parser)
@@ -1356,7 +1530,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             _emit_json(result)
         else:
-            print(result["output"])
+            print(result["review"])
             for path in result["handoff"].values():
                 print(path)
         return 0
@@ -1541,7 +1715,7 @@ def main(argv: list[str] | None = None) -> int:
             exit_code = 0
             if update_video:
                 run_result, exit_code = _apply_pending_stages(workdir, args, parser)
-                result["resume"] = run_result
+                result["apply"] = run_result
                 result["exit_code"] = exit_code
                 result["ok"] = exit_code == 0
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
@@ -1562,8 +1736,8 @@ def main(argv: list[str] | None = None) -> int:
             print(t("import_cmd.affected", stages=", ".join(map(stage_name, result["affected_stages"]))))
             if not args.dry_run and result.get("resume_command"):
                 print(t("import_cmd.next_hint", command=result["resume_command"]))
-        elif update_video and result.get("resume", {}).get("output"):
-            print(result["resume"]["output"])
+        elif update_video and result.get("apply", {}).get("output"):
+            print(result["apply"]["output"])
         return exit_code
 
     if args.command == "edit":
@@ -1671,20 +1845,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "studio":
         from ..server import serve_studio
 
-        settings = Settings.load(Path(args.config) if args.config else None)
+        settings = _settings(args)
         pinned = args.workdir.expanduser().resolve() if args.workdir else None
         if pinned is not None and not pinned.is_dir():
             parser.error(t("error.workdir_not_found", workdir=pinned))
-        if args.work_root is not None:
-            work_root = args.work_root.expanduser().resolve()
+        if args.workspace is not None:
+            work_root = args.workspace.expanduser().resolve()
         elif pinned is not None:
             work_root = pinned.parent
         else:
-            work_root = Path(settings.work_root).expanduser().resolve()
+            work_root = Path(settings.workspace).expanduser().resolve()
         return serve_studio(
             work_root=work_root,
             pinned_workdir=pinned,
-            config_path=Path(args.config) if args.config else None,
+            config_path=_config_path(args),
             host=args.host,
             port=args.port,
             open_browser=args.open,
@@ -1694,9 +1868,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "cache":
         from ..core.cache import cache_root, cache_stats, clean_cache, format_bytes
 
-        settings = Settings.load(Path(args.config) if args.config else None)
-        if getattr(args, "cache_dir", None):
-            settings.cache_dir = args.cache_dir
+        settings = _settings(args)
         root = cache_root(settings.cache_dir)
         stats = cache_stats(root)
         if args.cache_command == "info":
@@ -1781,10 +1953,10 @@ def main(argv: list[str] | None = None) -> int:
         if not workdir.is_dir():
             parser.error(t("error.workdir_not_found", workdir=workdir))
         overrides = None
-        if args.config:
+        if config := _config_path(args):
             manifest = read_json(workdir / "manifest.json", {}) or {}
             overrides = Settings.load(
-                Path(args.config), inherited=manifest.get("settings_snapshot")
+                config, inherited=manifest.get("settings_snapshot")
             ).qa_values()
         with _guard_json_stdout(args.json):
             report = run_qa(workdir, strict=args.fail_on_warning, settings_override=overrides)

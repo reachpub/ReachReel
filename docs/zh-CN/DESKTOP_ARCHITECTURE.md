@@ -279,12 +279,12 @@ def setup_logging(verbose: bool = False, sink: Callable[[dict], None] | None = N
 | GET | `/api/health` | — | 版本、平台、是否忙、队列长度（免 token，仅本机） |
 | GET | `/api/doctor` | `doctor --json` | 引擎/依赖/模型可用性矩阵，面板渲染成检查清单 |
 | GET | `/api/engines` | — | 已注册引擎及 `available`（灰显不可用项） |
-| POST | `/api/jobs` | `run` | 新建任务并入队。body: `{video, brief, preset, settings, only, pause_after}` |
+| POST | `/api/jobs` | `make` | 新建任务并入队。body: `{video, brief, preset, settings, only, pause_after}` |
 | GET | `/api/jobs` | — | 列表，支持 `?status=&limit=` |
 | GET | `/api/jobs/{id}` | — | 详情：manifest 摘要 + 阶段状态 + QA |
-| GET | `/api/jobs/{id}/events` | `run --emit-events` | SSE，支持 `?since=` |
+| GET | `/api/jobs/{id}/events` | `make --emit-events` | SSE，支持 `?since=` |
 | POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` 子进程树 |
-| POST | `/api/jobs/{id}/retry` | `resume <workdir>` | 从缓存继续，保留已知阶段 |
+| POST | `/api/jobs/{id}/retry` | `make <workdir>` | 从缓存继续，保留已知阶段 |
 | POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`，**局部重跑的唯一入口** |
 | GET/PUT | `/api/jobs/{id}/script` | 手改 `script.json` | 审校页读写；PUT 后建议自动触发 `tts→…→qa` |
 | GET | `/api/jobs/{id}/preview/{name}` | — | 回放白名单产物。请求 `final.mp4` 时返回当前成片 |
@@ -556,7 +556,7 @@ v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素�
 8. `src/reachreel/events.py`：`EventSink` + `events.jsonl` + `pipeline._run_stages` 埋点
 9. `src/reachreel/jobs.py`：SQLite 任务表、单 worker 队列、启动扫描恢复
 10. `src/reachreel/server/app.py`：REST + SSE + token
-11. `src/reachreel/cli/main.py` 加 `studio`、`run --emit-events`
+11. `src/reachreel/cli/main.py` 加 `studio`、`make --emit-events`
 12. 前端四页（先手写 200 行 HTML 验证，再上框架）
 
 **P2 · 引擎与远程（约 2 周）**

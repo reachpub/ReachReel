@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -178,9 +179,74 @@ class WorkdirStatusTests(unittest.TestCase):
 
 
 class RunJsonTests(unittest.TestCase):
+    def test_check_video_uses_saved_thresholds_until_config_is_passed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, workdir = _seed_complete_workdir(root)
+            manifest_path = workdir / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["settings_snapshot"]["qa_freeze_min_seconds"] = 7.0
+            atomic_write_json(manifest_path, manifest)
+            (workdir / "final.mp4").unlink()
+            config = root / "config.toml"
+            config.write_text("[qa]\nfreeze_min_seconds = 11.0\n", encoding="utf-8")
+            with patch("reachreel.cli.main._installed_config", return_value=config):
+                for options, threshold in (([], 7.0), (["--config", str(config)], 11.0)):
+                    with self.subTest(threshold=threshold), redirect_stdout(io.StringIO()) as stdout:
+                        self.assertEqual(main(["check-video", str(workdir), "--json", *options]), 1)
+                        self.assertEqual(json.loads(stdout.getvalue())["thresholds"]["freeze_min_seconds"], threshold)
+
+    def test_make_previews_stale_stages_when_an_environment_setting_changes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, workdir = _seed_complete_workdir(Path(tmp))
+            info = VideoInfo(str(source), 12.0, 1080, 1920, 30.0, True)
+            with (
+                patch.dict(os.environ, {"REACHREEL_VLM_MODEL": "another-vlm"}),
+                patch("reachreel.pipeline.orchestrator.probe_video", return_value=info),
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                self.assertEqual(main(["make", str(workdir), "--dry-run", "--json"]), 0)
+            plan = json.loads(stdout.getvalue())
+            stages = {stage["stage"]: stage["action"] for stage in plan["stages"]}
+            self.assertEqual(stages["vlm"], "run")
+            self.assertEqual(stages["render"], "run")
+
+    def test_make_previews_render_when_completed_job_changes_subtitle_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, workdir = _seed_complete_workdir(Path(tmp))
+            info = VideoInfo(str(source), 12.0, 1080, 1920, 30.0, True)
+            with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info), redirect_stdout(
+                io.StringIO()
+            ) as stdout:
+                result = main(["make", str(workdir), "--subtitle-mode", "selectable", "--dry-run", "--json"])
+            self.assertEqual(result, 0, stdout.getvalue())
+            plan = json.loads(stdout.getvalue())
+            stages = [stage["stage"] for stage in plan.get("stages", []) if stage["action"] == "run"]
+            self.assertEqual(stages, ["render", "qa"])
+            self.assertFalse(plan["render"]["burn_subtitles"])
+
+            with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info), redirect_stdout(
+                io.StringIO()
+            ) as stdout:
+                result = main(["make", str(workdir), "--subtitle-timing", "segments", "--dry-run", "--json"])
+            self.assertEqual(result, 0, stdout.getvalue())
+            plan = json.loads(stdout.getvalue())
+            stages = [stage["stage"] for stage in plan["stages"] if stage["action"] == "run"]
+            self.assertEqual(stages, ["subtitles", "render", "qa"])
+
+    def test_make_reports_a_missing_explicit_settings_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source, _ = _seed_complete_workdir(Path(tmp))
+            config = Path(tmp) / "missing.toml"
+            with redirect_stdout(io.StringIO()) as stdout:
+                result = main(["--ui-language", "en", "make", str(source), "--config", str(config),
+                               "--dry-run", "--json"])
+            self.assertEqual(result, 1, stdout.getvalue())
+            self.assertIn(str(config), json.loads(stdout.getvalue())["error"])
+
     def test_parser_accepts_run_json_and_status_json(self):
         parser = build_parser()
-        run_args = parser.parse_args(["run", "/tmp/video.mp4", "--dry-run", "--json"])
+        run_args = parser.parse_args(["make", "/tmp/video.mp4", "--dry-run", "--json"])
         self.assertTrue(run_args.json)
         self.assertTrue(run_args.dry_run)
         status_args = parser.parse_args(["status", "/tmp/job", "--json"])
@@ -199,7 +265,7 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(video), "--work-root", str(root / "jobs"),
+                    "make", str(video), "--workspace", str(root / "jobs"),
                     "--dry-run", "--skip-video-check", "--json",
                 ])
             self.assertEqual(rc, 0)
@@ -238,8 +304,8 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(workdir),
-                    "--fail-on-warning", "--json",
+                    "make", str(workdir),
+                    "--only", "qa", "--fail-on-warning", "--json",
                 ])
             self.assertEqual(rc, 1)
             self.assertEqual(seen_print_qa, [False])
@@ -260,7 +326,7 @@ class RunJsonTests(unittest.TestCase):
                 patch.object(Pipeline, "run", side_effect=RuntimeError("Ollama unreachable")),
                 redirect_stdout(buf),
             ):
-                rc = main(["run", str(video), "--work-root", str(root), "--json"])
+                rc = main(["make", str(video), "--workspace", str(root), "--json"])
             self.assertEqual(rc, 1)
             payload = json.loads(buf.getvalue())
             self.assertFalse(payload["ok"])
@@ -302,7 +368,7 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "run", str(video), "--work-root", str(root),
+                    "make", str(video), "--workspace", str(root),
                     "--review-script", "--json",
                 ])
             self.assertEqual(rc, 0)

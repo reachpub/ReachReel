@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-labelledby="reachreel-logo-title reachreel-logo-desc">
+  <title id="reachreel-logo-title">ReachReel Logo</title>
+  <desc id="reachreel-logo-desc">A dark studio squircle icon featuring an indigo-to-cyan film reel ring with sprocket slots, a luminous play prism, and concentric voiceover sound waves.</desc>
+  <defs>
+    <!-- Studio squircle background -->
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#192036" />
+      <stop offset="52%" stop-color="#111626" />
+      <stop offset="100%" stop-color="#0B0E18" />
+    </linearGradient>
+
+    <!-- Subtle ambient glows inside squircle -->
+    <radialGradient id="glow-indigo" cx="26%" cy="76%" r="64%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#6366F1" stop-opacity="0" />
+    </radialGradient>
+    <radialGradient id="glow-cyan" cx="78%" cy="26%" r="56%">
+      <stop offset="0%" stop-color="#22D3EE" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Glass rim highlight -->
+    <linearGradient id="rim-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="45%" stop-color="#818CF8" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#22D3EE" stop-opacity="0.24" />
+    </linearGradient>
+
+    <!-- Reel ring indigo-to-cyan gradient -->
+    <linearGradient id="reel-grad" x1="16%" y1="88%" x2="86%" y2="14%">
+      <stop offset="0%" stop-color="#4F46E5" />
+      <stop offset="42%" stop-color="#6366F1" />
+      <stop offset="76%" stop-color="#38BDF8" />
+      <stop offset="100%" stop-color="#22D3EE" />
+    </linearGradient>
+
+    <!-- Voiceover sound waves gradient -->
+    <linearGradient id="wave-inner-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#67E8F9" />
+      <stop offset="50%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <linearGradient id="wave-outer-grad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#A5F3FC" />
+      <stop offset="50%" stop-color="#22D3EE" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+
+    <!-- Subtle recessed inner optical reel cavity -->
+    <radialGradient id="hub-grad" cx="44%" cy="40%" r="65%">
+      <stop offset="0%" stop-color="#6366F1" stop-opacity="0.18" />
+      <stop offset="68%" stop-color="#1E2640" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#0E1322" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Luminous play prism -->
+    <linearGradient id="play-grad" x1="10%" y1="0%" x2="95%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="65%" stop-color="#F1F5FF" />
+      <stop offset="100%" stop-color="#BAE6FD" />
+    </linearGradient>
+
+    <!-- Soft elevation shadow for center play mark -->
+    <filter id="play-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#070A12" flood-opacity="0.55" />
+    </filter>
+
+    <!-- Soft cyan-indigo halo behind emblem -->
+    <filter id="emblem-glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="4" stdDeviation="10" flood-color="#22D3EE" flood-opacity="0.20" />
+    </filter>
+  </defs>
+
+  <!-- Squircle app tile -->
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#bg-grad)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow-indigo)" />
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="url(#glow-cyan)" />
+  <rect x="17.5" y="17.5" width="477" height="477" rx="110.5" fill="none" stroke="url(#rim-grad)" stroke-width="3" />
+
+  <!-- Subtle recessed inner optical hub -->
+  <circle cx="256" cy="256" r="124" fill="url(#hub-grad)" />
+
+  <!-- Open film-reel ring + radiating voiceover waves (all concentric at 256,256) -->
+  <g filter="url(#emblem-glow)">
+    <!-- 260-degree film-reel arc (r=140) -->
+    <path
+      d="M 346.0 148.8 A 140 140 0 1 0 346.0 363.2"
+      fill="none"
+      stroke="url(#reel-grad)"
+      stroke-width="28"
+      stroke-linecap="round"
+    />
+
+    <!-- Minimal film-reel sprocket slots along the left sweep -->
+    <g fill="#0E1322" fill-opacity="0.90">
+      <rect x="111" y="245" width="10" height="22" rx="5" />
+      <rect x="152" y="146" width="10" height="22" rx="5" transform="rotate(45 157 157)" />
+      <rect x="152" y="344" width="10" height="22" rx="5" transform="rotate(-45 157 355)" />
+    </g>
+
+    <!-- Inner voiceover sound wave (r=100) -->
+    <path
+      d="M 344.3 209.1 A 100 100 0 0 1 344.3 302.9"
+      fill="none"
+      stroke="url(#wave-inner-grad)"
+      stroke-width="22"
+      stroke-linecap="round"
+    />
+
+    <!-- Outer reach sound wave (r=140, aligned with reel orbit) -->
+    <path
+      d="M 384.9 201.3 A 140 140 0 0 1 384.9 310.7"
+      fill="none"
+      stroke="url(#wave-outer-grad)"
+      stroke-width="24"
+      stroke-linecap="round"
+    />
+  </g>
+
+  <!-- Rounded luminous Play prism -->
+  <path
+    d="M 212 211.1 Q 212 197.1 224.1 204.1 L 301.9 249.0 Q 314 256 301.9 263.0 L 224.1 307.9 Q 212 314.9 212 300.9 Z"
+    fill="url(#play-grad)"
+    filter="url(#play-shadow)"
+  />
+</svg>

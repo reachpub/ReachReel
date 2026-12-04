@@ -17,7 +17,7 @@ inputs/
 
 ## 用途
 
-`reachreel run` 默认从 `inputs/bgm/` 随机选一首音频，循环播放到视频结束，并在旁白播放时自动压低音乐。
+`reachreel make` 默认从 `inputs/bgm/` 随机选一首音频，循环播放到视频结束，并在旁白播放时自动压低音乐。
 
 - `inputs/bgm/` 不存在或为空时，管线不混 BGM，正常出片。
 - `--background-music FILE` 指定某一首。用 `--background-music-dir DIR` 指定选曲目录。
@@ -40,7 +40,7 @@ inputs/bgm/
 ```
 
 ```bash
-reachreel run video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
 ```
 
 ## 仓库不附带曲目
@@ -71,11 +71,11 @@ reachreel run video.mp4 --background-music inputs/bgm/calm-morning.mp3
 
 ## 音量与结尾淡出
 
-如果只想调整已有任务的声音，先用 `mix` 重做混音，再用 `resume` 更新成片。
+如果只想调整已有任务的声音，先用 `mix` 重做混音，再用 `make` 更新成片。
 
 ```bash
 reachreel mix output/my-job --background-music-volume 0.15 --original-audio-volume 0.25
-reachreel resume output/my-job
+reachreel make output/my-job
 ```
 
 两个音量参数都按倍率设置。例如 `0.25` 表示混音前把该音轨调到输入音量的四分之一。背景音乐默认是 `0.20`，原声默认是 `0.16`。

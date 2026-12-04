@@ -1601,6 +1601,12 @@ def attach_to_manifest(workdir: Path, report: QAReport) -> None:
             snapshot["ollama_url"] = endpoint
     summary = report.summary
     data["qa"] = summary
+    if "pending_settings_stages" in data:
+        remaining = [stage for stage in data["pending_settings_stages"] if stage != "qa"]
+        if remaining:
+            data["pending_settings_stages"] = remaining
+        else:
+            data.pop("pending_settings_stages")
     kept = [
         flag
         for flag in (data.get("quality_flags") or [])

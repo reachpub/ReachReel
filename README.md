@@ -1,6 +1,11 @@
 **English** | [简体中文](README.zh-CN.md)
 
-# ReachReel
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
+    <img alt="ReachReel" src="docs/assets/logo-wordmark.svg" width="320">
+  </picture>
+</h1>
 
 Turn a raw clip into a finished video with voiceover and subtitles. ReachReel analyzes the footage, writes and records the narration, and mixes the sound on your Mac.
 
@@ -14,14 +19,14 @@ cd ReachReel
 ./install.sh
 ```
 
-The installer asks which language to use for your videos and checks the setup. To set up the dependencies yourself, follow the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation).
+The installer asks which language to use for your videos and where to save projects and finished videos. Press Enter at the workspace prompt to use `output` inside `ReachReel`. To set up the dependencies yourself, follow the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation).
 
 ## 2. Make your first video
 
-Stay in the `ReachReel` folder from the previous step. Replace the example path with the path to your video. Keep the quotes if the path includes spaces. The `--config config.toml` option loads the settings you picked during installation.
+Stay in the `ReachReel` folder from the previous step. Replace the example path with the path to your video. Keep the quotes if the path includes spaces. ReachReel automatically loads the settings you picked during installation.
 
 ```bash
-.venv/bin/reachreel run "$HOME/Movies/Trip.mp4" --config config.toml
+.venv/bin/reachreel make "$HOME/Movies/Trip.mp4"
 ```
 
 This command writes the narration, generates voiceover and subtitles, and combines them with the original footage. If asked to confirm the paths, check the input and output locations and enter `y`.
@@ -31,10 +36,10 @@ This command writes the narration, generates voiceover and subtitles, and combin
 The command prints the path to the finished video. For an input named `Trip.mp4`, the result goes under the project's `output` directory by default.
 
 ```text
-output/Trip_20261203_103000/Trip_narrated.mp4
+output/Trip_12ab34cd56ef7890/Trip_narrated.mp4
 ```
 
-The numbers show when the job was created. Use the directory printed in Terminal. In that directory, `subtitles.srt` is the separate subtitle file, `script.json` holds the narration, and `qa.json` holds the video check results.
+Use the exact job directory printed in Terminal. In that directory, `subtitles.srt` is the separate subtitle file, `script.json` holds the narration, and `qa.json` holds the video check results.
 
 ## Common next steps
 
@@ -43,7 +48,7 @@ The numbers show when the job was created. Use the directory printed in Terminal
 Use `--language en` for English or `--language zh` for Chinese. This sets the interface, narration, subtitles, and voiceover together. To make an English video, select the English voiceover pack during installation.
 
 ```bash
-.venv/bin/reachreel run "$HOME/Movies/Trip.mp4" --config config.toml --language en
+.venv/bin/reachreel make "$HOME/Movies/Trip.mp4" --language en
 ```
 
 For a Chinese interface with an English video, add `--ui-language zh`. The [language guide](docs/en/USER_GUIDE.md#choose-languages) shows how to check your English voiceover setup and choose an accent.
@@ -51,13 +56,13 @@ For a Chinese interface with an English video, add `--ui-language zh`. The [lang
 ### Read the narration before making the video
 
 ```bash
-.venv/bin/reachreel run "$HOME/Movies/Trip.mp4" --config config.toml --review-script
+.venv/bin/reachreel make "$HOME/Movies/Trip.mp4" --review-script
 ```
 
 Open `script.md` in the job directory to read the narration. To change a line, edit its `text` in `script.json`. Then replace the path below with the new job directory to generate the voiceover and finish the video.
 
 ```bash
-.venv/bin/reachreel resume "output/Trip_20261203_103000"
+.venv/bin/reachreel make "output/Trip_12ab34cd56ef7890"
 ```
 
 ### Let viewers turn subtitles on or off
@@ -65,7 +70,7 @@ Open `script.md` in the job directory to read the narration. To change a line, e
 Render the existing job again. Replace the example directory with your job directory.
 
 ```bash
-.venv/bin/reachreel render "output/Trip_20261203_103000" --subtitle-mode selectable
+.venv/bin/reachreel render "output/Trip_12ab34cd56ef7890" --subtitle-mode selectable
 ```
 
 ## Find a guide
@@ -76,6 +81,8 @@ Render the existing job again. Replace the example directory with your job direc
 | Listen to voices and pick one | [Choose a voice](docs/en/USER_GUIDE.md#choose-voice) |
 | Change the speaking speed or delivery | [Adjust the voiceover](docs/en/USER_GUIDE.md#adjust-voiceover) |
 | Find clips to keep from a folder of footage | [Scan and pick clips](docs/en/USER_GUIDE.md#scan-and-pick) |
+| Pick footage, review it, and make narrated videos | [Review and produce a batch](docs/en/USER_GUIDE.md#batch-production) |
+| Automatically scan, pick, and produce videos | [Run a folder in one step](docs/en/USER_GUIDE.md#automatic-production) |
 | Edit in Premiere Pro, DaVinci Resolve, Final Cut Pro, Jianying, or CapCut | [Export to an editor](docs/en/USER_GUIDE.md#editor-export) |
 | Change narration, trim footage, or bring edits back from an editor | [Edit a job](docs/en/USER_GUIDE.md#edit-job) · [Import edits](docs/en/USER_GUIDE.md#import-edits) |
 | Review or edit a job in the browser | [Open the editing panel](docs/en/USER_GUIDE.md#open-studio) |

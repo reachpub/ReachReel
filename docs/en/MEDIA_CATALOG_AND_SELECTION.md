@@ -19,7 +19,7 @@ ReachReel's core pipeline (`probe -> vlm -> script -> tts -> subtitles -> mix ->
 - **Fully local**: source media never leaves the machine; no cloud API is required.
 - **Disk is the source of truth**: every catalog lives on disk (`catalog.json`, thumbnails, review page, and selections).
 - **Source media is strictly read-only**: ReachReel never deletes, renames, or modifies original footage.
-- **Not a timeline editor**: the goal is fast handoff from raw footage into `reachreel analyze`/`reachreel run` or an NLE via `reachreel export` (Premiere Pro, DaVinci Resolve, FCPXML, Jianying, CapCut).
+- **Not a timeline editor**: the goal is fast handoff from raw footage into `reachreel analyze`/`reachreel make` or an NLE via `reachreel export` (Premiere Pro, DaVinci Resolve, FCPXML, Jianying, CapCut).
 
 ### 1.2 Strict separation from Phase 1 deep analysis
 
@@ -31,7 +31,7 @@ Running Phase 1 deep analysis across 200 raw clips would take days and violate t
 |---|---|---|---|
 | **Tier 0** | Objective technical scan, metadata, duplicate grouping | milliseconds to ~1 s / clip (zero VLM) | Numeric metrics, defect flags, duplicate groups, thumbnails |
 | **Tier 1** | Lightweight semantic indexing (`scan`) | ~1–3 s / clip (single VLM skim) | Title, description, structured tags, shot type, recommendation tier |
-| **Tier 2** | Existing Phase 1 deep analysis (`analyze` / `run`) | minutes / clip (winners only) | Grounded timed actions, frame witnesses, safe cut plan, narration |
+| **Tier 2** | Existing Phase 1 deep analysis (`analyze` / `make`) | minutes / clip (winners only) | Grounded timed actions, frame witnesses, safe cut plan, narration |
 
 ---
 
@@ -57,7 +57,7 @@ raw footage directory (read-only: local / relative path / SSD / SD card)
   │     • writes selections/<name>.json + symlink/copy/NLE export handoff
   │
   └─► Tier 2: Deep Analysis & Production (selected winners only)
-        • reachreel analyze / reachreel run / reachreel export
+        • reachreel analyze / reachreel make / reachreel export
 ```
 
 **Core invariant**: **indexing (`scan`) and querying (`pick`) are separate operations.** A creator scans a trip folder once, then runs multiple fast theme queries ("food close-ups", "sunset empty B-roll", "high-energy opening hooks") in seconds without re-decoding video files.
@@ -109,10 +109,10 @@ Mobile and camera export folders (such as `../resources/tercel-honor`) almost al
 
 Catalog-specific additions:
 
-- **Default subdirectory**: `<work_root>/catalogs/<source_name>/` (no timestamp suffix, so repeated runs incrementally refresh the same media catalog rather than creating duplicates):
+- **Default subdirectory**: `<workspace>/catalogs/<source_name>/` (no timestamp suffix, so repeated runs incrementally refresh the same media catalog rather than creating duplicates):
 
   ```text
-  <work_root>/catalogs/<source_name>/
+  <workspace>/catalogs/<source_name>/
   ├── catalog.json
   ├── thumbs/
   │   └── <video_key>/
@@ -132,7 +132,7 @@ Catalog-specific additions:
   Create output directory and start scan? [Y/n]
   ```
 
-- **Portable catalogs** travel with the footage when `--work-root` points to a folder on the source drive. When the chosen root is the source directory itself, the catalog goes into `<source_dir>/catalogs/<source_name>/`, which `scan` excludes from recursive discovery.
+- **Portable catalogs** travel with the footage when `--workspace` points to a folder on the source drive. When the chosen root is the source directory itself, the catalog goes into `<source_dir>/catalogs/<source_name>/`, which `scan` excludes from recursive discovery.
 
 ---
 
@@ -229,7 +229,7 @@ Technical ratios summarize bounded sample windows recorded in `sample_windows`. 
 ```bash
 reachreel scan <source_dir> \
   [--config <file>] \
-  [--work-root <dir>] \
+  [--workspace <dir>] \
   [--basic] \
   [--include-live-photos] \
   [--long-clip-split-seconds 30] \
@@ -242,7 +242,7 @@ reachreel scan <source_dir> \
 ```
 
 Behavior:
-- `--work-root <dir>` writes the catalog into `<dir>/catalogs/<source_name>/`. Root precedence follows the shared [output directory convention](DEVELOPMENT.md#512-cli-output-directories-and-interaction).
+- `--workspace <dir>` writes the catalog into `<dir>/catalogs/<source_name>/`. Root precedence follows the shared [output directory convention](DEVELOPMENT.md#512-cli-output-directories-and-interaction).
 - Recursively discovers video files under `<source_dir>` (skipping hidden/system dirs and its own output dir; reporting skipped images and Live Photo companions).
 - Runs Tier 0 technical inspection, thumbnail extraction, and duplicate grouping.
 - Unless `--basic` is set, runs Tier 1 lightweight VLM indexing on surviving clips (incrementally skipping cached entries unless `--refresh`).
@@ -280,9 +280,15 @@ Behavior:
   1. **Offline visual review**: inspect `review.html` in any browser.
   2. **Folder handoff**: `--symlink-to <dir>` (zero extra disk space on local volumes) or `--copy-to <dir>` (copies only selected winners off an external SD card/SSD; supports `--source-root <dir>` relink when drive paths change).
   3. **NLE handoff**: `--export-for-editing <dir>` reuses `media/edit_export.py` to export a unified editing bundle (Premiere Pro / DaVinci Resolve XML, FCPXML, and Jianying/CapCut assets, with optional `--format mp4|mov`). Clip filenames combine selection order and the catalog source name, for example `clips/0001_Dunes.mp4`. The timelines and bundle manifest reference the actual files.
-  4. **ReachReel production handoff**: feed selected clips directly into `reachreel analyze` or `reachreel run` (Tier 2).
+  4. **ReachReel production handoff**: pass the saved selection to `reachreel make` for one narrated video per entry (Tier 2).
 
 Named selections store item identities, source bounds, filters, and reasons under `selections/`. A catalog writer holds an advisory lock during updates. Scan also checks that the catalog JSON was not edited during analysis before replacing it.
+
+The offline HTML review lets the user check or uncheck clips and copy a production command. It passes the checked IDs to `make --keep-clips`. IDs identify the source and its selected bounds, so changing a selection cannot silently substitute a different clip. The source and saved selection stay read-only during review.
+
+### 7.3 Batch production handoff
+
+`make` reads the saved selection in its original order, using the catalog to locate the source root and assist relinking. The relinker verifies each original's fingerprint and searches only inside the recorded root or the explicit `--source-root`. A selected range initializes the new job's ordinary `cuts.json` on the original source clock. The same `Pipeline` analyzes the original, reuses the shared analysis cache where eligible, and applies the cut to the script and finished video. Later manual cut edits are preserved. See the [batch command reference](USER_GUIDE.md#batch-production).
 
 ---
 
@@ -296,7 +302,8 @@ The design preserves ReachReel's strict one-way dependency graph (`cli -> pipeli
 | `src/reachreel/media/inspect.py` | `media/` | Tier 0 inspection helpers: batch probing, sharpness/exposure/shake measurement (reusing `media/scenes.py` & `media/scene_changes.py`), Live Photo companion detection, and lightweight thumbnail extraction. |
 | `src/reachreel/engines/vlm.py` | `engines/` | Add lightweight `skim_clip()` single-call structured VLM summary using language-specific prompts under `src/reachreel/prompts/<lang>/`. Kept strictly separate from Phase 1 action verification loops. |
 | `src/reachreel/pipeline/catalog.py` | `pipeline/` | `CatalogPipeline` orchestrating `scan`, incremental cache merge (`core/cache.py`), `pick`, static `review.html` rendering, file copy/symlink/relink, and NLE export handoff. |
-| `src/reachreel/cli/main.py` | `cli/` | Thin `scan` and `pick` subcommands, global `-q/--quiet`, and a shared `_resolve_output_dir()` helper with `Y/n` confirmation reused by `scan`, `analyze`, and `run`. |
+| `src/reachreel/pipeline/batch.py` | `pipeline/` | `BatchPipeline` owns ordering, checkpoints, and failure handling across multiple jobs. The catalog handles selection and relinking, and the single-video pipeline owns each job's stages and artifacts. |
+| `src/reachreel/cli/main.py` | `cli/` | Thin `scan`, `pick`, and `make` subcommands, global `-q/--quiet`, and the shared output-directory confirmation. |
 | `src/reachreel/locales/{en,zh-CN}.toml` | `locales/` | Localized prompts, confirmation messages, summary copy, and quality flag descriptions via `reachreel.i18n.t()`. |
 
 ---
@@ -305,9 +312,9 @@ The design preserves ReachReel's strict one-way dependency graph (`cli -> pipeli
 
 ### Phase A — Shared CLI output & confirmation convention ([Development §5.12](DEVELOPMENT.md))
 
-- Unify `analyze` and `run` onto the shared output-directory resolution (`--work-root <parent_root>` > explicit `config.toml` `work_root` > `<CWD>/output/...` with TTY `Y/n` prompt and output-inside-source `[y/N]` guard). Pass an existing work directory directly to `run` or `analyze`. Document the migration from `--workdir` and `--out` in `CHANGELOG.md`, `USER_GUIDE.md`, and `CONFIGURATION.md`.
+- Unify `analyze` and `make` onto the shared output-directory resolution (`--workspace <parent_root>` > explicit `config.toml` `workspace` > `<CWD>/output/...` with TTY `Y/n` prompt and output-inside-source `[y/N]` guard). Pass an existing work directory directly to `make` or `analyze`. Document the migration from `--workdir` and `--out` in `CHANGELOG.md`, `USER_GUIDE.md`, and `CONFIGURATION.md`.
 - Add `-y/--yes` and global `-q/--quiet`.
-- **Verification** covers interactive TTY confirmation, non-TTY non-blocking behavior, `--json`, explicit root overrides, the inside-source warning for default destinations, and errors for unwritable parents. Catalog discovery also excludes the output directory when `--work-root` points to the source directory.
+- **Verification** covers interactive TTY confirmation, non-TTY non-blocking behavior, `--json`, explicit root overrides, the inside-source warning for default destinations, and errors for unwritable parents. Catalog discovery also excludes the output directory when `--workspace` points to the source directory.
 
 ### Phase B — MVP 1: `reachreel scan` (Tier 0 + Tier 1 + `review.html`)
 
@@ -321,6 +328,7 @@ The design preserves ReachReel's strict one-way dependency graph (`cli -> pipeli
 
 - Implement structured filtering, preset switching (`broll` / `vlog` / `all`), `--theme` matching + optional `--rerank`, `selections/*.json`, `--symlink-to` / `--copy-to` with offline relink, and NLE export integration.
 - **Verification**: unit & integration tests verifying zero video re-decoding during `pick`, offline selection when source root is detached, relink on re-attach, and valid symlink/copy/NLE outputs.
+- Batch handoff coverage follows a saved selection through relinking, separate ranged renders, per-item failure reporting, and retry with finished jobs reused.
 
 ### Phase D — Future extensions
 

@@ -180,7 +180,7 @@ All intermediate files live under `workdir/` and use UTF-8 JSON.
 - `settings` fingerprints the VLM endpoint, content language, model, prompt and its version, frame width, deduplication threshold, and `brief`.
 - Each scene key fingerprints the scene ID, time bounds, and ordered frame contents. This lets different work directories reuse results for the same inputs.
 - The cache stores successful results. A later run can retry failed or degraded scenes, including missing frames and unparsed model responses. Older cache keys are rebuilt on use.
-- `analyze --refresh` and `run --rebuild` bypass work directory and shared cache reads. Successful results can populate the caches again.
+- `analyze --refresh` and `make --rebuild` bypass work directory and shared cache reads. Successful results can populate the caches again.
 
 ### 4.3 `script.json`
 
@@ -308,6 +308,8 @@ Key fields:
 `settings_snapshot` holds the latest job settings for the next command. In schema version 2, `render_settings` records the settings of the last successful render for QA. Only a successful render updates it. Legacy manifests still supply their saved settings when a stage resumes.
 
 `artifact_inputs` records stage input fingerprints, plus the published movie and hard-subtitle sidecar for a successful render. Media identities use the sampled video fingerprint and modification time. The TTS scene fingerprint covers timing and duration, so a change to a scene description alone does not invalidate narration timing. Standalone QA and the pipeline share these checks through `StageInputs`; legacy work directories use available fingerprints and modification times until their stages run again.
+
+When `make` updates saved production settings, each successful stage records any remaining stages in `pending_settings_stages`. A retry can finish those stages with the saved settings after an interruption. Each stage clears its entry when it finishes.
 
 `analysis_elapsed_seconds` measures the latest successful `vlm` stage, from capturing inputs through technical scene preparation and visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --json` returns this stage measurement as `elapsed_seconds`.
 
@@ -538,7 +540,7 @@ Stage entry points exposed by `Pipeline`:
 | `render_final` | `reachreel render` | `mix.wav` + SRT/ASS | `<source_stem>_narrated.mp4` |
 | `run_qa` | `reachreel check-video` | `<source_stem>_narrated.mp4` + intermediate files | `qa.json` |
 
-`analyze` and `run --only vlm,script` persist `manifest.json` before the next command loads the work directory. The manifest supplies saved settings. Explicit configuration keys, environment variables, and CLI options override those settings in that order. Both render commands go through `Pipeline` so the saved render settings and QA state follow the same path.
+`analyze` and `make --only vlm,script` persist `manifest.json` before the next command loads the work directory. The manifest supplies saved settings. Explicit configuration keys, environment variables, and CLI options override those settings in that order. Both render commands go through `Pipeline` so the saved render settings and QA state follow the same path.
 
 `Pipeline.export_edit` reads the original video and existing narration, subtitles, and optional mix. The media module owns the editing codecs and the two XML serializers because the publishing renderer produces a single composited movie. Each export writes a temporary sibling directory and publishes the complete bundle with a rename. The job manifest declares the default destination in `files.edit_export`, and the bundle manifest lists the files relative to the bundle root. The XML references the assets at the destination so it can be imported directly there.
 
@@ -559,28 +561,30 @@ Thresholds are centralized in `QAThresholds` and populated from the `qa_*` field
 
 ### 5.12 CLI output directories and interaction
 
-All directory-creating CLI entry commands (`run`, `analyze`, and `scan`) share one output-directory, confirmation, and verbosity contract. Commands that operate on an existing directory (`script`, `voiceover`, `subtitle`, `mix`, `render`, `check-video`, `resume`, `prepare-post`, `export`, `pick`) already receive an explicit target path and do not prompt.
+All directory-creating CLI entry commands (`make`, `run`, `analyze`, and `scan`) share one output-directory, confirmation, and verbosity contract. Commands that operate on an existing directory (`script`, `voiceover`, `subtitle`, `mix`, `render`, `check-video`, `make`, `prepare-post`, `export`, `pick`) already receive an explicit target path and do not prompt.
 
 #### Output directory layout and precedence
 
-When ReachReel is installed on `PATH`, generated outputs stay grouped under `<CWD>/output/` by default (`work_root = "output"` in `core/config.py`) so the user's current folder stays uncluttered and cleanup / `.gitignore` rules remain trivial:
+Generated outputs stay grouped in the workspace. The installer offers `output/` inside the installation folder. Without an installation config or a CLI override, the built-in fallback is `<CWD>/output/`.
 
 ```text
-<CWD>/output/
+<workspace>/
+├── batches/<batch_name>_<input_id>/   # batch.json and independent jobs/
 ├── catalogs/
 │   └── <source_name>/                 # media catalog (reachreel scan)
-├── <video_stem>_<YYYYMMDD_HHMMSS>/    # single-video workdir (reachreel analyze / run)
+├── <video_stem>_<job_id>/            # reusable single-video job (reachreel make)
+├── <video_stem>_<YYYYMMDD_HHMMSS>/    # new analysis job (reachreel analyze)
 └── ...
 ```
 
 Resolution precedence (highest priority first):
 
-1. **Explicit `--work-root <dir>`** selects the parent under which ReachReel creates `catalogs/<source_name>/` or `<video_stem>_<YYYYMMDD_HHMMSS>/`. The command runs without a confirmation prompt. This is the same parent used by `work_root` in `config.toml` and `reachreel studio --work-root`.
-2. **Explicit `work_root` in `config.toml`** (distinguished from the built-in code default) -> execute immediately, no confirmation prompt.
+1. **Explicit `--workspace <dir>`** selects the parent under which ReachReel creates the command-specific directory shown above. The command runs without a confirmation prompt. This is the same parent used by `workspace` in `config.toml` and `reachreel studio --workspace`.
+2. **Explicit `workspace` in `config.toml`** (distinguished from the built-in code default) -> execute immediately, no confirmation prompt.
 3. **Zero-config fallback (`<CWD>/output/...`)**:
    - **Interactive terminal (`sys.stdin.isatty()` and not `--json`)**: print the read-only source path (plus discovery summary where applicable) and the resolved absolute output path, then prompt `[Y/n]` (skipped with `-y` / `--yes`).
    - **Output-inside-source guard**: if the resolved output path is inside or equal to the source directory (for example running inside the footage directory), print an explicit warning that original media will not be modified, switch the prompt default to conservative `[y/N]`, and exclude the output directory from recursive input scanning.
-   - **Unwritable destination guard**: if the resolved parent directory is not writable (for example `/` or a read-only mount), fail fast and suggest passing `--work-root <writable_dir>`.
+   - **Unwritable destination guard**: if the resolved parent directory is not writable (for example `/` or a read-only mount), fail fast and suggest passing `--workspace <writable_dir>`.
    - **Non-interactive environment (scripts, CI, agents, pipes, or `--json`)**: never block waiting on `stdin`; proceed with the resolved default path and emit the exact output path in logs or JSON output.
 4. **Desktop / local service (`reachreel studio`)**: no CWD assumption; use `platformdirs` application data directories or UI-selected directories as defined in [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md).
 
@@ -592,15 +596,21 @@ Keep confirmation, logging verbosity, and machine output strictly orthogonal (do
 |---|---|---|
 | `--output-dir <dir>` | `export` | Exact destination directory for the editing bundle |
 | `--output-file <file>` | `licenses`, `voices --preview` | Exact destination file for the license report or voice sample |
-| `--work-root <dir>` | Directory-creating entry commands and `studio` | Parent root overriding `work_root` for auto-named subdirectories |
+| `--workspace <dir>` | Directory-creating entry commands and `studio` | Parent root overriding `workspace` for auto-named subdirectories |
 | `-y`, `--yes` | Directory-creating entry commands and destructive maintenance (`cache clean`) | Skip interactive `Y/n` confirmation prompts |
 | `-q`, `--quiet` | Global (symmetric with `--verbose`) | Suppress routine progress logs; keep errors and final output path; **never** implicitly answers `Y/n` |
 | `--verbose` | Global | Detailed debug logging |
 | `--json` | Machine contract commands | Structured JSON on stdout; suppresses human prose logs and never blocks on `Y/n` |
 
-Pass an existing work directory directly to `run` or `analyze`. The original video path comes from `manifest.json` or from `scenes.json` for older analysis jobs. Scripts should read `workdir` or `catalog_dir` from the `--json` result. See the [migration guidance](USER_GUIDE.md#71-reachreel-run) for older commands.
+Pass an existing work directory directly to `make` or `analyze`. The original video path comes from `manifest.json` or from `scenes.json` for older analysis jobs. Scripts should read `workdir` or `catalog_dir` from the `--json` result. See the [migration guidance](USER_GUIDE.md#71-reachreel-make) for older commands.
 
 Progress uses INFO logs on stderr and is suppressed by `--quiet` and `--json`. `core.progress` owns scoped elapsed-time updates because stage and file logs only report when work begins or advances. Report actual completed units when the total is known. Keep failures visible alongside processed counts. FFmpeg render progress is based on the output timestamp and stays below 100% until the movie is published.
+
+#### Production checkpoints
+
+Single-video `make` jobs are keyed by source path, source fingerprint, and production settings. The job manifest records `subtitle_engine` when processing subtitles or preparing a script for review. This lets a later `make <job-dir>` keep the selected timing mode.
+
+A batch directory is named from the canonical input path. Each job name combines its readable source stem with a digest of relative path, source fingerprint, selected range, and production settings. Job directories use the regular manifest and artifacts. The optional `batch_report` field in each job's `manifest.json` points to the batch report. `batch.json` records the current invocation with `schema_version`, `ok`, `dry_run`, input paths, report path, counts, and ordered `items`. Item status is `pending`, `complete`, `reused`, or `failed`. A dry run returns a preview without creating the report. A real run writes the report atomically before starting and after each item under an advisory batch lock. On retry, the individual jobs determine which stages are current. A failed check can leave a rendered MP4 and its QA report available for review, while the batch still returns exit code 1.
 
 ---
 
@@ -614,7 +624,7 @@ Local inputs live under `inputs/` and are ignored by Git: `inputs/bgm/` is used 
 | VLM | `vlm_cache.json` | VLM settings, scene bounds or frame content change, `--rebuild` |
 | Narration | `script.json` | Writing inputs change for a tracked and unedited draft, explicit script regeneration, `--rebuild`, `--redo-scenes-and-script` |
 | TTS | `tts/seg_*_<hash>.wav` | Text or active voice and synthesis settings change, `--rebuild` |
-| Render | `<source_stem>_narrated.mp4` | rerendered on every `run` |
+| Render | `<source_stem>_narrated.mp4` | reused while its inputs remain current |
 
 The VLM stage refreshes scene detection and frames when its prerequisites change. The commands that start later read their saved inputs and report the prerequisite command when an input is missing.
 
@@ -681,13 +691,13 @@ Add a subparser in `cli.build_parser`, and call one of `Pipeline`'s stages (or a
 - `reachreel mix <workdir>`: redo mixing only;
 - `reachreel render <workdir>`: rerender only;
 - `reachreel check-video <workdir>`: run quality checks only;
-- `reachreel run ... --only vlm,script`: run only the selected stages in pipeline order;
-- `reachreel run ... --dry-run`: print the plan and cache status without writing files.
+- `reachreel make ... --only vlm,script`: run only the selected stages in pipeline order;
+- `reachreel make ... --dry-run`: print the plan and cache status without writing files;
+- `reachreel make <folder-or-selection>`: run the single-video pipeline serially for each batch item.
 
 Possible future additions:
 
-- `reachreel preview ...`: generate a low-resolution preview;
-- `reachreel batch ...`: batch-process a directory.
+- `reachreel preview ...`: generate a low-resolution preview.
 
 ### 7.6 Add a QA check
 
@@ -880,16 +890,16 @@ ffmpeg -hide_banner -loglevel error -y \
 Quick run-through (no Kokoro/Whisper download; uses `say` + the TTS timeline):
 
 ```bash
-reachreel run /tmp/vf_test.mp4 \
-  --work-root /tmp/vf_work \
+reachreel make /tmp/vf_test.mp4 \
+  --workspace /tmp/vf_work \
   --voice-engine say --subtitle-timing segments --no-background-music --subtitle-mode selectable
 ```
 
 Full run-through (requires models):
 
 ```bash
-reachreel run /tmp/vf_test.mp4 \
-  --work-root /tmp/vf_work_full \
+reachreel make /tmp/vf_test.mp4 \
+  --workspace /tmp/vf_work_full \
   --background-music inputs/bgm/niagara-ambient.mp3 \
   --height 720 --fps 30
 ```
@@ -906,7 +916,7 @@ Current:
 - `tests/integration/test_smoke.py` exercises `tts → subtitle --subtitle-timing segments --subtitle-style background → mix → render --subtitle-mode always-on → qa` through the real CLI with macOS `say` and generated footage. Enable it with `REACHREEL_INTEGRATION=1`.
 - `tests/integration/test_scenes.py`: opt-in FFmpeg-only fixtures — a three-colour clip with cuts at 2 s / 4 s for `detect_scenes` (boundaries, `min_len` merge, `max_len` split), no-audio / mono / 5.1 clips for `probe_video` channel reporting, and 90° / 180° / 270° clips for coded-vs-display dimensions.
 - `tests/integration/test_timeline.py`: opt-in fixture for the narration speed-up path — generated WAVs overrun the clip, so `place_segments` must call `atempo`, rewrite `audio_path`, and shorten the durations; the no-fit case is asserted to leave files untouched.
-- `tests/integration/test_smoke.py::OnlyReuseTest`: opt-in `run --only` reuse smoke that hashes `scenes.json` / `narration.wav` / `subtitles.srt` to prove earlier stages are not redone.
+- `tests/integration/test_smoke.py::OnlyReuseTest`: opt-in `make --only` reuse smoke that hashes `scenes.json` / `narration.wav` / `subtitles.srt` to prove earlier stages are not redone.
 - CI runs Ruff and unit tests on `macos-15` for Python 3.11 and 3.12. The Python 3.12 job also builds the package and runs model-free resume, scene, timeline, and editing-export integration tests. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
 - No golden outputs yet.
 
@@ -916,14 +926,14 @@ Suggested additions:
 2. QA threshold tuning against real footage (the fixtures are synthetic);
 3. a stage-command smoke on a rotated portrait clip end to end.
 
-Done: scene detection fixtures, the mix filter graph, manifest `render_settings` reuse, no-audio / mono / 5.1 probing, rotation probing, timeline boundaries plus the `atempo` fit, and `run --only` reuse.
+Done: scene detection fixtures, the mix filter graph, manifest `render_settings` reuse, no-audio / mono / 5.1 probing, rotation probing, timeline boundaries plus the `atempo` fit, and `make --only` reuse.
 
 ---
 
 ## 10. Performance notes
 
 - **VLM is the bottleneck**: 8B model, concurrency 2, about 10–20 seconds per scene. Reducing the scene count or switching to 4B is most effective.
-- **Whisper model loading**: reloaded on every `run`; a cached process or a resident service would be a possible follow-up.
+- **Whisper model loading** happens when generating speech-aligned subtitles in a new process.
 - **TTS is serial**: segments are synthesized in order; Kokoro is fast enough for now.
 - **Rendering is CPU x264**: about 1–2 minutes per minute of 1080p30 footage; `h264_videotoolbox` can speed it up, but quality/bitrate control differs.
 - **Frame extraction runs 4-wide**: 4K footage can still be slow; analyzing a 1080p proxy transcode first is an option.

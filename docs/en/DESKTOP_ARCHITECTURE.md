@@ -279,12 +279,12 @@ All endpoints require `X-ReachReel-Token` (see §10). By default it listens only
 | GET | `/api/health` | — | Version, platform, whether busy, queue length (no token, local only) |
 | GET | `/api/doctor` | `doctor --json` | Engine/dependency/model availability matrix; the panel renders it as a checklist |
 | GET | `/api/engines` | — | Registered engines and `available` (unavailable entries grayed out) |
-| POST | `/api/jobs` | `run` | Create a job and enqueue it. body: `{video, brief, preset, settings, only, pause_after}` |
+| POST | `/api/jobs` | `make` | Create a job and enqueue it. body: `{video, brief, preset, settings, only, pause_after}` |
 | GET | `/api/jobs` | — | List, supports `?status=&limit=` |
 | GET | `/api/jobs/{id}` | — | Details: manifest summary + stage status + QA |
-| GET | `/api/jobs/{id}/events` | `run --emit-events` | SSE, supports `?since=` |
+| GET | `/api/jobs/{id}/events` | `make --emit-events` | SSE, supports `?since=` |
 | POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` the subprocess tree |
-| POST | `/api/jobs/{id}/retry` | `resume <workdir>` | Continue from cache, keeping known stages |
+| POST | `/api/jobs/{id}/retry` | `make <workdir>` | Continue from cache, keeping known stages |
 | POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`, **the only entry point for local reruns** |
 | GET/PUT | `/api/jobs/{id}/script` | Edit `script.json` by hand | Review page read/write; after PUT it is recommended to automatically trigger `tts→…→qa` |
 | GET | `/api/jobs/{id}/preview/{name}` | — | Play allowlisted artifacts. Request `final.mp4` to play the current render |
@@ -556,7 +556,7 @@ v3 is not "going cloud" but "local node + remote interface": compute and footage
 8. `src/reachreel/events.py`: `EventSink` + `events.jsonl` + `pipeline._run_stages` instrumentation
 9. `src/reachreel/jobs.py`: SQLite job table, single-worker queue, startup scan recovery
 10. `src/reachreel/server/app.py`: REST + SSE + token
-11. `src/reachreel/cli/main.py` add `studio`, `run --emit-events`
+11. `src/reachreel/cli/main.py` add `studio`, `make --emit-events`
 12. frontend four pages (first validate with a hand-written 200-line HTML page, then move to a framework)
 
 **P2 · Engines and remote (~2 weeks)**
