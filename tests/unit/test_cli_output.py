@@ -25,8 +25,15 @@ class OutputDirectoryTests(unittest.TestCase):
         self.stdout = self.enterContext(redirect_stdout(io.StringIO()))
         self.stderr = self.enterContext(redirect_stderr(io.StringIO()))
         self.tty = self.enterContext(patch("sys.stdin.isatty", return_value=True))
+        # Settings and media live outside the checkout; keep them inside the test.
+        self.data = self.cwd / "platform-data"
+        self.enterContext(patch("reachreel.core.config.default_data_root", return_value=self.data))
+        self.enterContext(
+            patch("reachreel.cli.main.default_config_path", return_value=self.cwd / "platform-data" / "config.toml")
+        )
         self.answer = self.enterContext(patch("builtins.input", return_value=""))
         self.analyze = self.enterContext(patch("reachreel.cli.main.Pipeline.prepare_scenes"))
+        self.enterContext(patch("reachreel.cli.main.Pipeline.prepare_profile"))
         self.enterContext(patch("reachreel.cli.main.Pipeline.understand"))
         self.enterContext(patch("reachreel.cli.main.Pipeline.write_manifest"))
 
@@ -41,7 +48,9 @@ class OutputDirectoryTests(unittest.TestCase):
         config = self.cwd / "config.toml"
         config.write_text('workspace = "new folder"\n', encoding="utf-8")
         self.assertEqual(self.cli("--config", str(config), "--json"), 0)
-        self.assertEqual(Path(json.loads(self.stdout.getvalue())["workdir"]).parent, self.cwd / "new folder")
+        # A relative config value resolves against data_root, never the checkout.
+        self.assertEqual(Path(json.loads(self.stdout.getvalue())["workdir"]).parent,
+                         self.data / "new folder")
         self.stdout.seek(0)
         self.stdout.truncate(0)
         with self.assertRaises(SystemExit):
@@ -49,17 +58,17 @@ class OutputDirectoryTests(unittest.TestCase):
         self.assertIn("--workspace", self.stdout.getvalue())
         self.assertNotIn("--work-root", self.stdout.getvalue())
 
-    def test_legacy_workspace_config_preserves_the_output_location(self) -> None:
+    def test_data_root_moves_the_media_folder(self) -> None:
         config = self.cwd / "settings" / "config.toml"
         config.parent.mkdir()
-        for contents, folder in (
-            ('work_root = "original folder"\n', "original folder"),
-            ('work_root = "original folder"\nworkspace = "new folder"\n', "new folder"),
-        ):
-            with self.subTest(folder=folder), redirect_stdout(io.StringIO()) as stdout:
-                config.write_text(contents, encoding="utf-8")
-                self.assertEqual(self.cli("--config", str(config), "--json"), 0)
-                self.assertEqual(Path(json.loads(stdout.getvalue())["workdir"]).parent, config.parent / folder)
+        elsewhere = self.cwd / "volume"
+        config.write_text(
+            f'data_root = "{elsewhere}"\nworkspace = "jobs"\n', encoding="utf-8"
+        )
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(self.cli("--config", str(config), "--json"), 0)
+        self.assertEqual(Path(json.loads(stdout.getvalue())["workdir"]).parent,
+                         elsewhere / "jobs")
         self.answer.assert_not_called()
 
     def test_entry_commands_reject_exact_destination_flags(self) -> None:
@@ -159,7 +168,7 @@ class OutputDirectoryTests(unittest.TestCase):
     def test_tty_default_prints_paths_and_quiet_still_confirms(self) -> None:
         self.assertEqual(self.cli("-q"), 0)
         self.assertIn(str(self.video), self.stderr.getvalue())
-        self.assertIn(str(self.cwd / "output/clip_"), self.stderr.getvalue())
+        self.assertIn(str(self.data / "output/clip_"), self.stderr.getvalue())
         self.assertIn("[Y/n]", self.stderr.getvalue())
         self.answer.assert_called_once()
         self.assertTrue(Path(self.stdout.getvalue().strip()).parent.is_dir())
@@ -167,12 +176,14 @@ class OutputDirectoryTests(unittest.TestCase):
     def test_analyze_logs_source_path_and_leaves_stdout_for_the_result(self) -> None:
         with self.assertLogs("reachreel", level="INFO") as logs:
             self.assertEqual(self.cli("--yes"), 0)
-        self.assertIn(f"Scene detection + VLM analysis · {self.video}", "\n".join(logs.output))
+        self.assertIn(f"Shot detection + frame analysis · {self.video}", "\n".join(logs.output))
         self.assertEqual(Path(self.stdout.getvalue().strip()).name, "scenes.json")
 
-    def test_inside_source_prompts_with_default_no(self) -> None:
+    def test_data_root_inside_the_footage_prompts_with_default_no(self) -> None:
+        config = self.cwd / "config.toml"
+        config.write_text(f'data_root = "{self.video.parent}"\n', encoding="utf-8")
         with chdir(self.video.parent), self.assertRaises(SystemExit) as result:
-            self.cli()
+            self.cli("--config", str(config))
         self.assertEqual(result.exception.code, 1)
         self.assertIn("[y/N]", self.stderr.getvalue())
         self.assertIn("inside the source directory", self.stderr.getvalue())
@@ -188,7 +199,7 @@ class OutputDirectoryTests(unittest.TestCase):
     def test_json_non_tty_ci_and_yes_bypass_confirmation(self) -> None:
         self.assertEqual(self.cli("--json"), 0)
         self.assertEqual(Path(json.loads(self.stdout.getvalue())["workdir"]).parent,
-                         self.cwd / "output")
+                         self.data / "output")
         self.tty.return_value = False
         self.assertEqual(self.cli(), 0)
         self.tty.return_value = True

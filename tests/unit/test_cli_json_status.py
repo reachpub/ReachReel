@@ -64,6 +64,24 @@ def _seed_complete_workdir(root: Path) -> tuple[Path, Path]:
         },
     )
 
+    atomic_write_json(
+        workdir / "profile.json",
+        {
+            "schema_version": 1,
+            "inputs_key": "p1",
+            "profile": {
+                "genre": "scenery",
+                "subject": "a calm harbor at sunset",
+                "viewer": "anyone scrolling by",
+                "intent": "slow down and look",
+                "tone": "quiet",
+                "narration_strategy": "observe",
+                "avoid": ["shot-by-shot inventory"],
+                "summary": "A calm harbor at sunset.",
+            },
+        },
+    )
+
     stage_inputs = StageInputs(workdir, video)
     render_inputs = stage_inputs.capture("render")
     render_inputs["output"] = stage_inputs.rendered_key() or ""
@@ -83,16 +101,17 @@ def _seed_complete_workdir(root: Path) -> tuple[Path, Path]:
             "workdir": str(workdir),
             "output": str(workdir / "final.mp4"),
             "settings": {
-                "vlm_model": "qwen2.5vl:7b",
+                "vision_model": "qwen2.5vl:7b",
                 "llm_model": "qwen2.5:14b",
                 "tts_engine": "kokoro",
                 "voice": "af_heart",
-                "whisper_model": "mlx-community/whisper-large-v3-turbo",
+                "subtitle_model": "mlx-community/whisper-large-v3-turbo",
                 "burned_subtitles": True,
             },
             "settings_snapshot": {"content_language": "en"},
             "quality_flags": [],
             "artifact_inputs": {
+                "profile": stage_inputs.capture("profile"),
                 "vlm": stage_inputs.capture("vlm"),
                 "tts": stage_inputs.capture("tts"),
                 "subtitles": stage_inputs.capture("subtitles"),
@@ -190,7 +209,7 @@ class RunJsonTests(unittest.TestCase):
             (workdir / "final.mp4").unlink()
             config = root / "config.toml"
             config.write_text("[qa]\nfreeze_min_seconds = 11.0\n", encoding="utf-8")
-            with patch("reachreel.cli.main._installed_config", return_value=config):
+            with patch("reachreel.cli.main._default_config", return_value=config):
                 for options, threshold in (([], 7.0), (["--config", str(config)], 11.0)):
                     with self.subTest(threshold=threshold), redirect_stdout(io.StringIO()) as stdout:
                         self.assertEqual(main(["check-video", str(workdir), "--json", *options]), 1)
@@ -201,7 +220,7 @@ class RunJsonTests(unittest.TestCase):
             source, workdir = _seed_complete_workdir(Path(tmp))
             info = VideoInfo(str(source), 12.0, 1080, 1920, 30.0, True)
             with (
-                patch.dict(os.environ, {"REACHREEL_VLM_MODEL": "another-vlm"}),
+                patch.dict(os.environ, {"REACHREEL_VISION_MODEL": "another-vlm"}),
                 patch("reachreel.pipeline.orchestrator.probe_video", return_value=info),
                 redirect_stdout(io.StringIO()) as stdout,
             ):
@@ -305,7 +324,7 @@ class RunJsonTests(unittest.TestCase):
             ):
                 rc = main([
                     "make", str(workdir),
-                    "--only", "qa", "--fail-on-warning", "--json",
+                    "--only", "check-video", "--fail-on-warning", "--json",
                 ])
             self.assertEqual(rc, 1)
             self.assertEqual(seen_print_qa, [False])
@@ -352,14 +371,24 @@ class RunJsonTests(unittest.TestCase):
                 )
                 self.script_md_path.write_text("# Script\n", encoding="utf-8")
                 atomic_write_json(
+                    self.workdir / "profile.json",
+                    {"schema_version": 1, "inputs_key": "p1",
+                     "profile": {"genre": "scenery", "narration_strategy": "observe",
+                                 "summary": "A mountain trail."}},
+                )
+                inputs = StageInputs(self.workdir, video)
+                atomic_write_json(
                     self.manifest_path,
                     {
                         "schema_version": 2,
                         "video": {"path": str(video), "duration": 10.0},
-                        "artifact_inputs": {"vlm": StageInputs(self.workdir, video).capture("vlm")},
+                        "artifact_inputs": {
+                            "profile": inputs.capture("profile"),
+                            "vlm": inputs.capture("vlm"),
+                        },
                     },
                 )
-                self.executed_stages = ["probe", "vlm", "script"]
+                self.executed_stages = ["probe", "profile", "vlm", "script"]
                 return self.script_path
 
             buf = io.StringIO()

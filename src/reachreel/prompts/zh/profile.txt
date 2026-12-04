@@ -1,0 +1,33 @@
+你正在决定一条视频该怎么配旁白，先别写任何一个字的稿子。
+
+看下面这 {count} 张图，它们从一段 {duration:.1f} 秒的视频里均匀抽出。{context}
+
+先回答一个解说编导必须知道的问题：
+- genre：这是什么类型的素材，从 scenery（风景）、vlog（随手记录）、craft（手工/实操）、food（美食）、event（活动）、portrait（人物）、city（城市）、wildlife（动物）、other 里选一个。
+- subject：观众会说这条视频在拍什么。
+- viewer：谁在看，他想看什么。
+- intent：这条视频想让人感觉到什么、明白什么。
+- tone：旁白应该用什么口气。
+- narration_strategy：这条视频里旁白该怎么说话。
+- avoid：两三条会毁掉这条视频的旁白习惯。
+- summary：一句话说清整条视频。
+
+narration_strategy 可选值：
+- describe_action：画面里有人在做事，观众需要一步步跟上（手工、做菜、维修、演示）。
+- observe：观众看的是画面本身好不好看、什么感觉（风景、水、天气、光线、散步）。旁白只点出值得看的那一处，然后退开，让画面自己说话。
+- narrate：画面里的人物或事件有一个小故事，旁白讲清谁在做什么、为什么重要。
+- inform：画面在讲一个主题，旁白补上观众看不到的知识。
+- silent：画面和原声已经把话说完，加旁白只会碍事。
+
+只根据图里能看到的内容判断。不要编造地点、季节、品牌、事件或人物；图里看不出来就写“unknown”。
+只返回一个 JSON 对象：
+{{
+  "genre": "scenery",
+  "subject": "一个短语",
+  "viewer": "一个短语",
+  "intent": "一个短语",
+  "tone": "一个短语",
+  "narration_strategy": "observe",
+  "avoid": ["短语", "短语"],
+  "summary": "一句话说清整条视频"
+}}

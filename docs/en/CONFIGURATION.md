@@ -10,17 +10,48 @@ This document lists every `config.toml` field, default value, environment variab
 
 ## 1. How configuration is loaded
 
-`./install.sh` saves your settings as `config.toml` in the ReachReel installation folder. New jobs load this file automatically, even when you invoke ReachReel from another folder. If you install from a source checkout in editable mode, you can copy `config.example.toml` to `config.toml` in that checkout. Wheel installs, including `uv tool install`, use built-in defaults unless you pass `--config FILE`.
+Settings live in the platform configuration directory, never in the code checkout:
+
+| File | macOS | Linux |
+|---|---|---|
+| `config.toml` | `~/Library/Application Support/reachreel/config.toml` | `~/.config/reachreel/config.toml` |
+
+`./install.sh` creates that file. New jobs load it automatically, even when you invoke ReachReel from another folder. `reachreel doctor` prints the exact path on your machine. `uv tool install` and other wheel installs use built-in defaults until the file exists or you pass `--config FILE`.
+
+Media lives in a visible folder so you can browse the videos you made:
+
+| Folder | Default |
+|---|---|
+| `data_root` | `~/reach-workspace/reachreel` |
+| music | `~/reach-workspace/reachreel/inputs/bgm/` |
+| job directories and finished videos | `~/reach-workspace/reachreel/output/` |
+
+Point `data_root` somewhere else — an external drive, for example — to move all of it. `--data-dir DIR` sets it during installation, and the installer asks for it. A settings file stays in the platform configuration directory because it is edited rarely; `reachreel --help` and `reachreel doctor` both print its path.
+
+`~/reach-workspace` is the container shared by every Reach product: each product owns one child folder named after its CLI, so ReachRelay reads `~/reach-workspace/reachrelay` while ReachReel reads `~/reach-workspace/reachreel`. The rule is recorded in the organisation planning repo (`reachpub-hq/organization/local-paths.md`).
 
 Existing jobs continue to use the settings saved in their work directories. Use `--config FILE` to choose another file for a new job or to override settings for an existing job.
-
-The installer asks where to save scans, jobs, and finished videos. Press Enter for `output` inside the installation folder. To change the default later, edit `workspace` in `config.toml`. For one command, pass `--workspace DIR`.
-
-When upgrading, rename `work_root` to `workspace` in `config.toml`. ReachReel still reads `work_root` if the file has no `workspace` key.
 
 ```bash
 reachreel make video.mp4 --config alternate.toml
 ```
+
+### Changing settings from the CLI
+
+You never have to find the file:
+
+```bash
+reachreel config path                      # where the settings file lives
+reachreel config list                      # every key and the value in effect
+reachreel config get quality               # one value
+reachreel config set quality balanced      # change one value (writes the file)
+reachreel config set freeze_min_seconds 4  # [qa] keys are written into [qa]
+reachreel config unset quality             # back to the default
+reachreel config edit                      # open it in $EDITOR
+reachreel config init --data-dir ~/reels   # create it (same starter install.sh writes)
+```
+
+`config set` validates the key name and the value, keeps comments and every other key, and prints the value that is actually in effect. `config list --json` and `config get --json` support scripts. `data_root`, `workspace`, `bgm_dir`, `bgm_file` and `tts_ref_audio` are paths, so `config list` shows them resolved.
 
 ### Precedence
 
@@ -36,9 +67,10 @@ The work directory snapshot saves the Ollama host, port, and proxy path. URL use
 
 ### Path resolution
 
-- In `config.toml`, relative `bgm_dir`, `bgm_file`, and `workspace` values resolve relative to the **directory containing the config file**.
-- Paths passed on the command line resolve relative to the **current working directory**.
+- Defaults and values in `config.toml` resolve relative to **`data_root`**. A bare `data_root` (or leaving it out) means the platform data folder above.
+- Paths passed on the command line or through environment variables resolve relative to the **current working directory**, because that is what the person typing them expects.
 - `~` expands to your home directory.
+- A relative `data_root` in `config.toml` resolves relative to the current working directory.
 
 For `make`, `analyze`, `scan`, and `run`, setting `workspace` in the loaded configuration selects the output parent and skips the default output confirmation. Override it for one invocation with `--workspace DIR`.
 
@@ -50,7 +82,7 @@ For `make`, `analyze`, `scan`, and `run`, setting `workspace` in the loaded conf
 ui_language = "en"
 content_language = "zh"
 ollama_url = "http://localhost:11434"
-vlm_model = "qwen3-vl:8b-instruct"
+vision_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
 bgm_dir = "inputs/bgm"
 output_height = 1080
@@ -73,13 +105,13 @@ On `make` and other commands that offer it, `--language` sets the interface and 
 | Field | Default | Description | CLI option |
 |---|---|---|---|
 | `ollama_url` | `http://localhost:11434` | Ollama URL | `--ollama-url` |
-| `vlm_model` | `qwen3-vl:8b-instruct` | Visual understanding model; use `qwen3-vl:4b-instruct` on low memory | `--vlm-model` |
+| `vision_model` | `qwen3-vl:8b-instruct` | Model that watches the footage; use `qwen3-vl:4b-instruct` on low memory | `--vision-model` |
 | `llm_model` | `qwen3:30b-instruct` | Script-writing model; `qwen3.5:9b` and `qwen3:8b` are alternatives | `--llm-model` |
-| `vlm_workers` | `2` | VLM concurrency; higher is faster but uses more memory | `--vlm-workers` |
-| `vlm_frames_per_scene` | `3` | Number of keyframes extracted per scene | `--vlm-frames` |
+| `vision_workers` | `2` | How many shots are analyzed at the same time; higher is faster but uses more memory | `--vision-workers` |
+| `vision_frames_per_shot` | `3` | How many pictures are looked at per shot | `--vision-frames` |
 | `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `make` to specify the check explicitly. | `--cut-completion` |
-| `vlm_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory | — |
-| `vlm_frame_dedup` | `4.0` | Frames whose 16x16 grayscale difference from the previous kept frame is below this are dropped before the VLM call; `0` disables it and sends every frame | `--vlm-dedup` |
+| `vision_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory | — |
+| `vision_frame_dedup` | `4.0` | Pictures whose 16x16 grayscale difference from the previous kept one is below this are dropped before the model call; `0` sends every picture | `--vision-dedup` |
 | `llm_temperature` | `0.6` | Script-writing temperature; lower is steadier, higher is more varied | — |
 
 ### Trial a smaller Ollama context
@@ -92,7 +124,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 Verify the effective context and model memory with `ollama ps` during analysis. Compare labeled occurrences, subject attribution, unsupported claims, and cuts against a separate work directory using the base model. Omit the model override on the next job to use the configured model again. [Ollama Modelfile reference](https://docs.ollama.com/modelfile)
@@ -103,16 +135,16 @@ Verify the effective context and model memory with `ollama ps` during analysis. 
 
 | Field | Default | Description | CLI option |
 |---|---|---|---|
-| `scene_threshold` | `0.32` | FFmpeg scene score threshold; lower is more sensitive and cuts into smaller pieces | `--scene-threshold` |
+| `shot_sensitivity` | `0.32` | FFmpeg scene score threshold; lower is more sensitive and cuts into smaller pieces | `--shot-sensitivity` |
 | `min_scene_seconds` | `1.2` | Scenes shorter than this are candidates for merging | — |
 | `max_scene_seconds` | `8.0` | Long takes are split into chunks no longer than this | — |
 | `max_scenes` | `160` | Maximum number of scenes; excess scenes are merged evenly | — |
 
 Tuning suggestions:
 
-- Continuous single take / slow pan: lower `scene_threshold` to `0.22–0.26`, or increase `max_scene_seconds`.
-- Fast cuts / action footage: raise `scene_threshold` to `0.38–0.45` to avoid fragmented scenes.
-- VLM too slow: increase `max_scene_seconds` (fewer scenes) and reduce `vlm_frames_per_scene`. `vlm_frame_dedup` already collapses static shots to a single frame; raise it when a slow pan still sends near-identical frames.
+- Continuous single take / slow pan: lower `shot_sensitivity` to `0.22–0.26`, or increase `max_scene_seconds`.
+- Fast cuts / action footage: raise `shot_sensitivity` to `0.38–0.45` to avoid fragmented scenes.
+- The analysis is too slow: increase `max_scene_seconds` (fewer scenes) and reduce `vision_frames_per_shot`. `vision_frame_dedup` already collapses static shots to a single frame; raise it when a slow pan still sends near-identical frames.
 
 ---
 
@@ -240,8 +272,8 @@ Sampling options such as `--tts-temperature`, `--tts-top-p`, `--tts-top-k`, `--t
 
 | Field | Default | Description | CLI option |
 |---|---|---|---|
-| `whisper_model` | `mlx-community/whisper-large-v3-turbo` | mlx-whisper model | `--whisper-model` |
-| `asr_language` | `""` | Whisper recognition hint; empty follows the primary subtag of `content_language` | — |
+| `subtitle_model` | `mlx-community/whisper-large-v3-turbo` | mlx-whisper model | `--subtitle-model` |
+| `subtitle_language` | `""` | Whisper recognition hint; empty follows the primary subtag of `content_language` | — |
 | `subtitle_text` | `script` | `script`: script text + Whisper timestamps; `asr`: use Whisper text directly | — |
 | `subtitle_max_chars` | `0` | Maximum characters per line; `0` follows the content language (`18` for `zh-CN`, `42` for `en`) | `--subtitle-chars-per-line` |
 | `subtitle_max_lines` | `2` | Maximum lines per subtitle cue | — |
@@ -327,9 +359,9 @@ reachreel render output/xxx --subtitle-size 52
 | `bgm_duck_db` | `-16.0` | BGM ducking depth; a larger absolute value ducks harder | `--background-music-reduction` |
 | `ambient_volume` | `0.16` | Base ambient audio volume | `--original-audio-volume` |
 | `ambient_duck_db` | `-10.0` | Ambient ducking depth | `--original-audio-reduction` |
-| `target_lufs` | `-14.0` | Target loudness for the final mix | `--target-lufs` |
-| `true_peak` | `-1.5` | True-peak ceiling in dBTP | — |
-| `two_pass_loudnorm` | `true` | Measure the mix first, then linear-normalize | — |
+| `loudness` | `-14.0` | Target loudness for the final mix | `--loudness` |
+| `peak_ceiling` | `-1.5` | True-peak ceiling in dBTP | — |
+| `accurate_loudness` | `true` | Measure the mix first, then linear-normalize | — |
 | `bgm_fade_seconds` | `2.0` | Fade the BGM out over the final N seconds; `0` disables | `--background-music-fade-out` |
 
 Both reduction settings use dB values to choose a compression ratio, approximately `abs(db)/2`, within 2–20. Try a value from `-48` to `0`. For example, `-20` lowers the sound more than `-10` during narration. Values closer to zero give lighter compression.
@@ -356,15 +388,15 @@ ambient_duck_db = -8.0
 |---|---|---|---|
 | `output_height` | `0` | Output height; 0 = keep the source height. With 0 and a source whose short side is above 1080, `render` logs a warning: the file stays at source resolution and the subtitle size looks small on a 4K frame. Pass `--height 1080` for 4K footage | `--height` |
 | `output_fps` | `0` | Output frame rate; 0 = keep the source frame rate | `--fps` |
-| `crf` | `18` | x264 CRF; higher means a smaller file | `--crf` |
+| `quality` | `high` | Video quality level. `high` keeps the most detail, `balanced` saves space, `small` gives the smallest file. Each level maps to an x264 CRF internally | `--quality` |
 | `preset` | `medium` | x264 preset: `veryfast` / `fast` / `medium` / `slow` | — |
 | `audio_bitrate` | `192k` | AAC bitrate | — |
 | `burn_subtitles` | `true` | `true` puts subtitles on the video. `false` lets viewers turn them on or off. The corresponding CLI values are `--subtitle-mode always-on` and `--subtitle-mode selectable` | `--subtitle-mode` |
-| `workspace` | `output` | Folder for catalogs, job folders, and finished videos | `--workspace` |
-| `cache_enabled` | `true` | Reuse VLM analysis and TTS audio across work directories | `--no-cache` |
+| `workspace` | `output` | Folder under `data_root` for catalogs, job folders, and finished videos | `--workspace` |
+| `cache_enabled` | `true` | Reuse the frame analysis and TTS audio across work directories | `--no-cache` |
 | `cache_dir` | `""` | Shared cache root; empty means the platform cache dir (`~/Library/Caches/reachreel` on macOS, legacy `~/.cache/reachreel` reused if present) | `--cache-dir` |
 
-The shared cache reuses successful VLM results for matching video, frames, and analysis settings. It reuses complete TTS WAV files for matching text and synthesis settings. Invalid or truncated WAV files are ignored. Disable the shared cache with `cache_enabled = false`, `REACHREEL_CACHE=0`, or the global `--no-cache` flag.
+The shared cache reuses successful analysis results for matching video, frames, and analysis settings. It reuses complete TTS WAV files for matching text and synthesis settings. Invalid or truncated WAV files are ignored. Disable the shared cache with `cache_enabled = false`, `REACHREEL_CACHE=0`, or the global `--no-cache` flag.
 
 ```bash
 reachreel cache info
@@ -377,7 +409,7 @@ Common settings:
 # 4K landscape
 output_height = 1080
 output_fps = 30
-crf = 20
+quality = "balanced"
 
 # Portrait
 output_height = 1920
@@ -433,11 +465,11 @@ skip_subtitle_pixels = false
 | `REACHREEL_LANG` | `ui_language` |
 | `REACHREEL_CONTENT_LANGUAGE` | `content_language` |
 | `REACHREEL_OLLAMA_URL` | `ollama_url` |
-| `REACHREEL_VLM_MODEL` | `vlm_model` |
+| `REACHREEL_VISION_MODEL` | `vision_model` |
 | `REACHREEL_LLM_MODEL` | `llm_model` |
 | `REACHREEL_VOICE` | `voice` |
 | `REACHREEL_BGM_DIR` | `bgm_dir` |
-| `REACHREEL_WHISPER_MODEL` | `whisper_model` |
+| `REACHREEL_WHISPER_MODEL` | `subtitle_model` |
 | `REACHREEL_TTS_ENGINE` | `tts_engine` |
 | `REACHREEL_CACHE_DIR` | `cache_dir` |
 | `REACHREEL_CACHE` | Set to `0` / `false` to disable the shared cache (`cache_enabled`) |
@@ -447,7 +479,7 @@ Example:
 
 ```bash
 export REACHREEL_OLLAMA_URL=http://127.0.0.1:11434
-export REACHREEL_VLM_MODEL=qwen3-vl:4b-instruct
+export REACHREEL_VISION_MODEL=qwen3-vl:4b-instruct
 reachreel make video.mp4
 ```
 
@@ -462,17 +494,17 @@ content_language = "zh"
 
 # Models
 ollama_url = "http://localhost:11434"
-vlm_model = "qwen3-vl:8b-instruct"
+vision_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
-vlm_workers = 2
-vlm_frames_per_scene = 3
+vision_workers = 2
+vision_frames_per_shot = 3
 cut_completion = "auto"
-vlm_max_width = 768
-vlm_frame_dedup = 4.0
+vision_max_width = 768
+vision_frame_dedup = 4.0
 llm_temperature = 0.6
 
 # Scenes
-scene_threshold = 0.32
+shot_sensitivity = 0.32
 min_scene_seconds = 1.2
 max_scene_seconds = 8.0
 max_scenes = 160
@@ -496,8 +528,8 @@ tts_speed = 1.0
 say_voice = "Tingting"
 
 # Subtitles
-whisper_model = "mlx-community/whisper-large-v3-turbo"
-asr_language = ""            # empty follows content_language
+subtitle_model = "mlx-community/whisper-large-v3-turbo"
+subtitle_language = ""            # empty follows content_language
 subtitle_text = "script"
 subtitle_max_chars = 18
 subtitle_max_lines = 2
@@ -519,15 +551,15 @@ bgm_volume = 0.20
 bgm_duck_db = -16.0
 ambient_volume = 0.16
 ambient_duck_db = -10.0
-target_lufs = -14.0
-true_peak = -1.5
-two_pass_loudnorm = true
+loudness = -14.0
+peak_ceiling = -1.5
+accurate_loudness = true
 bgm_fade_seconds = 2.0
 
 # Rendering
 output_height = 1080
 output_fps = 30
-crf = 20
+quality = "balanced"
 preset = "medium"
 audio_bitrate = "192k"
 burn_subtitles = true

@@ -60,6 +60,12 @@ def _seed_post_script_workdir(root: Path, *, delete_source: bool = False) -> tup
             "generation": {"inputs_key": "k1", "segments_key": "orig"},
         },
     )
+    atomic_write_json(
+        workdir / "profile.json",
+        {"schema_version": 1, "inputs_key": "p1",
+         "profile": {"genre": "scenery", "narration_strategy": "observe",
+                     "summary": "A misty waterfall."}},
+    )
     stage_inputs = StageInputs(workdir, video)
     atomic_write_json(
         workdir / "manifest.json",
@@ -77,7 +83,10 @@ def _seed_post_script_workdir(root: Path, *, delete_source: bool = False) -> tup
             "output": str(workdir / "final.mp4"),
             "settings": {"tts_engine": "kokoro", "voice": "af_heart"},
             "settings_snapshot": {"content_language": "en"},
-            "artifact_inputs": {"vlm": stage_inputs.capture("vlm")},
+            "artifact_inputs": {
+                "profile": stage_inputs.capture("profile"),
+                "vlm": stage_inputs.capture("vlm"),
+            },
         },
     )
     if delete_source:
@@ -271,10 +280,10 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
         self.assertIn("--ui-language", global_flags)
         self.assertTrue({"--language", "--content-language", "--voice-language"}.isdisjoint(global_flags))
         for command, expected, excluded in (
-            ("analyze", {"--vlm-model", "--content-language"}, {"--llm-model", "--voice", "--whisper-model"}),
-            ("script", {"--llm-model", "--vlm-model", "--content-language"}, {"--voice", "--whisper-model"}),
-            ("voiceover", {"--voice", "--voice-engine", "--voice-language"}, {"--vlm-model", "--whisper-model"}),
-            ("subtitle", {"--whisper-model", "--content-language"}, {"--ollama-url", "--voice", "--voice-language"}),
+            ("analyze", {"--vision-model", "--content-language"}, {"--llm-model", "--voice", "--subtitle-model"}),
+            ("script", {"--llm-model", "--vision-model", "--content-language"}, {"--voice", "--subtitle-model"}),
+            ("voiceover", {"--voice", "--voice-engine", "--voice-language"}, {"--vision-model", "--subtitle-model"}),
+            ("subtitle", {"--subtitle-model", "--content-language"}, {"--ollama-url", "--voice", "--voice-language"}),
             ("check-video", {"--ui-language"}, {"--language", "--content-language", "--voice-language"}),
         ):
             with self.subTest(command=command):
@@ -357,17 +366,17 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
         parser = build_parser()
         args = parser.parse_args([
             "make", "/tmp/video.mp4", "--ui-language", "zh-CN", "--no-cache",
-            "--cache-dir", "/tmp/rr", "--verbose", "--crf", "20",
-            "--background-music-volume", "0.25", "--target-lufs", "-16",
+            "--cache-dir", "/tmp/rr", "--verbose", "--quality", "balanced",
+            "--background-music-volume", "0.25", "--loudness", "-16",
         ])
         self.assertEqual(args.ui_language, "zh-CN")
         self.assertTrue(args.no_cache)
         self.assertEqual(args.cache_dir, "/tmp/rr")
         self.assertTrue(args.verbose)
         overrides = _overrides(args)
-        self.assertEqual(overrides["crf"], 20)
+        self.assertEqual(overrides["quality"], "balanced")
         self.assertEqual(overrides["bgm_volume"], 0.25)
-        self.assertEqual(overrides["target_lufs"], -16.0)
+        self.assertEqual(overrides["loudness"], -16.0)
 
     def test_stage_specific_new_flags(self) -> None:
         parser = build_parser()
@@ -377,7 +386,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
 
         mix_args = parser.parse_args([
             "mix", "/tmp/job", "--background-music-volume", "0.15", "--background-music-reduction", "-18",
-            "--original-audio-volume", "0.1", "--original-audio-reduction", "-12", "--target-lufs", "-15", "--json",
+            "--original-audio-volume", "0.1", "--original-audio-reduction", "-12", "--loudness", "-15", "--json",
         ])
         self.assertEqual(mix_args.background_music_reduction, -18.0)
         self.assertTrue(mix_args.json)
@@ -628,7 +637,7 @@ class CliFlagsAndJsonPurityTests(unittest.TestCase):
             ):
                 rc = main([
                     "make", str(workdir),
-                    "--only", "voiceover,subtitles,mix,render,qa", "--json",
+                    "--only", "voiceover,subtitle,mix,render,check-video", "--json",
                 ])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())

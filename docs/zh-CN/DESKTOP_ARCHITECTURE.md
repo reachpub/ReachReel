@@ -60,7 +60,7 @@ iPad / 笔记本浏览器（在沙发上审文案、改一句、点重跑）
 
 1. **服务端是唯一入口。** CLI 与面板共享同一套 `Pipeline` / `JobRunner` 调用层，不各写一套逻辑。
 2. **磁盘即真相。** 任务状态来自 `manifest.json` 与 `events.jsonl`，不是内存里的对象。进程重启后扫描 `output/` 重建任务列表。
-3. **单 worker 串行队列。** MLX/Ollama 吃满内存，任务级并发只会 OOM。并发只发生在任务内部（`vlm_workers`）。
+3. **单 worker 串行队列。** MLX/Ollama 吃满内存，任务级并发只会 OOM。并发只发生在任务内部（`vision_workers`）。
 4. **本地优先，引擎可插拔。** MLX 是「arm64 上的加速后端之一」，不是唯一实现；远程模型是可选兜底，不是主路径。
 5. **隐私边界靠近素材，交互边界远离机器。** 画面帧留在本机；只有文字摘要/旁白允许走远程。
 6. **阶段级动作必须一一对应。** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`。
@@ -400,7 +400,7 @@ provider = "mlx-whisper"     # mlx-whisper | faster-whisper | openai
 model    = "mlx-community/whisper-large-v3-turbo"
 ```
 
-向后兼容：旧的扁平键（`ollama_url`、`vlm_model`、`llm_model`、`tts_engine`、`whisper_model`）继续有效，加载时映射到新分组，优先级不变（默认值 < toml < 环境变量 < CLI）。
+向后兼容：旧的扁平键（`ollama_url`、`vision_model`、`llm_model`、`tts_engine`、`subtitle_model`）继续有效，加载时映射到新分组，优先级不变（默认值 < toml < 环境变量 < CLI）。
 
 **密钥不进 toml**：macOS Keychain（`security add-generic-password`）、Windows DPAPI、Linux `secret-tool`；退路是 `api_key_env` 指向的环境变量。面板用掩码输入。
 
@@ -435,7 +435,7 @@ reachreel doctor --json
    "asr":{"provider":"mlx-whisper","location":"local","ok":true,"detail":"..."}},
  "deps":{"ffmpeg":{"ok":true,"path":"/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg","libass":true},
          "fonts":{"ok":true,"path":".../NotoSansSC-Subset.otf"}},
- "notes":["内存 16 GB：建议 vlm_workers = 1"]}
+ "notes":["内存 16 GB：建议 vision_workers = 1"]}
 ```
 
 ---
@@ -450,10 +450,10 @@ reachreel doctor --json
 | 2 | `config.py:53` | `subtitle_font = "PingFang SC"` 仅 macOS；缺失时 libass 静默回退 → 字宽变化 → QA「字幕超框」误报 | 随包分发子集化思源黑体/Noto Sans SC，`subtitles` 滤镜加 `fontsdir=`，`FontName` 固定 |
 | 3 | `pyproject.toml` | MLX 依赖在 Windows/x86 上安装直接失败 | 拆 extras：`accel-mlx` / `cpu` / `gui`；`misaki[zh]` 留在主依赖 |
 | 4 | 依赖树 | `torch` 装了 580 MB 但代码零 import；Windows CUDA 版更夸张 | 构建时剔除，或 `--no-deps` 精确安装 |
-| 5 | 全局 | 路径依赖 CWD（`output/`、`inputs/bgm/`），`.app`/`.exe` 里必然失败 | `platformdirs`：`~/Library/Application Support/ReachReel`、`%APPDATA%\ReachReel`、`~/.local/share/reachreel` |
+| 5 | 全局 | 路径依赖 CWD（`output/`、`inputs/bgm/`），`.app`/`.exe` 里必然失败 | 设置放 `platformdirs` 配置目录；素材放可见的 `data_root`，默认 `~/reach-workspace/reachreel` |
 | 6 | `util.py:94` | FFmpeg 探测硬编码 Homebrew 路径 | 增加「应用自带 `<resources>/bin/ffmpeg`」并优先；Windows 用 BtbN GPL 静态包，Linux 用 johnvansickle static |
 
-其他平台细节：Windows 长路径（workdir 用短 ID，不展开中文名）、`vlm_workers` 默认值按平台（Windows 显存回收慢，默认 1）、`say` 引擎标为 macOS-only。
+其他平台细节：Windows 长路径（workdir 用短 ID，不展开中文名）、`vision_workers` 默认值按平台（Windows 显存回收慢，默认 1）、`say` 引擎标为 macOS-only。
 
 ---
 

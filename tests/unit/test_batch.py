@@ -61,33 +61,44 @@ class BatchPlanningTest(unittest.TestCase):
         self.assertIn("Unsafe relative path", json.loads(stdout.getvalue())["error"])
         self.assertFalse(self.output.exists())
 
-    def test_batch_finds_installed_config_from_another_directory(self) -> None:
+    def test_user_config_lives_outside_the_code_checkout(self) -> None:
         install = self.root / "ReachReel"
         module = install / "src/reachreel/cli/main.py"
         module.parent.mkdir(parents=True)
         (install / "install.sh").touch()
-        (install / "config.toml").write_text('workspace = "finished"\n', encoding="utf-8")
+        # A config beside the checkout is ignored: only the platform config counts.
+        (install / "config.toml").write_text('workspace = "checkout"\n', encoding="utf-8")
         (self.source / "video.mp4").write_bytes(b"example source")
-        (self.root / "config.toml").write_text('workspace = "unrelated"\n', encoding="utf-8")
+        user_config = self.root / "platform" / "config.toml"
+        user_config.parent.mkdir()
+        user_config.write_text(
+            f'data_root = "{self.root / "media"}"\nworkspace = "finished"\n', encoding="utf-8"
+        )
 
         with (
             chdir(self.root),
             patch("reachreel.cli.main.__file__", str(module)),
+            patch("reachreel.cli.main.default_config_path", return_value=user_config),
             redirect_stdout(io.StringIO()) as stdout,
         ):
             result = main(["make", str(self.source), "--dry-run", "--json"])
 
         self.assertEqual(result, 0, stdout.getvalue())
         report = json.loads(stdout.getvalue())
-        self.assertEqual(Path(report["batch_dir"]).parent, install / "finished/batches")
-        self.assertFalse((install / "finished").exists())
+        # Relative paths in the config resolve against data_root, not the checkout.
+        self.assertEqual(Path(report["batch_dir"]).parent, self.root / "media" / "finished" / "batches")
+        self.assertFalse((install / "checkout").exists())
 
+        explicit = self.root / "explicit.toml"
+        explicit.write_text(f'data_root = "{self.root}"\nworkspace = "other"\n', encoding="utf-8")
         with (
             chdir(self.root),
             patch("reachreel.cli.main.__file__", str(module)),
+            patch("reachreel.cli.main.default_config_path", return_value=user_config),
             redirect_stdout(io.StringIO()) as stdout,
         ):
-            result = main(["make", str(self.source), "--config", "config.toml", "--dry-run", "--json"])
+            result = main(["make", str(self.source), "--config", str(explicit), "--dry-run", "--json"])
 
         self.assertEqual(result, 0, stdout.getvalue())
-        self.assertEqual(Path(json.loads(stdout.getvalue())["batch_dir"]).parent, self.root / "unrelated/batches")
+        self.assertEqual(Path(json.loads(stdout.getvalue())["batch_dir"]).parent,
+                         self.root / "other" / "batches")

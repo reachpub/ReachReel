@@ -100,7 +100,7 @@ class QATests(unittest.TestCase):
         data = settings_to_dict(Settings())
         json.dumps(data)
         self.assertNotIn("bgm_root_resolved", data)
-        self.assertEqual(data["vlm_model"], "qwen3-vl:8b-instruct")
+        self.assertEqual(data["vision_model"], "qwen3-vl:8b-instruct")
 
     def test_stage_commands_are_registered(self):
         parser = build_parser()
@@ -179,10 +179,10 @@ class QATests(unittest.TestCase):
             manifest = {
                 "video": {"path": str(video)},
                 # The old partial snapshot must not win over render_settings.
-                "settings_snapshot": {"output_height": 1080, "crf": 20, "preset": "medium"},
+                "settings_snapshot": {"output_height": 1080, "quality": "small", "preset": "medium"},
                 "render_settings": {
                     "output_height": 720,
-                    "crf": 18,
+                    "quality": "balanced",
                     "subtitle_size": 44,
                     "subtitle_preset": "douyin",
                     "subtitle_size_unit": "px",
@@ -197,19 +197,19 @@ class QATests(unittest.TestCase):
             args = parser.parse_args(["render", str(workdir)])
             _, reused, _ = _workdir_context(workdir, args, parser)
             self.assertEqual(reused.output_height, 720)
-            self.assertEqual(reused.crf, 18)
+            self.assertEqual(reused.quality, "balanced")
             self.assertEqual(reused.subtitle_size, 44)
             self.assertEqual(reused.subtitle_preset, "douyin")
 
             # CLI overrides still win over the manifest.
-            args = parser.parse_args(["render", str(workdir), "--height", "480", "--crf", "24"])
+            args = parser.parse_args(["render", str(workdir), "--height", "480", "--quality", "high"])
             _, overridden, _ = _workdir_context(workdir, args, parser)
             self.assertEqual(overridden.output_height, 480)
-            self.assertEqual(overridden.crf, 24)
+            self.assertEqual(overridden.quality, "high")
             self.assertEqual(overridden.subtitle_size, 44)
 
     def test_review_stages_stops_at_script(self):
-        self.assertEqual(review_stages(STAGE_ORDER), ["probe", "vlm", "script"])
+        self.assertEqual(review_stages(STAGE_ORDER), ["probe", "profile", "vlm", "script"])
         self.assertEqual(review_stages(["probe", "script", "tts"]), ["probe", "script"])
         with self.assertRaises(ValueError):
             review_stages(["probe", "tts"])
@@ -234,13 +234,13 @@ class QATests(unittest.TestCase):
         self.assertEqual(_flag_stage("unknown"), "")
 
     def test_parse_only(self):
-        self.assertEqual(parse_only("vlm,script"), ["vlm", "script"])
-        self.assertEqual(parse_only("script, vlm"), ["vlm", "script"])
+        self.assertEqual(parse_only("analyze,script"), ["profile", "vlm", "script"])
+        self.assertEqual(parse_only("script, analyze"), ["profile", "vlm", "script"])
         self.assertEqual(parse_only("subtitle"), ["subtitles"])
         self.assertEqual(parse_only("voiceover,subtitle"), ["tts", "subtitles"])
-        self.assertEqual(parse_only("check-video,qa,render"), ["render", "qa"])
-        self.assertEqual(parse_only("tts,timeline", allow_internal=True), ["tts"])
-        for retired in ("tts", "timeline", "all,tts"):
+        self.assertEqual(parse_only("check-video,render"), ["render", "qa"])
+        self.assertEqual(parse_only("tts,profile,vlm", allow_internal=True), ["profile", "vlm", "tts"])
+        for retired in ("vlm", "vlm,script", "scenes", "tts", "timeline", "qa", "subtitles", "analyze,tts"):
             with self.subTest(retired=retired), self.assertRaises(ValueError):
                 parse_only(retired)
         self.assertEqual(parse_only("all"), STAGE_ORDER)
@@ -250,10 +250,10 @@ class QATests(unittest.TestCase):
 
     def test_run_dry_run_and_only_flags(self):
         args = build_parser().parse_args(
-            ["make", "/tmp/video.mp4", "--dry-run", "--only", "vlm,script"]
+            ["make", "/tmp/video.mp4", "--dry-run", "--only", "analyze,script"]
         )
         self.assertTrue(args.dry_run)
-        self.assertEqual(args.only, "vlm,script")
+        self.assertEqual(args.only, "analyze,script")
 
     def test_qa_config_table(self):
         content = (

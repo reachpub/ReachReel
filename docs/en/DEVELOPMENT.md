@@ -79,13 +79,16 @@ qa
 | `src/reachreel/cli/main.py` | Argument parsing, subcommands | `main`, `build_parser` |
 | `src/reachreel/core/config.py` | Config dataclasses, TOML, environment variables, precedence | `Settings`, `Settings.load` |
 | `src/reachreel/core/util.py` | Subprocesses, ffprobe, JSON, timestamps | `run`, `ffprobe_json`, `ffmpeg_full`, `srt_timestamp` |
+| `src/reachreel/core/paths.py` | Platform config file and data root, outside the code checkout | `config_path`, `data_root` |
 | `src/reachreel/core/cache.py` | Shared cache paths, video fingerprint, cleanup | `cache_root`, `video_key`, `cache_stats`, `clean_cache` |
 | `src/reachreel/i18n/__init__.py` | CLI/UI language negotiation and message catalog | `t`, `set_language`, `negotiate_language` |
 | `src/reachreel/prompts/__init__.py` | Prompt-pack and content-catalog loader | `load_prompt`, `load_content`, `text` |
-| `src/reachreel/prompts/{zh,en}/` | Language-specific prompts and fallback data | `vlm.txt`, `script.txt`, `style.txt`, `messages.toml` |
+| `src/reachreel/prompts/{zh,en}/` | Language-specific prompts and fallback data | `profile.txt`, `vlm.txt`, `script.txt`, `style.txt`, `messages.toml` |
 | `src/reachreel/domain/models.py` | Shared domain models | `VideoInfo`, `Scene`, `NarrationSegment`, `Cue`, `QualityFlag` |
+| `src/reachreel/domain/profile.py` | Whole-video profile model shared by the adapter, the orchestrator and the writer | `VideoProfile`, `GENRES`, `NARRATION_STRATEGIES` |
 | `src/reachreel/domain/timeline.py` | Narration placement, global speed-up, narration track | `place_segments`, `build_narration_track` |
-| `src/reachreel/engines/vlm.py` | Ollama OpenAI-compatible client, VLM prompt, cache | `OllamaClient`, `analyze_scenes` |
+| `src/reachreel/engines/vlm.py` | Ollama OpenAI-compatible client, per-shot analysis prompt, cache | `OllamaClient`, `analyze_scenes` |
+| `src/reachreel/engines/profile.py` | Whole-video analysis prompt: genre, viewer, narration approach | `analyze_profile`, `profile_frame_count`, `profile_timestamps` |
 | `src/reachreel/engines/tts.py` | Kokoro / say synthesis, text chunking, cache | `KokoroEngine`, `SayEngine`, `synthesize_segments` |
 | `src/reachreel/generation/script.py` | Script writing, compression/expansion, fallback | `generate_script` |
 | `src/reachreel/media/scenes.py` | Video probing, scene detection, frame extraction | `probe_video`, `detect_scenes`, `extract_frames` |
@@ -107,7 +110,36 @@ qa
 
 All intermediate files live under `workdir/` and use UTF-8 JSON.
 
-### 4.1 `scenes.json`
+### 4.1 `profile.json`
+
+The whole-video analysis. It is written before any shot is read and drives every later wording decision.
+
+```json
+{
+  "schema_version": 1,
+  "inputs_key": "…",
+  "video": {"path": "/abs/path/video.mp4", "duration": 60.371973, "...": "..."},
+  "profile": {
+    "genre": "scenery",
+    "subject": "a park fountain on a lake",
+    "viewer": "someone scrolling short videos",
+    "intent": "slow down and watch the water",
+    "tone": "calm, unhurried",
+    "narration_strategy": "observe",
+    "avoid": ["restating every shot", "bright exclamations"],
+    "summary": "A summer afternoon around a park lake fountain."
+  }
+}
+```
+
+- `genre` is one of `scenery`, `vlog`, `craft`, `food`, `event`, `portrait`, `city`, `wildlife`, `other`.
+- `narration_strategy` is one of `describe_action`, `observe`, `narrate`, `inform`, `silent`. It selects the wording rule the script stage applies and the evidence gate it uses; `observe` and `narrate` are checked structurally instead of clause by clause because they describe appearance rather than asserting a timed action, and `silent` writes no narration at all.
+- `inputs_key` covers the prompt version, source identity, vision model, frame width, content language, and brief. A change reuses nothing.
+- An unavailable model writes `"status": "unavailable"` with the same `inputs_key` and the script stage falls back to scene-by-scene wording. `--rebuild` or `reachreel analyze --refresh` retries.
+- The file is human-editable. Editing it changes the script stage's recorded inputs, so the next `make` rewrites the script even though no setting changed.
+
+### 4.2 `scenes.json`
+
 
 ```json
 {
@@ -157,7 +189,7 @@ All intermediate files live under `workdir/` and use UTF-8 JSON.
 - `inputs_key` records the source and the settings used for scene detection and frame extraction. A run that selects the VLM stage can refresh older `scenes.json` files that lack the key.
 - VLM fields may be empty; the script stage has a fallback.
 
-### 4.2 `vlm_cache.json`
+### 4.3 `vlm_cache.json`
 
 ```json
 {
@@ -182,7 +214,7 @@ All intermediate files live under `workdir/` and use UTF-8 JSON.
 - The cache stores successful results. A later run can retry failed or degraded scenes, including missing frames and unparsed model responses. Older cache keys are rebuilt on use.
 - `analyze --refresh` and `make --rebuild` bypass work directory and shared cache reads. Successful results can populate the caches again.
 
-### 4.3 `script.json`
+### 4.4 `script.json`
 
 ```json
 {
@@ -205,9 +237,9 @@ All intermediate files live under `workdir/` and use UTF-8 JSON.
 - `text` is a human-editable field;
 - `audio_path` / `duration` / `start` / `end` / `tts_speed` are filled in by later stages;
 - `scene_ids` determines which scene the narration is anchored to.
-- Generated scripts also record `generation.inputs_key` (the writing inputs) and `generation.segments_key` (the generated segments). These hashes let a normal resume update a generated script when inputs change while preserving a manually edited one. Scripts from older versions remain reusable when the content language matches.
+- Generated scripts also record `video_profile` (the whole-video analysis the wording followed), `generation.inputs_key` (the writing inputs, including that profile) and `generation.segments_key` (the generated segments). These hashes let a normal resume update a generated script when inputs change while preserving a manually edited one. Scripts from older versions remain reusable when the content language matches.
 
-### 4.4 `timeline.json`
+### 4.5 `timeline.json`
 
 ```json
 {
@@ -227,7 +259,7 @@ All intermediate files live under `workdir/` and use UTF-8 JSON.
 }
 ```
 
-### 4.5 `manifest.json`
+### 4.6 `manifest.json`
 
 Key fields:
 
@@ -238,11 +270,11 @@ Key fields:
   "workdir": "...",
   "output": "...",
   "settings": {
-    "vlm_model": "...",
+    "vision_model": "...",
     "llm_model": "...",
     "tts_engine": "kokoro",
     "voice": "zf_xiaoxiao",
-    "whisper_model": "...",
+    "subtitle_model": "...",
     "bgm": "...",
     "burned_subtitles": true
   },
@@ -262,7 +294,7 @@ Key fields:
   },
   "settings_snapshot": {
     "ollama_url": "http://localhost:11434",
-    "vlm_model": "qwen3-vl:8b-instruct",
+    "vision_model": "qwen3-vl:8b-instruct",
     "llm_model": "qwen3:30b-instruct",
     "voice": "zf_xiaoxiao",
     "tts_engine": "kokoro",
@@ -311,7 +343,7 @@ Key fields:
 
 When `make` updates saved production settings, each successful stage records any remaining stages in `pending_settings_stages`. A retry can finish those stages with the saved settings after an interruption. Each stage clears its entry when it finishes.
 
-`analysis_elapsed_seconds` measures the latest successful `vlm` stage, from capturing inputs through technical scene preparation and visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --json` returns this stage measurement as `elapsed_seconds`.
+`analysis_elapsed_seconds` measures the latest successful `analyze` stage, from capturing inputs through the whole-video pass, technical scene preparation, and per-shot visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --json` returns this stage measurement as `elapsed_seconds`.
 
 `quality_flags` records degradations that did not stop the run. Current codes:
 
@@ -327,10 +359,11 @@ When `make` updates saved production settings, each successful stage records any
 
 `bgm_metadata` is copied from `inputs/bgm/manifest.json` when the track exists in the catalog; `reachreel licenses <workdir>` renders it as `licenses.md`.
 
-### 4.6 Other files
+### 4.7 Other files
 
 | File | Description |
 |---|---|
+| `profile.json` | Whole-video analysis: genre, viewer, tone, narration approach |
 | `frames/*.jpg` | Keyframe for each scene |
 | `tts/seg_XXX_<hash>.wav` | Per-segment voiceover, 48k mono |
 | `narration.wav` | Full-length narration track, including silence gaps |
@@ -345,7 +378,7 @@ When `make` updates saved production settings, each successful stage records any
 | `<source_stem>_narrated.mp4` | Final cut with its path recorded as `output` in `manifest.json` |
 | `edit/` | Optional editing bundle with a relative file inventory in `edit/manifest.json` |
 
-### 4.7 Shared cache (optional)
+### 4.8 Shared cache (optional)
 
 The cross-workdir cache is separate from the work directory:
 
@@ -384,11 +417,11 @@ The VLM file reuses the `vlm_cache.json` schema. `cache_dir` changes the root; `
 
 `extract_frames`:
 
-- for each scene, sample `vlm_frames_per_scene` timestamps evenly within `[start+pad, end-pad]`;
+- for each scene, sample `vision_frames_per_shot` timestamps evenly within `[start+pad, end-pad]`;
 - extract frames with `ffmpeg -ss T -i video -frames:v 1 -vf scale=...`;
 - use `ThreadPoolExecutor` with concurrency 4;
 - output `frames/scene_XXXX_YY.jpg`;
-- then deduplicate: each frame is downscaled to a 16x16 grayscale thumbnail, and a frame is dropped (file deleted, path removed from `scenes.json`) when its mean absolute pixel difference from the last kept frame is below `vlm_frame_dedup` (default `4.0`, `0` disables). `select_representative_frames` is a pure helper, so the rule is unit-tested without FFmpeg;
+- then deduplicate: each frame is downscaled to a 16x16 grayscale thumbnail, and a frame is dropped (file deleted, path removed from `scenes.json`) when its mean absolute pixel difference from the last kept frame is below `vision_frame_dedup` (default `4.0`, `0` disables). `select_representative_frames` is a pure helper, so the rule is unit-tested without FFmpeg;
 - the threshold is part of the VLM cache key (`engines.vlm.settings_key`), because it changes which frames the model sees.
 
 ### 5.3 VLM analysis
@@ -512,8 +545,8 @@ Filter graph of `audio.mix_audio`:
 - the `sidechaincompress` ratio is approximated from `abs(duck_db)/2`;
 - when ambient audio or BGM is missing, `asplit` outputs are reduced automatically to avoid empty labels;
 - BGM fades out over `bgm_fade_seconds` before ducking;
-- `two_pass_loudnorm` measures the mix first, then applies a linear normalization; if measurement fails it falls back to single-pass;
-- loudness is finally normalized to `target_lufs` with true peak `true_peak`.
+- `accurate_loudness` measures the mix first, then applies a linear normalization; if measurement fails it falls back to single-pass;
+- loudness is finally normalized to `loudness` with true peak `peak_ceiling`.
 
 ### 5.9 Rendering
 
@@ -532,7 +565,8 @@ Stage entry points exposed by `Pipeline`:
 
 | Method | Command | Input | Output |
 |---|---|---|---|
-| `stage_analyze` | `reachreel analyze` | Source video | `scenes.json` + `manifest.json` |
+| `prepare_profile` | `reachreel analyze` | Source video | `profile.json` |
+| `stage_analyze` | `reachreel analyze` | Source video | `profile.json` + `scenes.json` + `manifest.json` |
 | `stage_script` | `reachreel script` | `scenes.json` | `script.json` + `script.md` |
 | `stage_tts` | `reachreel voiceover` | `script.json` + `scenes.json` | `tts/` + `timeline.json` + `narration.wav` |
 | `stage_subtitle` | `reachreel subtitle` | `timeline.json` + `narration.wav` | `subtitles.srt` + `subtitles.ass` |
@@ -540,7 +574,7 @@ Stage entry points exposed by `Pipeline`:
 | `render_final` | `reachreel render` | `mix.wav` + SRT/ASS | `<source_stem>_narrated.mp4` |
 | `run_qa` | `reachreel check-video` | `<source_stem>_narrated.mp4` + intermediate files | `qa.json` |
 
-`analyze` and `make --only vlm,script` persist `manifest.json` before the next command loads the work directory. The manifest supplies saved settings. Explicit configuration keys, environment variables, and CLI options override those settings in that order. Both render commands go through `Pipeline` so the saved render settings and QA state follow the same path.
+`analyze` and `make --only analyze,script` persist `manifest.json` before the next command loads the work directory. The manifest supplies saved settings. Explicit configuration keys, environment variables, and CLI options override those settings in that order. Both render commands go through `Pipeline` so the saved render settings and QA state follow the same path.
 
 `Pipeline.export_edit` reads the original video and existing narration, subtitles, and optional mix. The media module owns the editing codecs and the two XML serializers because the publishing renderer produces a single composited movie. Each export writes a temporary sibling directory and publishes the complete bundle with a rename. The job manifest declares the default destination in `files.edit_export`, and the bundle manifest lists the files relative to the bundle root. The XML references the assets at the destination so it can be imported directly there.
 
@@ -565,7 +599,7 @@ All directory-creating CLI entry commands (`make`, `run`, `analyze`, and `scan`)
 
 #### Output directory layout and precedence
 
-Generated outputs stay grouped in the workspace. The installer offers `output/` inside the installation folder. Without an installation config or a CLI override, the built-in fallback is `<CWD>/output/`.
+Generated outputs stay grouped in the workspace, and the workspace lives under `data_root`, never inside the code checkout. `data_root` defaults to the visible folder `~/reach-workspace/reachreel` and can be overridden in `config.toml`. The built-in `workspace` value `output` therefore resolves to `<data_root>/output`. Settings live in the platform config directory (`core/paths.py`) because they are edited rarely and are not media.
 
 ```text
 <workspace>/
@@ -580,10 +614,10 @@ Generated outputs stay grouped in the workspace. The installer offers `output/` 
 Resolution precedence (highest priority first):
 
 1. **Explicit `--workspace <dir>`** selects the parent under which ReachReel creates the command-specific directory shown above. The command runs without a confirmation prompt. This is the same parent used by `workspace` in `config.toml` and `reachreel studio --workspace`.
-2. **Explicit `workspace` in `config.toml`** (distinguished from the built-in code default) -> execute immediately, no confirmation prompt.
-3. **Zero-config fallback (`<CWD>/output/...`)**:
+2. **Explicit `workspace` in `config.toml`** (distinguished from the built-in code default, resolved against `data_root`) -> execute immediately, no confirmation prompt.
+3. **Zero-config fallback (`<data_root>/output/...`)**:
    - **Interactive terminal (`sys.stdin.isatty()` and not `--json`)**: print the read-only source path (plus discovery summary where applicable) and the resolved absolute output path, then prompt `[Y/n]` (skipped with `-y` / `--yes`).
-   - **Output-inside-source guard**: if the resolved output path is inside or equal to the source directory (for example running inside the footage directory), print an explicit warning that original media will not be modified, switch the prompt default to conservative `[y/N]`, and exclude the output directory from recursive input scanning.
+   - **Output-inside-source guard**: if the resolved output path is inside or equal to the source directory (for example when `data_root` points at the footage folder), print an explicit warning that original media will not be modified, switch the prompt default to conservative `[y/N]`, and exclude the output directory from recursive input scanning.
    - **Unwritable destination guard**: if the resolved parent directory is not writable (for example `/` or a read-only mount), fail fast and suggest passing `--workspace <writable_dir>`.
    - **Non-interactive environment (scripts, CI, agents, pipes, or `--json`)**: never block waiting on `stdin`; proceed with the resolved default path and emit the exact output path in logs or JSON output.
 4. **Desktop / local service (`reachreel studio`)**: no CWD assumption; use `platformdirs` application data directories or UI-selected directories as defined in [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md).
@@ -621,7 +655,8 @@ Local inputs live under `inputs/` and are ignored by Git: `inputs/bgm/` is used 
 | Cache | Location | Invalidation |
 |---|---|---|
 | Scenes/frames | `scenes.json` + `frames/` | Source identity, scene detection or frame settings change, missing frames, `--rebuild`, `--redo-scenes-and-script` |
-| VLM | `vlm_cache.json` | VLM settings, scene bounds or frame content change, `--rebuild` |
+| Whole-video profile | `profile.json` | Source, vision model, frame width, content language or brief change, `--rebuild`, `reachreel analyze --refresh` |
+| Per-shot analysis | `vlm_cache.json` | Vision settings, scene bounds or frame content change, `--rebuild` |
 | Narration | `script.json` | Writing inputs change for a tracked and unedited draft, explicit script regeneration, `--rebuild`, `--redo-scenes-and-script` |
 | TTS | `tts/seg_*_<hash>.wav` | Text or active voice and synthesis settings change, `--rebuild` |
 | Render | `<source_stem>_narrated.mp4` | reused while its inputs remain current |
@@ -691,7 +726,7 @@ Add a subparser in `cli.build_parser`, and call one of `Pipeline`'s stages (or a
 - `reachreel mix <workdir>`: redo mixing only;
 - `reachreel render <workdir>`: rerender only;
 - `reachreel check-video <workdir>`: run quality checks only;
-- `reachreel make ... --only vlm,script`: run only the selected stages in pipeline order;
+- `reachreel make ... --only analyze,script`: run only the selected stages in pipeline order. `--only` accepts one user-facing name per stage or stage group (`probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, `check-video`, `all`); `analyze` expands to the `profile` + `vlm` stages, and internal stage ids are accepted only by internal callers (`allow_internal`);
 - `reachreel make ... --dry-run`: print the plan and cache status without writing files;
 - `reachreel make <folder-or-selection>`: run the single-video pipeline serially for each batch item.
 

@@ -60,7 +60,7 @@ The only benefits of a native GUI (system integration, drag-and-drop, notificati
 
 1. **The server is the only entry point.** The CLI and the panel share the same `Pipeline` / `JobRunner` call layer; do not write two sets of logic.
 2. **Disk is the truth.** Job state comes from `manifest.json` and `events.jsonl`, not from in-memory objects. After a process restart, scan `output/` to rebuild the job list.
-3. **Single-worker serial queue.** MLX/Ollama saturate memory; job-level concurrency only leads to OOM. Concurrency happens only inside a job (`vlm_workers`).
+3. **Single-worker serial queue.** MLX/Ollama saturate memory; job-level concurrency only leads to OOM. Concurrency happens only inside a job (`vision_workers`).
 4. **Local-first, pluggable engines.** MLX is "one of the acceleration backends on arm64", not the only implementation; remote models are an optional fallback, not the main path.
 5. **The privacy boundary stays near the footage; the interaction boundary stays away from the machine.** Visual frames stay on the local machine; only text summaries/narration may go remote.
 6. **Stage-level actions must correspond one-to-one.** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`.
@@ -400,7 +400,7 @@ provider = "mlx-whisper"     # mlx-whisper | faster-whisper | openai
 model    = "mlx-community/whisper-large-v3-turbo"
 ```
 
-Backward compatibility: the old flat keys (`ollama_url`, `vlm_model`, `llm_model`, `tts_engine`, `whisper_model`) remain valid; on load they are mapped to the new groups with unchanged precedence (defaults < toml < environment variables < CLI).
+Backward compatibility: the old flat keys (`ollama_url`, `vision_model`, `llm_model`, `tts_engine`, `subtitle_model`) remain valid; on load they are mapped to the new groups with unchanged precedence (defaults < toml < environment variables < CLI).
 
 **Secrets do not go into toml**: macOS Keychain (`security add-generic-password`), Windows DPAPI, Linux `secret-tool`; the fallback is the environment variable pointed to by `api_key_env`. The panel uses masked input.
 
@@ -435,7 +435,7 @@ reachreel doctor --json
    "asr":{"provider":"mlx-whisper","location":"local","ok":true,"detail":"..."}},
  "deps":{"ffmpeg":{"ok":true,"path":"/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg","libass":true},
          "fonts":{"ok":true,"path":".../NotoSansSC-Subset.otf"}},
- "notes":["16 GB RAM: set vlm_workers = 1"]}
+ "notes":["16 GB RAM: set vision_workers = 1"]}
 ```
 
 ---
@@ -450,10 +450,10 @@ These 6 items must be fixed before the panel; otherwise Windows/Linux cannot eve
 | 2 | `config.py:53` | `subtitle_font = "PingFang SC"` is macOS-only; when missing, libass falls back silently → glyph widths change → false QA "subtitle overflow" reports | ship a subsetted Source Han Sans/Noto Sans SC with the app, add `fontsdir=` to the `subtitles` filter, fix `FontName` |
 | 3 | `pyproject.toml` | MLX dependencies fail outright when installing on Windows/x86 | split extras: `accel-mlx` / `cpu` / `gui`; keep `misaki[zh]` in the main dependencies |
 | 4 | dependency tree | `torch` is installed at 580 MB but imported nowhere in the code; the Windows CUDA build is even worse | strip at build time, or install precisely with `--no-deps` |
-| 5 | global | paths depend on CWD (`output/`, `inputs/bgm/`), which inevitably fails inside `.app`/`.exe` | `platformdirs`: `~/Library/Application Support/ReachReel`, `%APPDATA%\ReachReel`, `~/.local/share/reachreel` |
+| 5 | global | paths depend on CWD (`output/`, `inputs/bgm/`), which inevitably fails inside `.app`/`.exe` | settings in `platformdirs` config dir; media in the visible `data_root`, default `~/reach-workspace/reachreel` |
 | 6 | `util.py:94` | FFmpeg detection hardcodes the Homebrew path | add "app-bundled `<resources>/bin/ffmpeg`" and prefer it; Windows uses the BtbN GPL static build, Linux uses johnvansickle static |
 
-Other platform details: Windows long paths (workdir uses a short ID, don't expand Chinese names), `vlm_workers` default per platform (Windows reclaims VRAM slowly, default 1), `say` engine marked macOS-only.
+Other platform details: Windows long paths (workdir uses a short ID, don't expand Chinese names), `vision_workers` default per platform (Windows reclaims VRAM slowly, default 1), `say` engine marked macOS-only.
 
 ---
 

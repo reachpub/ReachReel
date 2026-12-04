@@ -1,0 +1,217 @@
+"""Whole-video profile: parsing, sampling, wording rules, and stage caching."""
+from __future__ import annotations
+
+import itertools
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from reachreel.domain.models import Scene, VideoInfo
+from reachreel.domain.profile import VideoProfile
+from reachreel.engines.profile import profile_frame_count, profile_timestamps
+from reachreel.generation.script import _evidence_rule, _profile_block, generate_script
+from reachreel.media.scenes import save_scenes
+
+
+class VideoProfileModelTests(unittest.TestCase):
+    def test_unknown_values_fall_back_to_safe_defaults(self) -> None:
+        profile = VideoProfile.from_dict(
+            {
+                "genre": "wedding",
+                "narration_strategy": "shout",
+                "subject": "  a   fountain ",
+                "avoid": ["restating shots", "", None],
+                "summary": "A park fountain.",
+            }
+        )
+        assert profile is not None
+        self.assertEqual(profile.genre, "other")
+        self.assertEqual(profile.narration_strategy, "describe_action")
+        self.assertEqual(profile.subject, "a fountain")
+        self.assertEqual(profile.avoid, ["restating shots"])
+        self.assertTrue(profile.narrates)
+        self.assertFalse(profile.observes)
+
+    def test_an_empty_answer_is_rejected(self) -> None:
+        self.assertIsNone(VideoProfile.from_dict({}))
+        self.assertIsNone(VideoProfile.from_dict("scenery"))
+        self.assertIsNone(VideoProfile.from_dict(None))
+
+    def test_silent_answers_do_not_narrate(self) -> None:
+        profile = VideoProfile.from_dict({"genre": "scenery", "summary": "Waves.", "narration_strategy": "silent"})
+        assert profile is not None
+        self.assertFalse(profile.narrates)
+
+    def test_round_trip_through_dict(self) -> None:
+        profile = VideoProfile(
+            genre="scenery",
+            subject="a fountain",
+            viewer="someone scrolling",
+            intent="slow down",
+            tone="calm",
+            narration_strategy="observe",
+            avoid=["bright exclamations"],
+            summary="A park fountain.",
+        )
+        self.assertEqual(VideoProfile.from_dict(profile.to_dict()), profile)
+
+
+class ProfileSamplingTests(unittest.TestCase):
+    def test_frame_count_stays_between_six_and_twelve(self) -> None:
+        self.assertEqual(profile_frame_count(0.0), 6)
+        self.assertEqual(profile_frame_count(5.0), 6)
+        self.assertEqual(profile_frame_count(60.0), 10)
+        self.assertEqual(profile_frame_count(600.0), 12)
+
+    def test_timestamps_are_evenly_spaced_and_inside_the_source(self) -> None:
+        times = profile_timestamps(60.0, 6)
+        self.assertEqual(len(times), 6)
+        self.assertTrue(all(0.0 < value < 60.0 for value in times))
+        gaps = [second - first for first, second in itertools.pairwise(times)]
+        self.assertLess(max(gaps) - min(gaps), 0.01)
+        self.assertEqual(profile_timestamps(0.0, 6), [])
+
+
+class ProfileWordingTests(unittest.TestCase):
+    def test_observation_profiles_replace_the_copy_the_scene_rule(self) -> None:
+        observe = VideoProfile.from_dict(
+            {"genre": "scenery", "summary": "A park fountain.", "narration_strategy": "observe"}
+        )
+        literal = _evidence_rule(None, "en")
+        self.assertIn("Copy scene descriptions", literal)
+        observation = _evidence_rule(observe, "en")
+        self.assertNotEqual(observation, literal)
+        self.assertIn("the picture plainly shows", observation)
+
+    def test_profile_block_reports_the_decision(self) -> None:
+        profile = VideoProfile.from_dict(
+            {
+                "genre": "scenery",
+                "subject": "a park fountain",
+                "tone": "calm",
+                "narration_strategy": "observe",
+                "avoid": ["restating every shot"],
+                "summary": "A park fountain.",
+            }
+        )
+        block = _profile_block(profile, "en")
+        self.assertIn("a park fountain", block)
+        self.assertIn("observation", block)
+        self.assertIn("Never do this", block)
+        self.assertEqual(_profile_block(None, "en"), "")
+
+
+class _StubClient:
+    model = "stub"
+
+    def __init__(self, answer: str = "[]") -> None:
+        self.answer = answer
+        self.prompts: list[str] = []
+
+    def chat(self, messages: list[dict], **_kwargs) -> str:
+        self.prompts.append(json.dumps(messages, ensure_ascii=False))
+        return self.answer
+
+
+def _scenes() -> list[Scene]:
+    return [Scene(1, 0.0, 10.0, summary="A fountain sprays water over a park lake.")]
+
+
+class ProfileScriptTests(unittest.TestCase):
+    def test_silent_footage_writes_no_narration(self) -> None:
+        client = _StubClient('[{"scene_ids": [1], "text": "The fountain sprays."}]')
+        profile = VideoProfile.from_dict(
+            {"genre": "scenery", "summary": "Waves on a beach.", "narration_strategy": "silent"}
+        )
+        segments = generate_script(
+            _scenes(), duration=10.0, client=client, style="", profile=profile,
+            content_language="en", cps=14.5,
+        )
+        self.assertEqual(segments, [])
+        self.assertEqual(client.prompts, [])
+
+    def test_observation_narration_reaches_the_prompt_and_survives_review(self) -> None:
+        client = _StubClient('[{"scene_ids": [1], "text": "The water catches the afternoon sun."}]')
+        profile = VideoProfile.from_dict(
+            {"genre": "scenery", "summary": "A park fountain.", "narration_strategy": "observe"}
+        )
+        segments = generate_script(
+            _scenes(), duration=10.0, client=client, style="", profile=profile,
+            content_language="en", oral_polish=False, cps=14.5,
+        )
+        self.assertEqual([segment.text.strip() for segment in segments],
+                         ["The water catches the afternoon sun."])
+        prompt = client.prompts[0]
+        self.assertIn("the picture plainly shows", prompt)
+        self.assertIn("observation", prompt)
+
+
+class _StubPipeline:
+    """Minimal stand-in so the profile stage can run without FFmpeg or Ollama."""
+
+
+class ProfileStageTests(unittest.TestCase):
+    def test_the_stage_caches_an_unavailable_answer_and_reuses_a_saved_one(self) -> None:
+        from unittest.mock import patch
+
+        from reachreel.core.config import Settings
+        from reachreel.pipeline.orchestrator import Pipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video-bytes")
+            workdir = root / "job"
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir)
+            pipeline._info = VideoInfo(str(video), 12.0, 1080, 1920, 30.0, False)
+            with (
+                patch.object(Pipeline, "load_video", return_value=pipeline._info),
+                patch("reachreel.pipeline.orchestrator.sample_source_frames",
+                      return_value=[(1.0, b"\xff\xd8jpeg")]),
+                patch("reachreel.pipeline.orchestrator.analyze_profile", return_value=None),
+            ):
+                self.assertIsNone(pipeline.prepare_profile())
+            saved = json.loads((workdir / "profile.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["status"], "unavailable")
+            self.assertTrue(saved["inputs_key"])
+            # The unavailable answer is remembered, so the model is not called again.
+            with patch("reachreel.pipeline.orchestrator.analyze_profile") as analyze:
+                self.assertIsNone(pipeline.prepare_profile())
+            analyze.assert_not_called()
+
+    def test_a_saved_profile_is_reused_until_the_inputs_change(self) -> None:
+        from unittest.mock import patch
+
+        from reachreel.core.config import Settings
+        from reachreel.pipeline.orchestrator import Pipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            video = root / "clip.mp4"
+            video.write_bytes(b"video-bytes")
+            workdir = root / "job"
+            pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir)
+            info = VideoInfo(str(video), 12.0, 1080, 1920, 30.0, False)
+            scenes = [Scene(1, 0.0, 12.0, summary="A fountain.")]
+            save_scenes(workdir / "scenes.json", info, scenes)
+            profile = VideoProfile(genre="scenery", summary="A park fountain.", narration_strategy="observe")
+            with (
+                patch.object(Pipeline, "load_video", return_value=info),
+                patch("reachreel.pipeline.orchestrator.sample_source_frames",
+                      return_value=[(1.0, b"\xff\xd8jpeg")]),
+                patch("reachreel.pipeline.orchestrator.analyze_profile", return_value=profile),
+            ):
+                self.assertEqual(pipeline.prepare_profile(), profile)
+            reused = Pipeline(video, Settings(content_language="en"), workdir=workdir)
+            with (
+                patch.object(Pipeline, "load_video", return_value=info),
+                patch("reachreel.pipeline.orchestrator.analyze_profile") as analyze,
+            ):
+                self.assertEqual(reused.prepare_profile(), profile)
+            analyze.assert_not_called()
+            self.assertEqual(reused.load_profile(), profile)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -14,7 +14,7 @@
 
 旅游博主与内容创作者通常不是从一条现成视频开始工作。一趟旅行或一次拍摄往往产生 50–300 条零散素材（常与照片混放在手机导出目录、SD 卡或移动硬盘里），夹杂着 1 秒误触、失焦模糊、剧烈抖动、镜头遮挡，以及同一街景或菜品连拍 3–5 遍的重复镜头。
 
-ReachReel 现有主流水线（`probe -> vlm -> script -> tts -> subtitles -> mix -> render -> qa`）解决的是**选定素材之后**的制作交付。素材整理与挑片能力把 ReachReel 向**上游**延伸一步，补齐进剪辑软件或进入解说制作前最耗时的初筛与选片环节，同时严格遵守既定架构红线：
+ReachReel 现有主流水线（`probe -> profile -> vlm -> script -> tts -> subtitles -> mix -> render -> qa`）解决的是**选定素材之后**的制作交付。素材整理与挑片能力把 ReachReel 向**上游**延伸一步，补齐进剪辑软件或进入解说制作前最耗时的初筛与选片环节，同时严格遵守既定架构红线：
 
 - **全本地优先**：素材与分析结果不出本机，默认不依赖云端 API。
 - **磁盘即真相**：所有素材索引状态落盘为显式文件（`catalog.json`、缩略图、审片页、选片结果）。
@@ -177,7 +177,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
     "group_rank": 1
   },
   "tier1_semantic": {
-    "vlm_model": "qwen3-vl:8b-instruct",
+    "vision_model": "qwen3-vl:8b-instruct",
     "prompt_version": "catalog_skim_v2",
     "content_language": "zh",
     "title": "落日海边木栈道缓推",
@@ -211,7 +211,7 @@ ReachReel 把视频质量拆成**三个透明、可独立筛选的维度**：
 1. **按内容指纹识别（`video_key`）**：复用 `core.cache.video_key()`（文件大小 + 首尾各 1 MiB SHA-1）。用户给原片改名或移动到子目录后，Tier 0 与 Tier 1 缓存依然命中，无需重跑。
 2. **Tier 0 与 Tier 1 独立失效**：
    - `tier0_technical` 与缩略图只绑定 `video_key` 和 `analyzer_version`——切换 VLM 模型或切换 `content_language` 时不重新解码原片。
-   - `tier1_semantic` 绑定 `(video_key, vlm_model, prompt_version, content_language)`，并直接复用已缓存的缩略图。
+   - `tier1_semantic` 绑定 `(video_key, vision_model, prompt_version, content_language)`，并直接复用已缓存的缩略图。
    - 两层结果均可对接本机共享缓存（`core.cache.cache_root()`），跨目录复用。
 3. **人工标注独立保护**：`user_curation`（人工留用/排除、自定义标题、标签和备注）与 `tier1_semantic` 分离存储。后续升级更强 VLM 执行 `scan --refresh` 刷新语义结果时，绝不覆盖用户手工编辑内容。
 4. **缩略图体积控制**：每条素材保留 1–3 张 640px 宽 JPEG/WebP（单张约 20–40 KB；300 条素材总计约 15–30 MB），换取离线秒开审片页与免重解码精排。
@@ -234,7 +234,7 @@ reachreel scan <source_dir> \
   [--include-live-photos] \
   [--long-clip-split-seconds 30] \
   [--content-language zh|en] \
-  [--vlm-model <model>] \
+  [--vision-model <model>] \
   [--refresh] \
   [-y | --yes] \
   [-q | --quiet] \

@@ -6,6 +6,7 @@ import contextlib
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -16,9 +17,10 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
-from ..core.config import CUT_COMPLETIONS, STYLE_PRESETS, Settings
+from ..core.config import CUT_COMPLETIONS, QUALITY_PRESETS, STYLE_PRESETS, Settings
+from ..core.paths import config_path as default_config_path
 from ..core.progress import path_progress, progress
-from ..core.util import LOG, media_filename, read_json, setup_logging, sha1_text
+from ..core.util import LOG, media_filename, pad_display, read_json, setup_logging, sha1_text
 from ..domain.catalog import DEFECT_FLAGS, PRESETS, PickOptions
 from ..domain.cuts import parse_ranges, parse_timestamp
 from ..i18n import current_language, negotiate_language, set_language, supported_languages, t
@@ -90,13 +92,13 @@ def _overrides(args: argparse.Namespace) -> dict:
         "ui_language": getattr(args, "ui_language", language),
         "content_language": getattr(args, "content_language", language),
         "ollama_url": getattr(args, "ollama_url", None),
-        "vlm_model": getattr(args, "vlm_model", None),
+        "vision_model": getattr(args, "vision_model", None),
         "llm_model": getattr(args, "llm_model", None),
-        "vlm_workers": getattr(args, "vlm_workers", None),
-        "vlm_frames_per_scene": getattr(args, "vlm_frames", None),
-        "vlm_frame_dedup": getattr(args, "vlm_dedup", None),
+        "vision_workers": getattr(args, "vision_workers", None),
+        "vision_frames_per_shot": getattr(args, "vision_frames", None),
+        "vision_frame_dedup": getattr(args, "vision_dedup", None),
         "cut_completion": getattr(args, "cut_completion", None),
-        "scene_threshold": getattr(args, "scene_threshold", None),
+        "shot_sensitivity": getattr(args, "shot_sensitivity", None),
         "voice": getattr(args, "voice", None),
         "tts_engine": getattr(args, "voice_engine", None),
         "tts_language": getattr(args, "voice_language", "" if language is not None else None),
@@ -113,7 +115,7 @@ def _overrides(args: argparse.Namespace) -> dict:
         "tts_chunk_pause_seconds": getattr(args, "tts_chunk_pause", None),
         "tts_pitch": getattr(args, "voice_pitch", None),
         "tts_volume": getattr(args, "voice_volume", None),
-        "whisper_model": getattr(args, "whisper_model", None),
+        "subtitle_model": getattr(args, "subtitle_model", None),
         "style_preset": getattr(args, "narration_preset", None),
         "style": getattr(args, "narration_style", None),
         "script_oral_polish": getattr(args, "oral_polish", None),
@@ -122,7 +124,7 @@ def _overrides(args: argparse.Namespace) -> dict:
         "max_speedup": getattr(args, "max_speedup", None),
         "output_height": getattr(args, "height", None),
         "output_fps": getattr(args, "fps", None),
-        "crf": getattr(args, "crf", None),
+        "quality": getattr(args, "quality", None),
         "subtitle_size": getattr(args, "subtitle_size", None),
         "subtitle_max_chars": getattr(args, "subtitle_chars_per_line", None),
         "subtitle_preset": getattr(args, "subtitle_preset", None),
@@ -139,7 +141,7 @@ def _overrides(args: argparse.Namespace) -> dict:
         "bgm_duck_db": getattr(args, "background_music_reduction", None),
         "ambient_volume": getattr(args, "original_audio_volume", None),
         "ambient_duck_db": getattr(args, "original_audio_reduction", None),
-        "target_lufs": getattr(args, "target_lufs", None),
+        "loudness": getattr(args, "loudness", None),
         "workspace": str(workspace) if workspace is not None else None,
         "burn_subtitles": _SUBTITLE_MODES.get(getattr(args, "subtitle_mode", None)),
         "cache_dir": getattr(args, "cache_dir", None),
@@ -147,20 +149,16 @@ def _overrides(args: argparse.Namespace) -> dict:
     }
 
 
-def _installed_config() -> Path | None:
-    """Find the installer's config beside its editable checkout, regardless of cwd."""
-    source = Path(__file__).resolve().parents[2]
-    checkout = source.parent
-    config = checkout / "config.toml"
-    if source.name == "src" and (checkout / "install.sh").is_file() and config.is_file():
-        return config
-    return None
+def _default_config() -> Path | None:
+    """The user configuration in the platform config directory, never the checkout."""
+    path = default_config_path()
+    return path if path.is_file() else None
 
 
 def _config_path(args: argparse.Namespace, *, use_installed: bool = False) -> Path | None:
     if explicit := getattr(args, "config", None):
         return Path(explicit).expanduser()
-    return _installed_config() if use_installed else None
+    return _default_config() if use_installed else None
 
 
 def _settings(args: argparse.Namespace) -> Settings:
@@ -193,7 +191,7 @@ def _workdir_context(
     saved = {**render_settings, **snapshot} if modern else {**snapshot, **render_settings}
     inherited = {
         **{key: old_settings.get(key) for key in (
-            "vlm_model", "llm_model", "tts_engine", "voice", "whisper_model"
+            "vision_model", "llm_model", "tts_engine", "voice", "subtitle_model"
         )},
         **saved,
     }
@@ -358,7 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="reachreel",
         allow_abbrev=False,
         description=t("cli.description"),
-        epilog=t("cli.quickstart"),
+        epilog=t("cli.quickstart") + "\n" + t("cli.settings_path", path=default_config_path()),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"reachreel {__version__}")
@@ -378,11 +376,11 @@ def build_parser() -> argparse.ArgumentParser:
         )
 
     def add_vision_options(target: Any) -> None:
-        target.add_argument("--vlm-model", default=None, help=t("cli.vlm_model"))
-        target.add_argument("--vlm-workers", type=int, default=None, help=t("cli.vlm_workers"))
-        target.add_argument("--vlm-frames", type=int, default=None, help=t("cli.vlm_frames"))
-        target.add_argument("--vlm-dedup", type=float, default=None, help=t("cli.vlm_dedup"))
-        target.add_argument("--scene-threshold", type=float, default=None, help=t("cli.scene_threshold"))
+        target.add_argument("--vision-model", default=None, help=t("cli.vision_model"))
+        target.add_argument("--vision-workers", type=int, default=None, help=t("cli.vision_workers"))
+        target.add_argument("--vision-frames", type=int, default=None, help=t("cli.vision_frames"))
+        target.add_argument("--vision-dedup", type=float, default=None, help=t("cli.vision_dedup"))
+        target.add_argument("--shot-sensitivity", type=float, default=None, help=t("cli.shot_sensitivity"))
 
     def add_voice_delivery_options(target: Any) -> None:
         target.add_argument("--voice-speed", type=float, help=t("cli.voice_speed"))
@@ -474,7 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     def add_subtitle_options(target: Any) -> None:
         add_subtitle_timing(target)
-        target.add_argument("--whisper-model", default=None, help=t("cli.whisper_model"))
+        target.add_argument("--subtitle-model", default=None, help=t("cli.subtitle_model"))
         add_subtitle_layout_options(target)
 
     def add_audio_options(target: Any) -> None:
@@ -496,7 +494,7 @@ def build_parser() -> argparse.ArgumentParser:
         target.add_argument(
             "--original-audio-reduction", type=float, metavar="DB", help=t("cli.original_audio_reduction")
         )
-        target.add_argument("--target-lufs", type=float, default=None, help=t("cli.target_lufs"))
+        target.add_argument("--loudness", type=float, default=None, help=t("cli.loudness"))
 
     # ---- make ----
     make = sub.add_parser("make", help=t("cli.make"), description=t("cli.make"))
@@ -531,7 +529,7 @@ def build_parser() -> argparse.ArgumentParser:
     make_video = make.add_argument_group(t("cli.group_video"))
     make_video.add_argument("--height", type=int, default=None, help=t("cli.height"))
     make_video.add_argument("--fps", type=float, default=None, help=t("cli.fps"))
-    make_video.add_argument("--crf", type=int, default=None, help=t("cli.render_crf"))
+    make_video.add_argument("--quality", choices=QUALITY_PRESETS, default=None, help=t("cli.video_quality"))
 
     make_exec = make.add_argument_group(t("cli.group_execution"))
     make_exec.add_argument("--review-script", action="store_true", help=t("cli.review_script"))
@@ -582,7 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--basic", action="store_true", help=t("catalog.basic_scan"))
     scan.add_argument("--include-live-photos", action="store_true", help=t("catalog.include_live_photos"))
     scan.add_argument("--long-clip-split-seconds", type=float, help=t("catalog.split_seconds"))
-    scan.add_argument("--vlm-model", help=t("cli.vlm_model"))
+    scan.add_argument("--vision-model", help=t("cli.vision_model"))
     scan.add_argument("--refresh", action="store_true", help=t("catalog.refresh"))
     scan.add_argument("--json", action="store_true", help=t("cli.json"))
     _add_global_flags(scan, "scan")
@@ -680,7 +678,7 @@ def build_parser() -> argparse.ArgumentParser:
     add_subtitle_mode(render)
     render.add_argument("--height", type=int, default=None, help=t("cli.render_height"))
     render.add_argument("--fps", type=float, default=None, help=t("cli.render_fps"))
-    render.add_argument("--crf", type=int, default=None, help=t("cli.render_crf"))
+    render.add_argument("--quality", choices=QUALITY_PRESETS, default=None, help=t("cli.video_quality"))
     render.add_argument("--subtitle-size", type=int, default=None, help=t("cli.render_subtitle_size"))
     render.add_argument(
         "--subtitle-preset",
@@ -833,6 +831,39 @@ def build_parser() -> argparse.ArgumentParser:
     _add_global_flags(licenses)
 
     # ---- cache ----
+    cfg = sub.add_parser("config", help=t("cli.config_cmd"), description=t("cli.config_cmd"))
+    cfg_sub = cfg.add_subparsers(dest="config_command", required=True, parser_class=_SUBCOMMAND_PARSER)
+    cfg_path = cfg_sub.add_parser("path", help=t("cli.config_path_cmd"))
+    cfg_path.add_argument("--config", default=None, help=t("cli.config"))
+    cfg_path.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(cfg_path)
+    cfg_list = cfg_sub.add_parser("list", help=t("cli.config_list_cmd"))
+    cfg_list.add_argument("--config", default=None, help=t("cli.config"))
+    cfg_list.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(cfg_list)
+    cfg_get = cfg_sub.add_parser("get", help=t("cli.config_get_cmd"))
+    cfg_get.add_argument("key", metavar="KEY", help=t("cli.config_key"))
+    cfg_get.add_argument("--config", default=None, help=t("cli.config"))
+    cfg_get.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(cfg_get)
+    for name, help_key in (("set", "cli.config_set_cmd"), ("unset", "cli.config_unset_cmd")):
+        cfg_write = cfg_sub.add_parser(name, help=t(help_key))
+        cfg_write.add_argument("key", metavar="KEY", help=t("cli.config_key"))
+        if name == "set":
+            cfg_write.add_argument("value", metavar="VALUE", help=t("cli.config_value"))
+        cfg_write.add_argument("--config", default=None, help=t("cli.config"))
+        cfg_write.add_argument("--json", action="store_true", help=t("cli.json"))
+        _add_global_flags(cfg_write)
+    cfg_init = cfg_sub.add_parser("init", help=t("cli.config_init_cmd"))
+    cfg_init.add_argument("--config", default=None, help=t("cli.config"))
+    cfg_init.add_argument("--data-dir", type=Path, metavar="DIR", help=t("cli.data_dir"))
+    cfg_init.add_argument("--force", action="store_true", help=t("cli.config_init_force"))
+    cfg_init.add_argument("--json", action="store_true", help=t("cli.json"))
+    _add_global_flags(cfg_init)
+    cfg_edit = cfg_sub.add_parser("edit", help=t("cli.config_edit_cmd"))
+    cfg_edit.add_argument("--config", default=None, help=t("cli.config"))
+    _add_global_flags(cfg_edit)
+
     cache = sub.add_parser("cache", help=t("cli.cache"))
     cache_sub = cache.add_subparsers(dest="cache_command", required=True, parser_class=_SUBCOMMAND_PARSER)
     cache_info = cache_sub.add_parser("info", help=t("cli.cache_info"))
@@ -888,7 +919,7 @@ def _apply_pending_stages(
             "output": report["artifacts"].get("output"),
             "exit_code": 0,
         }, 0
-    needs_source = any(stage in {"probe", "vlm", "mix", "render"} for stage in pending)
+    needs_source = any(stage in {"probe", "profile", "vlm", "mix", "render"} for stage in pending)
     video, settings, manifest = _workdir_context(
         workdir, _edit_settings_args(args), parser, require_source=needs_source
     )
@@ -1046,7 +1077,7 @@ def _continue_job(args: argparse.Namespace, parser: argparse.ArgumentParser, wor
             if output := report["artifacts"].get("output"):
                 print(output)
         return 0
-    if any(stage in {"probe", "vlm", "mix", "render"} for stage in pending) and not video.is_file():
+    if any(stage in {"probe", "profile", "vlm", "mix", "render"} for stage in pending) and not video.is_file():
         parser.error(t("error.workdir_no_video", workdir=workdir))
     pipeline = Pipeline(
         video,
@@ -1248,7 +1279,7 @@ def _make_one(args: argparse.Namespace, parser: argparse.ArgumentParser, *, job:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     explicit = _scan_option(argv, "--config")
-    config_path = Path(explicit).expanduser() if explicit else _installed_config()
+    config_path = Path(explicit).expanduser() if explicit else _default_config()
     config_language = None
     if config_path:
         try:
@@ -1266,7 +1297,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     args = parser.parse_args(argv)
-    if (provided_config := _config_path(args)) is not None and not provided_config.is_file():
+    # `config init` and `config set` are how a settings file comes into being,
+    # so they must accept a path that does not exist yet.
+    creates_config = args.command == "config" and getattr(args, "config_command", "") in {"init", "set", "edit"}
+    if (
+        (provided_config := _config_path(args)) is not None
+        and not provided_config.is_file()
+        and not creates_config
+    ):
         message = t("error.config_missing", path=provided_config)
         if getattr(args, "json", False):
             _emit_json({"ok": False, "exit_code": 1, "error": message})
@@ -1296,7 +1334,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "doctor":
         settings = _settings(args)
-        return doctor(settings, as_json=args.json)
+        return doctor(
+            settings, as_json=args.json, config_path=_config_path(args, use_installed=True)
+        )
 
     if args.command == "voices":
         if args.output_file is not None and not args.preview:
@@ -1442,8 +1482,9 @@ def main(argv: list[str] | None = None) -> int:
             _emit_json(
                 {
                     "ok": True,
-                    "stage": "vlm",
+                    "stage": "analyze",
                     "workdir": str(pipeline.workdir),
+                    "profile": str(pipeline.profile_path),
                     "output": str(pipeline.scenes_path),
                     "elapsed_seconds": elapsed_seconds,
                     "quality_flags": [flag.to_dict() for flag in pipeline.quality_flags],
@@ -1597,8 +1638,8 @@ def main(argv: list[str] | None = None) -> int:
                         refresh_analysis=any(
                             getattr(args, option) is not None
                             for option in (
-                                "ollama_url", "vlm_model", "vlm_workers", "vlm_frames",
-                                "vlm_dedup", "scene_threshold",
+                                "ollama_url", "vision_model", "vision_workers", "vision_frames",
+                                "vision_dedup", "shot_sensitivity",
                             )
                         )
                     )
@@ -1864,6 +1905,109 @@ def main(argv: list[str] | None = None) -> int:
             open_browser=args.open,
             default_lang=current_language(),
         )
+
+    if args.command == "config":
+        from ..core.config import (
+            parse_setting_value,
+            remove_config_setting,
+            resolve_config_key,
+            settings_to_dict,
+            starter_config,
+            write_config_setting,
+        )
+
+        target = _config_path(args) or default_config_path()
+        action = args.config_command
+        if action == "path":
+            if args.json:
+                _emit_json({"path": str(target), "exists": target.is_file()})
+            else:
+                print(target)
+            return 0
+        if action == "list":
+            settings = _settings(args)
+            values = settings_to_dict(settings)
+            if args.json:
+                _emit_json({"path": str(target), "exists": target.is_file(), "settings": values})
+            else:
+                print(t("config.file", path=target))
+                for key in sorted(values):
+                    print(f"{pad_display(key, 26)} {values[key]}")
+            return 0
+        if action == "get":
+            try:
+                key = resolve_config_key(args.key)
+            except ValueError:
+                parser.error(t("config.unknown_key", key=args.key))
+            value = settings_to_dict(_settings(args))[key]
+            if args.json:
+                _emit_json({"path": str(target), "key": key, "value": value})
+            else:
+                print(value)
+            return 0
+        if action == "set":
+            try:
+                key = resolve_config_key(args.key)
+                value = parse_setting_value(key, args.value)
+            except ValueError as exc:
+                parser.error(t("config.invalid_value", key=args.key, expected=str(exc)))
+            write_config_setting(target, key, value)
+            # Re-read through the loader so normalization and anchoring apply.
+            effective = settings_to_dict(Settings.load(target, None))[key]
+            if args.json:
+                _emit_json({"path": str(target), "key": key, "value": effective})
+            else:
+                print(t("config.saved", key=key, value=effective, path=target))
+            return 0
+        if action == "unset":
+            try:
+                key = resolve_config_key(args.key)
+            except ValueError:
+                parser.error(t("config.unknown_key", key=args.key))
+            removed = remove_config_setting(target, key)
+            effective = settings_to_dict(Settings.load(target, None))[key]
+            if args.json:
+                _emit_json({"path": str(target), "key": key, "value": effective, "removed": removed})
+            else:
+                print(t("config.removed" if removed else "config.absent", key=key, value=effective, path=target))
+            return 0
+        if action == "init":
+            if target.is_file() and not args.force:
+                if args.json:
+                    _emit_json({"path": str(target), "created": False, "reason": "exists"})
+                else:
+                    print(t("config.exists", path=target))
+                return 0
+            defaults = Settings()
+            data_root = str(args.data_dir.expanduser()) if args.data_dir else ""
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(
+                starter_config(
+                    data_root=data_root,
+                    ui_language=defaults.ui_language,
+                    content_language=defaults.content_language,
+                    vision_model=defaults.vision_model,
+                    llm_model=defaults.llm_model,
+                    vision_workers=defaults.vision_workers,
+                ),
+                encoding="utf-8",
+            )
+            if args.json:
+                _emit_json({"path": str(target), "created": True})
+            else:
+                print(t("config.created", path=target))
+            return 0
+        if action == "edit":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.is_file():
+                target.write_text(starter_config(), encoding="utf-8")
+            editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+            try:
+                subprocess.run([*shlex.split(editor), str(target)], check=False)
+            except OSError as exc:
+                parser.error(t("config.editor_failed", editor=editor, message=exc))
+            return 0
+        return 1
 
     if args.command == "cache":
         from ..core.cache import cache_root, cache_stats, clean_cache, format_bytes

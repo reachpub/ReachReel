@@ -10,7 +10,7 @@ from typing import Any
 from ..core.config import Settings, normalize_subtitle_render
 from ..core.util import local_hf_model, srt_timestamp
 from ..domain.models import Cue, NarrationSegment, QualityFlag
-from ..languages import resolve_asr_language
+from ..languages import resolve_subtitle_language
 
 LOG = logging.getLogger("reachreel.media.subtitles")
 
@@ -553,14 +553,14 @@ def build_subtitles(
     if segments and asr_engine != "none":
         result = transcribe_with_mlx_whisper(
             narration_wav,
-            model=settings.whisper_model,
-            language=resolve_asr_language(settings.asr_language, settings.content_language),
+            model=settings.subtitle_model,
+            language=resolve_subtitle_language(settings.subtitle_language, settings.content_language),
         )
         if result is None and flags is not None:
             flags.append(
                 QualityFlag(
                     code="asr.fallback",
-                    params={"engine": asr_engine, "model": settings.whisper_model},
+                    params={"engine": asr_engine, "model": settings.subtitle_model},
                     severity="warning",
                 )
             )

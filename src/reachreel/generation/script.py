@@ -19,6 +19,7 @@ from ..domain.models import (
     confirmed_action_phase,
     frame_return_evidence_end,
 )
+from ..domain.profile import VideoProfile
 from ..domain.timeline import common_timing_windows
 from ..engines.vlm import OllamaClient, OllamaError, subject_claim_conflicts
 from ..prompts import (
@@ -139,6 +140,71 @@ def _scene_table(scenes: list[Scene], content_language: str = "zh") -> str:
             parts.append(text(content_language, "script.table.angle", value=scene.hint))
         lines.append(" | ".join(parts))
     return "\n".join(lines)
+
+
+def _profile_block(profile: VideoProfile | None, content_language: str) -> str:
+    """Render the whole-video answer as prompt context for the script model."""
+    if profile is None:
+        return ""
+    strategy_name = text(content_language, f"script.strategy_name.{profile.narration_strategy}")
+    genre_name = text(content_language, f"script.genre_name.{profile.genre}")
+    rows = (
+        ("script.profile.genre", profile.genre if genre_name.startswith("script.") else genre_name),
+        ("script.profile.subject", profile.subject),
+        ("script.profile.viewer", profile.viewer),
+        ("script.profile.intent", profile.intent),
+        ("script.profile.tone", profile.tone),
+        ("script.profile.summary", profile.summary),
+        ("script.profile.strategy", "" if strategy_name.startswith("script.") else strategy_name),
+    )
+    lines = [text(content_language, key, value=value) for key, value in rows if value.strip()]
+    if profile.avoid:
+        separator = ", " if content_language == "en" else "、"
+        lines.append(text(content_language, "script.profile.avoid", value=separator.join(profile.avoid)))
+    block = text(content_language, "script.profile.header") + "\n".join(lines) + "\n"
+    guidance = text(content_language, f"script.strategy.{profile.narration_strategy}")
+    if not guidance.startswith("script.strategy.") and guidance.strip():
+        block += "\n" + guidance.strip() + "\n"
+    return block + "\n"
+
+
+def _evidence_rule(profile: VideoProfile | None, content_language: str) -> str:
+    """Pick the requirement that says what one narration line may claim."""
+    if profile is not None:
+        key = f"script.evidence_rule.{profile.narration_strategy}"
+        value = text(content_language, key)
+        if value != key and value.strip():
+            return value.strip()
+    return text(content_language, "script.evidence_rule.literal").strip()
+
+
+def _observation_segments(
+    segments: list[NarrationSegment], scenes: dict[int, Scene],
+) -> list[NarrationSegment]:
+    """Keep segments whose claims do not contradict the footage.
+
+    Observation narration describes how the footage looks instead of asserting
+    that a specific timed action happened, so the clause-quote gate would reject
+    every atmospheric line. The claims that can still be wrong survive here: a
+    cut the scene evidence does not contain, an unsupported handling change, and
+    a summary the analysis itself flagged as conflicting.
+    """
+    kept = []
+    for segment in segments:
+        ids = [scene_id for scene_id in segment.scene_ids if scene_id in scenes]
+        if not ids or any(scene_claim_conflicts(scenes[scene_id], segment.text) for scene_id in ids):
+            continue
+        actions = [action for scene_id in ids for action in scenes[scene_id].confirmed_actions]
+        cut_sources = {action["text"] for scene_id in ids
+                       for action in scenes[scene_id].confirmed_cut_actions}
+        by_proof = {proof: {action["text"] for action in actions if action.get(proof)}
+                    for _, proof in SUPPORT_EVIDENCE}
+        if asserts_cut(segment.text) and not cut_sources:
+            continue
+        if any(check(segment.text) and not by_proof[proof] for check, proof in SUPPORT_EVIDENCE):
+            continue
+        kept.append(segment)
+    return kept
 
 
 def generate_publishing_copy(
@@ -1009,6 +1075,7 @@ def generate_script(
     style_guidance: str = "",
     oral_polish: bool = True,
     brief: str = "",
+    profile: VideoProfile | None = None,
     cps: float = 3.9,
     density: float = 0.62,
     temperature: float = 0.6,
@@ -1020,10 +1087,20 @@ def generate_script(
     if start_offset + _MIN_SPOKEN_SECONDS > duration - tail_padding + _FIT_TOLERANCE_SECONDS:
         LOG.info("The available timeline is shorter than the minimum narration line")
         return []
+    if profile is not None and not profile.narrates:
+        LOG.info(
+            "The footage carries its own narration (%s: %s); writing no lines",
+            profile.genre, profile.summary or "no summary",
+        )
+        return []
     target_chars = max(12, int(duration * cps * clamp(density, 0.2, 1.0)))
     if not brief.strip() and not any(_facts_for_scene(scene, subjects=True) for scene in scenes):
         return []
     min_segments = max(1, min(10, round(duration / 14)))
+    if profile is not None and profile.observes:
+        # Observation narration leaves room for the picture; asking for one line
+        # per 14 seconds is what turns scenery into a shot-by-shot inventory.
+        min_segments = max(1, min_segments // 2)
     custom_style = bool(style.strip())
     if custom_style:
         resolved_style = style.strip()
@@ -1046,6 +1123,8 @@ def generate_script(
     )
     prompt = load_prompt(content_language, "script").format(
         context=context,
+        profile=_profile_block(profile, content_language),
+        evidence_rule=_evidence_rule(profile, content_language),
         table=_scene_table(scenes, content_language),
         target_chars=target_chars,
         cps=cps,
@@ -1154,9 +1233,17 @@ def generate_script(
             unpolished = segments
             segments = polished
 
-    checked = _grounded_segments(client, segments, by_id, brief, content_language)
+    checked = (
+        _observation_segments(segments, by_id)
+        if profile is not None and profile.observes
+        else _grounded_segments(client, segments, by_id, brief, content_language)
+    )
     if unpolished is not None and len(checked) < len(segments):
-        original = _grounded_segments(client, unpolished, by_id, brief, content_language)
+        original = (
+            _observation_segments(unpolished, by_id)
+            if profile is not None and profile.observes
+            else _grounded_segments(client, unpolished, by_id, brief, content_language)
+        )
         if len(original) >= len(checked):
             checked = original
     if len(checked) != len(segments):

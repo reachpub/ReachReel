@@ -11,7 +11,7 @@
 输入一段本地视频，自动完成：
 
 1. 按镜头切分视频，抽取每个镜头的关键帧；
-2. 用本地 VLM（`qwen3-vl`）看画面，描述地点、人物、动作、细节、情绪；
+2. 用本地的看画面模型（`qwen3-vl`）理解画面，描述地点、人物、动作、细节、情绪；
 3. 用本地 LLM（`qwen3`）按时间顺序写中文或英文旁白；
 4. 用本地 TTS（Kokoro-82M / MLX）逐段配音；
 5. 把旁白锚定到对应镜头，必要时整体加速；
@@ -40,7 +40,7 @@
 | 机器 | Apple Silicon Mac（M1 / M2 / M3 / M4） |
 | 系统 | macOS 14+（Sonoma 及以上），Apple Silicon；CI 验证 macOS 15 |
 | Python | 3.11 – 3.12（不支持 3.10，`mlx-audio` 要求 3.11+；也不要用 3.13，Kokoro 依赖链未完全适配） |
-| 内存 | 16 GB 可跑；32 GB 更稳；64 GB 可提高 VLM 并发 |
+| 内存 | 16 GB 可跑；32 GB 更稳；64 GB 可同时分析更多镜头 |
 | 磁盘 | Ollama 轻量模型约占 9 GB，标准模型约占 24 GB。另需为配音、字幕模型及视频文件留空间。 |
 | 外部工具 | `ffmpeg`、`ffmpeg-full`、`ffprobe`、`ollama` |
 | 网络 | 第一次下载模型需要；之后可离线 |
@@ -110,7 +110,7 @@ ollama pull qwen3.5:9b
 
 ```bash
 reachreel make video.mp4 \
-  --vlm-model qwen3-vl:4b-instruct \
+  --vision-model qwen3-vl:4b-instruct \
   --llm-model qwen3.5:9b
 ```
 
@@ -134,7 +134,7 @@ reachreel doctor
 
 - 分辨率：1080p 最省时间；4K 建议输出时降到 1080p。
 - 帧率：24–60 fps 都可；输出默认保持原帧率，建议显式指定 30。
-- 时长：MVP 最适合 1–10 分钟；更长会显著增加 VLM 时间。
+- 时长：MVP 最适合 1–10 分钟；更长会显著增加分析耗时。
 - 音轨：有环境声最好；没有音轨也能跑。
 - 旋转：iPhone 竖屏视频带旋转元数据，程序会按 FFmpeg 自动旋转后的画面输出，日志/`manifest` 里记录的是显示分辨率。
 
@@ -152,7 +152,7 @@ reachreel make video.mp4 --height 1920 --fps 30
 
 ### 4.3 拍摄建议
 
-- 镜头之间有明确切换或运动，VLM 更容易写出差异。
+- 镜头之间有明确切换或运动，分析更容易写出差异。
 - 一镜到底的素材会被按 `max_scene_seconds`（默认 8s）切块，旁白可能重复描述相似画面。
 - 如果画面里有地名、人物关系、活动背景，写在 `--video-context` 里，能显著减少胡编。
 
@@ -160,12 +160,19 @@ reachreel make video.mp4 --height 1920 --fps 30
 
 ## 5. BGM 准备
 
-`inputs/bgm/` 是本地输入目录，被 Git 忽略，首次运行会自动创建；仓库不附带 BGM。详细说明见 [BGM](BGM.md)。
+ReachReel 的设置和素材都不放在代码目录里：
 
-把音乐放进 `inputs/bgm/`：
+| 内容 | 默认位置 |
+|---|---|
+| 音乐、任务、成片 | `~/reach-workspace/reachreel/` |
+| 设置文件 | `~/Library/Application Support/reachreel/config.toml`（Linux 为 `~/.config/reachreel/config.toml`） |
+
+素材目录是一个普通可见目录：`~/reach-workspace/reachreel/inputs/bgm/` 放音乐，`~/reach-workspace/reachreel/output/` 放任务目录和成片，Finder 里能直接打开。`~/reach-workspace` 是 Reach 各产品共用的容器，每个产品只占一个子目录，所以工具之间不会互相扫到对方的文件。`reachreel doctor` 会打印这两个路径，`reachreel --help` 会打印设置文件路径。想把素材放到移动硬盘，就改设置文件里的 `data_root`。
+
+把音乐放进 `~/reach-workspace/reachreel/inputs/bgm/`：
 
 ```text
-inputs/bgm/
+~/reach-workspace/reachreel/inputs/bgm/
   calm-morning.mp3
   mountain-air.mp3
   river-walk.wav
@@ -305,7 +312,8 @@ reachreel make output/my-job
 1. `读取视频`：ffprobe 读取时长、分辨率、帧率、音轨。
 2. `检测镜头`：FFmpeg scene 分数找硬切点，长镜头切块，碎镜头合并。
 3. `抽取关键帧`：每个镜头 1–3 张，长边 768px。
-4. `VLM 分析`：逐镜头调用 Ollama，输出结构化画面描述。
+4. `看懂整条片子`：从全片抽几张图，判断类型、观众和旁白做法，写入 `profile.json`。
+5. `看懂每个镜头`：逐镜头调用 Ollama，输出结构化画面描述。
 5. `写解说`：本地 LLM 读画面表，写 JSON 分段旁白。
 6. `配音`：Kokoro 逐段合成，缓存到 `tts/`。
 7. `旁白落点`：按场景起点锚定；超长时整体 atempo 加速。
@@ -317,7 +325,7 @@ reachreel make output/my-job
 
 以 M4 Pro / 64 GB、`qwen3-vl:8b`、2 并发为例：
 
-| 素材 | 镜头数 | VLM | 写稿 | TTS | 字幕 | 渲染 | 总计 |
+| 素材 | 镜头数 | 分析 | 写稿 | TTS | 字幕 | 渲染 | 总计 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 82s 竖屏 1080p | 12 | ~3 min | ~10s | ~5s | ~5s | ~30s | ~4 min |
 | 93s 横屏 4K | 12 | ~4 min | ~10s | ~5s | ~5s | ~50s | ~5 min |
@@ -347,20 +355,20 @@ reachreel make <source> [options]
 | `--content-language LANG` | `zh` | 用 `zh` 或 `en` 单独设置旁白稿和字幕 |
 | `--voice-language TAG` | 没有配音语言设置时跟随成片语言 | 单独设置配音，例如 `zh-CN`、`en-US` 或 `en-GB` |
 | `--background-music FILE` | 随机 | 使用指定音频文件作为背景音乐 |
-| `--background-music-dir DIR` | `inputs/bgm` | 从指定目录选择背景音乐 |
+| `--background-music-dir DIR` | `~/reach-workspace/reachreel/inputs/bgm` | 从指定目录选择背景音乐 |
 | `--background-music-fade-out SECONDS` | `2.0` | 背景音乐在结尾逐渐减小的秒数 |
 | `--no-background-music` | 关 | 成片不加背景音乐 |
 | `--voice NAME` | 跟随配音语言和引擎 | 选谁来念旁白。用 `reachreel voices` 列出音色，用 `reachreel voices --preview NAME` 试听 |
 | `--voice-engine ENGINE` | `kokoro` | 选择配音方式。`qwen3` 用于 Qwen3 音色，`say` 用于 macOS 测试 |
 | `--voice-speed X` | `1.0` | 基础语速。数值小一点读得更慢，大一点读得更快 |
 | `--voice-instructions TEXT` | 空 | 描述希望 Qwen3 怎么念。使用 VoiceDesign 时可描述想生成的音色 |
-| `--vlm-model NAME` | `qwen3-vl:8b-instruct` | 画面理解模型 |
+| `--vision-model NAME` | `qwen3-vl:8b-instruct` | 用哪个模型看画面 |
 | `--llm-model NAME` | `qwen3:30b-instruct` | 写稿模型 |
-| `--whisper-model NAME` | `mlx-community/whisper-large-v3-turbo` | 字幕模型 |
-| `--vlm-workers N` | `2` | VLM 并发数 |
-| `--vlm-frames N` | `3` | 每个镜头抽帧数 |
-| `--vlm-dedup X` | `4.0` | 与上一张保留帧的差异低于 `X` 的帧会被丢弃（`0` 表示关闭去重） |
-| `--scene-threshold X` | `0.32` | 镜头切换阈值；越低越敏感 |
+| `--subtitle-model NAME` | `mlx-community/whisper-large-v3-turbo` | 生成字幕时间轴用的语音识别模型 |
+| `--vision-workers N` | `2` | 同时分析几个镜头 |
+| `--vision-frames N` | `3` | 每个镜头看几张图 |
+| `--vision-dedup X` | `4.0` | 和上一张太相像的图直接跳过（`0` 表示每张都看） |
+| `--shot-sensitivity X` | `0.32` | 镜头切分灵敏度；调小切得更碎，调大切得更少 |
 | `--narration-style TEXT` | 内置 | 旁白怎么讲，包括叙述视角、口吻和重点 |
 | `--narration-preset NAME` | `oral` | 预设旁白口吻，例如 `casual` 轻松随拍，`documentary` 纪录片 |
 | `--video-context TEXT` | 空 | 视频背景，包括拍摄地、人物以及他们做过或说过的事 |
@@ -370,7 +378,7 @@ reachreel make <source> [options]
 | `--subtitle-timing MODE` | `speech` | `speech` 按配音的实际说话时间对齐字幕，`segments` 使用已有的配音分段时间 |
 | `--height N` | 原分辨率 | 输出高度 |
 | `--fps N` | 原帧率 | 输出帧率 |
-| `--crf N` | `18` | 控制画质和文件大小（0–51），想缩小文件可试 `20`–`23` |
+| `--quality LEVEL` | `high` | 成片画质：`high` 最清楚，`balanced` 体积和画质平衡，`small` 文件最小 |
 | `--subtitle-size N` | `48` | 字幕字号（输出像素） |
 | `--subtitle-chars-per-line N` | 跟随语言（中文 `18` / 英文 `42`） | 每行最多字数 |
 | `--subtitle-preset NAME` | 空 | `douyin` / `reels` / `shorts` / `landscape` 安全区预设，覆盖边距 |
@@ -383,7 +391,7 @@ reachreel make <source> [options]
 | `--subtitle-margin-right N` | `50` | 右侧安全边距（输出像素） |
 | `--skip-video-check` | 关 | 跳过成片检查 |
 | `--fail-on-warning` | 关 | 成片检查出现警告时也返回退出码 1 |
-| `--only STAGES` | 全部 | 只运行指定阶段，逗号分隔，如 `vlm,script` |
+| `--only STAGES` | 全部 | 只运行指定阶段，逗号分隔，如 `analyze,script` |
 | `--dry-run` | 关 | 只打印将要运行的阶段和缓存状态，不调用模型、不写文件 |
 | `--review-script` | 关 | 跑到脚本阶段停下，输出 `script.md` 供人工确认 |
 | `--json` | 关 | 向标准输出打印机器可读的 JSON 计划（`--dry-run`）或执行摘要（含 `workdir`、产物路径、QA 报告与 `next_command`） |
@@ -410,7 +418,7 @@ reachreel make <source> [options]
 # 先确认会跑哪些阶段
 reachreel make output/xxx --only analyze,script --dry-run
 
-# 只重做 VLM + 文案，不重新配音
+# 只重做分析 + 文案，不重新配音
 reachreel make output/xxx --only analyze,script
 
 # 只重做字幕和成片
@@ -425,19 +433,19 @@ reachreel make output/xxx
 reachreel make video.mp4 --language en --height 1080 --fps 30
 ```
 
-`--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`。也可以用 `vlm`、`subtitles`、`qa` 作为对应阶段的别名。选中的阶段按流水线顺序执行。缺少中间文件时会给出补跑前置阶段的命令。
+`--only` 每个阶段只认一个名字：`probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`。`analyze` 覆盖整个分析过程：先看懂整条片子，再逐个镜头分析。选中的阶段按流水线顺序执行。缺少中间文件时会给出补跑前置阶段的命令。其他写法会直接报错，避免拼错后悄悄跳过步骤。
 
 `make --only` 回显最后一个所选阶段的产物路径。例如，`make --only analyze,script` 回显 `script.json`，随后可用 `reachreel voiceover <workdir>` 接续。依赖命令回显成片路径的脚本应让 `render` 成为最后一个阶段。
 
 ### 7.2 `reachreel analyze`
 
-执行镜头检测、抽帧和 VLM 分析，回显 `scenes.json`，并保存可由 `reachreel script <workdir>` 接续的工作目录。
+分析分两遍。第一遍从整条片子里抽几张图，判断它是什么类型、给谁看、该用什么方式配旁白，结果写进 `profile.json`。第二遍做镜头检测、抽帧，并逐个镜头分析画面，写出 `scenes.json`。命令回显 `scenes.json`，并保存可由 `reachreel script <workdir>` 接续的工作目录。
 
 ```bash
 reachreel analyze video.mp4 --workspace output
 ```
 
-工作目录下的 `manifest.json` 会在 `analysis_elapsed_seconds` 中保存最近一次成功分析的耗时，单位为秒。加上 `--json` 也会返回相同的 `elapsed_seconds`。耗时包含检查和复用缓存的时间，`--suggest-cuts` 生成裁剪建议是单独的一步。
+工作目录下的 `manifest.json` 会在 `analysis_elapsed_seconds` 中保存最近一次成功分析的耗时（含两遍分析），单位为秒。加上 `--json` 也会返回相同的 `elapsed_seconds`，并在 `profile` 中给出整片分析结果的路径。耗时包含检查和复用缓存的时间，`--suggest-cuts` 生成裁剪建议是单独的一步。
 
 用 `scenes.json` 所在的工作目录和文件里的镜头编号，导出分析所依据的原片帧。把下面的 `output/analysis` 换成实际目录。
 
@@ -449,9 +457,13 @@ reachreel evidence output/analysis --scene 1 --json
 
 适合：
 
-- 先看看 VLM 是否看懂画面；
+- 先看看模型是否看懂画面；
+- 先看整条片子是什么类型、旁白会怎么讲（`profile.json`）；
 - 复用分析结果，之后再写稿；
-- 用 `--scene-threshold` 调镜头检测。要用 CLI 补充背景并重做分析，可运行 `reachreel make output/my-job --only analyze --video-context "背景信息"`。
+- 用 `--shot-sensitivity` 调镜头检测。要用 CLI 补充背景并重做分析，可运行 `reachreel make output/my-job --only analyze --video-context "背景信息"`。
+
+整片这一遍决定的是旁白做法：动作解说、观察式旁白、讲故事、知识讲解，还是干脆不配旁白。`script.json` 会把结论记在 `video_profile` 里，每条旁白都照着它写。如果判断不对，改完 `profile.json` 再运行 `reachreel make <workdir> --only script`，脚本会重新生成。模型看不到的背景可以用 `--video-context "..."` 补上。
+
 
 <a name="agent-workflow"></a>
 
@@ -486,7 +498,7 @@ ln -s "$(pwd)/skills/reachreel" ~/.claude/skills/reachreel
 
 ### 7.3 `reachreel render`
 
-用已有工作目录重新渲染，不重跑 VLM/TTS。
+用已有工作目录重新渲染，不重跑画面分析和配音。
 
 ```bash
 reachreel render output/ski_20261121_203000
@@ -499,7 +511,7 @@ reachreel render output/ski_20261121_203000 --subtitle-mode selectable
 reachreel render output/ski_20261121_203000 --subtitle-mode always-on --subtitle-style background
 reachreel render output/ski_20261121_203000 --subtitle-size 52 --subtitle-margin-bottom 220
 reachreel render output/ski_20261121_203000 --height 1080 --fps 30
-reachreel render output/ski_20261121_203000 --crf 22
+reachreel render output/ski_20261121_203000 --quality balanced
 ```
 
 默认沿用任务保存的设置。`--subtitle-mode` 决定观众能否在播放器里关闭字幕。`--subtitle-style` 决定固定在画面上的字幕长什么样。用 `render` 把改动应用到已经生成的成片。
@@ -528,6 +540,23 @@ reachreel doctor --json
 
 退出码 0 表示必需项都通过。
 
+### 7.4b `reachreel config`
+
+不用去翻设置文件，直接用命令读写。设置文件在系统配置目录（`reachreel config path` 会打印位置），素材在 `~/reach-workspace/reachreel`。
+
+```bash
+reachreel config path                      # 设置文件在哪
+reachreel config list                      # 所有配置项 + 当前实际生效的值
+reachreel config get quality               # 读一项
+reachreel config set quality balanced      # 改一项（写入设置文件）
+reachreel config set freeze_min_seconds 4  # qa 的项会写进 [qa] 表
+reachreel config unset quality             # 删掉，恢复默认
+reachreel config edit                      # 用 $EDITOR 打开
+reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh 相同）
+```
+
+`config set` 会先检查配置项名称和取值，写入时保留你的注释和其他配置项，并打印真正生效的值。脚本可用 `config list --json` 和 `config get --json`。
+
 ### 7.5 阶段级命令
 
 完整跑一遍很慢；改文案、改字幕、换 BGM 时只重做对应阶段：
@@ -553,7 +582,7 @@ reachreel check-video output/xxx
 
 阶段命令以 `manifest.json` 中保存的设置为基础，依次应用 `--config` 中显式设置的字段、环境变量和命令行参数。[配置优先级](CONFIGURATION.md#precedence)
 
-`reachreel script` 会在 VLM 设置改变时重新分析镜头。使用 `make --only` 时，需要包含 `vlm,script` 才能应用这些变化。传入新的 `--background-music-dir` 会从该目录重新选曲，显式传入的 `--background-music` 仍优先。
+`reachreel script` 会在画面分析设置改变时重新分析镜头。使用 `make --only` 时，需要包含 `analyze,script` 才能应用这些变化。传入新的 `--background-music-dir` 会从该目录重新选曲，显式传入的 `--background-music` 仍优先。
 
 <a name="check-video"></a>
 
@@ -608,7 +637,7 @@ reachreel licenses output/xxx --output-file /tmp/licenses.md
 
 ### 7.8 `reachreel cache`
 
-共享缓存默认在平台缓存目录（macOS 为 `~/Library/Caches/reachreel`），同一素材/同一段文本换工作目录时可以复用 VLM 分析和 TTS 音频。如果旧的 `~/.cache/reachreel` 存在且新目录不存在，则继续使用旧目录。
+共享缓存默认在平台缓存目录（macOS 为 `~/Library/Caches/reachreel`），同一素材/同一段文本换工作目录时可以复用画面分析和 TTS 音频。如果旧的 `~/.cache/reachreel` 存在且新目录不存在，则继续使用旧目录。
 
 ```bash
 reachreel cache info
@@ -661,7 +690,7 @@ reachreel scan ~/Footage/Trip --workspace ~/Editing --content-language en
 | `--basic` | 只做基础扫描，检查模糊、黑屏和重复镜头，并估计是否有人声 |
 | `--include-live-photos` | 将满足基础画面要求的实况伴生视频纳入语义速览 |
 | `--long-clip-split-seconds N` | 对超过 `N` 秒的视频按场景建索引。默认每个视频对应一条记录 |
-| `--content-language zh\|en`、`--vlm-model MODEL` | 设置语义描述语言和 Ollama 模型 |
+| `--content-language zh\|en`、`--vision-model MODEL` | 设置语义描述语言和 Ollama 模型 |
 | `--refresh` | 刷新分析缓存，保留 `catalog.json` 中的 `user_curation` |
 | `-y`、`-q`、`--json` | 分别跳过确认、隐藏常规日志和以 JSON 返回路径、计数及耗时 |
 
@@ -767,8 +796,9 @@ output/<视频名>_<任务编号>/
 ├── subtitles.ass      # 硬字幕布局（PlayRes = 输出分辨率）
 ├── script.json        # 分段解说词（可编辑）
 ├── script.md          # 可选的审稿预览，包含镜头证据
-├── scenes.json        # 镜头 + VLM 分析
-├── vlm_cache.json     # VLM 断点缓存
+├── profile.json       # 整片分析：类型、观众、旁白做法
+├── scenes.json        # 镜头 + 画面分析
+├── vlm_cache.json     # 画面分析断点缓存
 ├── timeline.json      # 旁白落点
 ├── narration.wav      # 纯旁白轨 48k
 ├── mix.wav            # 旁白 + 原声 + BGM
@@ -835,7 +865,7 @@ reachreel make video.mp4 --language zh --narration-amount 0.75 --narration-style
 ### 9.3 4K 素材快速出片
 
 ```bash
-reachreel make 4k.mp4 --height 1080 --fps 30 --vlm-workers 2
+reachreel make 4k.mp4 --height 1080 --fps 30 --vision-workers 2
 ```
 
 ### 9.4 竖屏短视频
@@ -848,10 +878,10 @@ reachreel make portrait.mov --height 1920 --fps 30 --subtitle-size 56 --subtitle
 
 ```bash
 reachreel make video.mp4 \
-  --vlm-model qwen3-vl:4b-instruct \
+  --vision-model qwen3-vl:4b-instruct \
   --llm-model qwen3.5:9b \
-  --vlm-workers 1 \
-  --vlm-frames 2
+  --vision-workers 1 \
+  --vision-frames 2
 ```
 
 ### 9.6 不加背景音乐
@@ -875,7 +905,7 @@ reachreel analyze video.mp4 --workspace output
 ### 9.8 文件太大
 
 ```bash
-reachreel render output/xxx --crf 22
+reachreel render output/xxx --quality balanced
 ```
 
 CRF 越大文件越小、画质越低。默认 18，建议 20–23。
@@ -900,7 +930,7 @@ reachreel make output/xxx
 
 程序会：
 
-- 复用 `scenes.json` / VLM 缓存；
+- 复用 `scenes.json` / 画面分析缓存；
 - 读取你改过的 `script.json`；
 - 按新文本重新 TTS；
 - 重做时间轴、字幕、混音、渲染。
@@ -945,7 +975,7 @@ reachreel render output/xxx
 reachreel make output/xxx --rebuild
 ```
 
-会重新抽帧、分析画面、写稿、配音和渲染。VLM 和 TTS 会跳过工作目录及共享缓存的读取。
+会重新抽帧、分析画面、写稿、配音和渲染。画面分析和 TTS 都会跳过工作目录及共享缓存的读取。
 
 ### 10.4 重新划分镜头和写稿
 
@@ -1243,12 +1273,12 @@ ollama serve
 curl http://localhost:11434/api/tags
 ```
 
-确认模型名和 `--vlm-model` / `--llm-model` 一致。
+确认模型名和 `--vision-model` / `--llm-model` 一致。
 
-### 12.4 VLM 很慢 / 内存不够
+### 12.4 画面分析很慢 / 内存不够
 
 ```bash
-reachreel make video.mp4 --vlm-workers 1 --vlm-frames 2
+reachreel make video.mp4 --vision-workers 1 --vision-frames 2
 ```
 
 或换 4B 模型。
@@ -1310,14 +1340,14 @@ ffprobe -v error -select_streams v:0 -show_entries stream=width,height:stream_si
 
 - 传入了原任务的工作目录；
 - 没有加 `--rebuild`；
-- 文案/模型/音色没变（变了会重新 TTS 或 VLM）。
+- 文案/模型/音色没变（变了会重新配音或重新分析）。
 
-### 12.11 QA 报 `true_peak` 警告
+### 12.11 QA 报 `peak_ceiling` 警告
 
 说明成片真峰值略高于目标上限（默认 `-1.5 dBTP`）。可以：
 
 ```toml
-true_peak = -2.0
+peak_ceiling = -2.0
 ```
 
 然后重跑 `mix` + `render`。如果只是个人发布，-1.0 dBTP 通常也能接受，但平台转码前留一点余量更稳。

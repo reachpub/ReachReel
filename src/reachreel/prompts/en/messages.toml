@@ -41,6 +41,61 @@ mood = "Mood: {value}"
 angle = "Narration angle: {value}"
 none = "none"
 
+[script.profile]
+header = """Whole-video analysis of this footage (decided before any wording):
+"""
+genre = "- Format: {value}"
+subject = "- The video is about: {value}"
+viewer = "- Viewer: {value}"
+intent = "- Purpose: {value}"
+tone = "- Tone: {value}"
+summary = "- Whole video: {value}"
+strategy = "- Narration approach: {value}"
+avoid = "- Never do this: {value}"
+
+[script.genre_name]
+scenery = "scenery footage"
+vlog = "casual footage"
+craft = "hands-on work"
+food = "food"
+event = "an event"
+portrait = "a person"
+city = "city footage"
+wildlife = "wildlife"
+other = "unclassified footage"
+
+[script.strategy_name]
+describe_action = "step-by-step action"
+observe = "observation"
+narrate = "story"
+inform = "explanation"
+silent = "no narration"
+
+[script.strategy]
+describe_action = """Action-narration rules:
+- Follow the work in order and say what changes between steps.
+- Name the actor once, then keep the lines short."""
+observe = """Observation rules:
+- Describe what is worth noticing in the picture: light, water, weather, texture, the sound of the place, how the shot moves.
+- Two or three lines can carry the whole video. Leave everything else to the picture and the original sound.
+- Never walk the viewer through the shots one by one, and never repeat the same landscape sentence with one detail swapped."""
+narrate = """Story rules:
+- Say who does what and what it leads to, in the order the footage shows it.
+- Do not reveal an outcome the footage has not shown yet."""
+inform = """Explanation rules:
+- Add the facts a viewer cannot see, and keep each one tied to the detail that shows it.
+- Do not turn the video into a lecture."""
+silent = """Silence rules:
+- This footage gets no narration. Change the profile instead if that judgement is wrong."""
+
+[script.evidence_rule]
+literal = "Copy scene descriptions, details, and explicit brief facts as complete clauses. A Confirmed timed action can be reworded for natural speech. Preserve who or what is involved and what happens. Add no detail about order, amount, intention, force or result. Prefer one scene per segment, or use consecutive scenes when needed for timing."
+describe_action = "Copy scene descriptions, details, and explicit brief facts as complete clauses. A Confirmed timed action can be reworded for natural speech. Preserve who or what is involved and what happens. Add no detail about order, amount, intention, force or result. Prefer one scene per segment, or use consecutive scenes when needed for timing."
+observe = "Write about what the picture plainly shows. You may carry one visible detail into a sentence about light, weather, water, surfaces, or movement, but never add a person, place, event, number or intention that is not visible. Choose the one detail worth noticing for each segment instead of restating the whole scene description, and it is fine to write nothing for a shot."
+narrate = "Name visible people or things and what they visibly do. You may add what the picture makes obvious about the situation, but never invent names, dialogue, motives, causes or outcomes. One segment may join consecutive scenes that show one continuous moment."
+inform = "State only facts the scene analysis or the brief actually supports. Explain them in your own words, keeping each fact tied to the detail that shows it."
+silent = "No line is written, so this rule does not apply."
+
 [styles]
 oral = "Natural spoken delivery: sound like you are telling a friend about what you just filmed. Use short conversational sentences, contractions, and plain words; avoid poetic metaphors or stiff essay phrasing."
 casual = "Relaxed casual vlog tone: warm, unscripted, and lively, like reacting out loud while walking. Keep lines short and punchy without over-explaining."

@@ -247,9 +247,9 @@ def resolve_tts_language(
     )
 
 
-def resolve_asr_language(asr_language: str = "", content_language: str = "zh") -> str:
+def resolve_subtitle_language(subtitle_language: str = "", content_language: str = "zh") -> str:
     """Whisper hint: explicit value wins, otherwise the content primary subtag."""
-    explicit = (asr_language or "").strip().lower()
+    explicit = (subtitle_language or "").strip().lower()
     if explicit:
         return explicit
     profile = profile_for(content_language)

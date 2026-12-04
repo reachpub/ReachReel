@@ -43,9 +43,12 @@ docs/
   en/           # English versions of all docs
   zh-CN/        # Chinese versions of all docs
   *.md          # bilingual index and glossary
-inputs/         # local input root (ignored): bgm/, fonts/, models/
-output/         # local workdir/render root (ignored)
 ```
+
+The checkout holds code only. Settings live in the platform config directory and
+media in `~/reach-workspace/reachreel`, both outside the repository — see
+`src/reachreel/core/paths.py` and the organisation path convention in
+`reachpub-hq/organization/local-paths.md`.
 
 Dependency direction is one-way:
 
@@ -93,7 +96,7 @@ The installed command is `reachreel`.
 - **Stages are independently runnable.** The canonical order is `probe -> vlm -> script -> tts -> subtitles -> mix -> render -> qa`. Every stage must validate its inputs and report the next actionable command when an input is missing.
 - **Caching is explicit.** Cache keys must include every input that changes the result: source identity, model/provider, voice, prompt version, settings, and tool versions where relevant.
 - **Local-first.** The default path must not require a cloud API. Remote providers are optional adapters, never a hidden requirement.
-- **Local data is not repo data.** `inputs/` and `output/` are local-only; never commit input media or rendered output.
+- **Local data is not repo data.** BGM, work directories and renders live in `data_root` (`~/reach-workspace/reachreel`), outside the checkout. Resolve every path through `core/paths.py`; never add a repository-relative default such as `output/` or `inputs/`.
 - **No timeline editor.** Do not add multi-track editing, transitions, or a full NLE. Keep the product focused on the handoff between existing tools and publishing.
 
 ## Code rules

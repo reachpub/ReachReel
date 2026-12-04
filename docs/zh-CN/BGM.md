@@ -2,22 +2,22 @@
 
 # BGM
 
-`inputs/bgm/` 是**本地 BGM 输入目录**，不属于仓库内容，默认被 Git 忽略。
+`inputs/bgm/` 是**本地 BGM 输入目录**，位于可见的素材目录（默认 `~/reach-workspace/reachreel/inputs/bgm/`），不在代码仓库中。用 `reachreel doctor` 查看确切路径。
 
 ## 输入目录布局
 
 ```text
-inputs/
+<data_root>/inputs/
   bgm/      # 背景音乐（当前管线使用）
   fonts/    # 预留：自定义字幕字体
   models/   # 预留：本地模型文件
 ```
 
-当前只有 `inputs/bgm/` 被管线读取；`fonts/` 与 `models/` 是预留约定，代码尚未使用。
+当前只有 `inputs/bgm/` 被管线读取；`fonts/` 与 `models/` 是 `data_root` 下的预留约定，代码尚未使用。
 
 ## 用途
 
-`reachreel make` 默认从 `inputs/bgm/` 随机选一首音频，循环播放到视频结束，并在旁白播放时自动压低音乐。
+`reachreel make` 默认从 `<data_root>/inputs/bgm/` 随机选一首音频，循环播放到视频结束，并在旁白播放时自动压低音乐。
 
 - `inputs/bgm/` 不存在或为空时，管线不混 BGM，正常出片。
 - `--background-music FILE` 指定某一首。用 `--background-music-dir DIR` 指定选曲目录。
@@ -33,19 +33,19 @@ inputs/
 按情绪命名，方便手动指定：
 
 ```text
-inputs/bgm/
+~/reach-workspace/reachreel/inputs/bgm/
   calm-morning.mp3
   mountain-air.mp3
   river-walk.mp3
 ```
 
 ```bash
-reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music ~/Music/calm-morning.mp3
 ```
 
 ## 仓库不附带曲目
 
-仓库不包含任何 BGM。把你的曲目放进 `inputs/bgm/`；所有音频文件默认被 Git 忽略。如果确实要版本化某首曲子，用 `git add -f` 强制加入。
+不附带任何 BGM。把曲目放进 `data_root` 下的 `inputs/bgm/`；每次混音都从这个目录读取，曲子始终留在本机，不会进入任何仓库。
 
 ## 曲目目录
 

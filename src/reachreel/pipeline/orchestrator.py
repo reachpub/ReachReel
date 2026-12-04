@@ -57,7 +57,14 @@ from ..domain.models import (
     merge_quality_flags,
 )
 from ..domain.models import load_narration_segments as _load_segments
+from ..domain.profile import VideoProfile
 from ..domain.timeline import build_narration_track, place_segments, save_timeline
+from ..engines.profile import (
+    PROFILE_VERSION,
+    analyze_profile,
+    profile_frame_count,
+    profile_timestamps,
+)
 from ..engines.tts import cached_segment_durations, synthesize_segments
 from ..engines.vlm import OllamaClient, analyze_scenes
 from ..generation.script import (
@@ -115,9 +122,10 @@ from .stage_inputs import (
     script_omits_narration,
 )
 
-STAGE_ORDER = ["probe", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"]
+STAGE_ORDER = ["probe", "profile", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"]
 _DOWNSTREAM_STAGES = {
-    "probe": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "probe": ("profile", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "profile": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
     "vlm": ("script", "tts", "subtitles", "mix", "render", "qa"),
     "script": ("tts", "subtitles", "mix", "render", "qa"),
     "tts": ("subtitles", "mix", "render", "qa"),
@@ -160,13 +168,14 @@ def settings_changed_stages(
     changed.difference_update(("ui_language", "workspace", "cache_dir", "cache_enabled"))
     groups = (
         ("render", ("output_", "subtitle_margin_", "subtitle_box_"),
-         {"burn_subtitles", "crf", "preset", "audio_bitrate", "subtitle_font", "subtitle_size",
+         {"burn_subtitles", "quality", "preset", "audio_bitrate", "subtitle_font", "subtitle_size",
           "subtitle_outline", "subtitle_render"}),
-        ("subtitles", ("subtitle_", "asr_"), {"whisper_model"}),
-        ("mix", ("bgm_", "ambient_"), {"target_lufs", "true_peak", "two_pass_loudnorm"}),
+        ("subtitles", ("subtitle_",), {"subtitle_model"}),
+        ("mix", ("bgm_", "ambient_"), {"loudness", "peak_ceiling", "accurate_loudness"}),
         ("tts", ("tts_",), {"voice", "say_voice", "kokoro_model", "qwen3_model"}),
         ("script", ("llm_", "style", "script_"), {"narration_density", "speech_chars_per_second",
          "start_offset", "tail_padding", "min_gap_seconds", "max_speedup"}),
+        ("profile", ("vision_",), {"brief", "content_language"}),
         ("qa", ("qa_",), set()),
     )
     return {
@@ -195,25 +204,25 @@ def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _R
     return locked
 
 _ANALYSIS_OPTIONS = (
-    "vlm_model", "content_language", "brief", "scene_threshold", "min_scene_seconds",
-    "max_scene_seconds", "max_scenes", "vlm_frames_per_scene", "vlm_max_width", "vlm_frame_dedup", "cut_completion",
+    "vision_model", "content_language", "brief", "shot_sensitivity", "min_scene_seconds",
+    "max_scene_seconds", "max_scenes", "vision_frames_per_shot", "vision_max_width", "vision_frame_dedup",
+    "cut_completion",
 )
 
-# User-facing names accepted by `make --only`. Voiceover includes the narration timeline;
-# `analyze` is kept as an alias of the VLM stage.
-STAGE_ALIASES = {
-    "probe": "probe",
-    "scenes": "probe",
-    "analyze": "vlm",
-    "vlm": "vlm",
-    "script": "script",
-    STAGE_COMMANDS["tts"]: "tts",
-    "subtitle": "subtitles",
-    "subtitles": "subtitles",
-    "mix": "mix",
-    "render": "render",
-    STAGE_COMMANDS["qa"]: "qa",
-    "qa": "qa",
+# User-facing names for `make --only`. One name per stage or stage group: the
+# product words people already use in the CLI, never the internal module words.
+# `analyze` covers both analysis stages so a user who wants to redo the analysis
+# does not have to know that reading the whole video and reading every shot are
+# two separate steps.
+STAGE_ALIASES: dict[str, tuple[str, ...]] = {
+    "probe": ("probe",),
+    "analyze": ("profile", "vlm"),
+    "script": ("script",),
+    STAGE_COMMANDS["tts"]: ("tts",),
+    STAGE_COMMANDS["subtitles"]: ("subtitles",),
+    "mix": ("mix",),
+    "render": ("render",),
+    STAGE_COMMANDS["qa"]: ("qa",),
 }
 
 
@@ -237,7 +246,7 @@ def review_stages(stages: list[str]) -> list[str]:
 def parse_only(
     value: str | list[str] | tuple[str, ...] | None, *, allow_internal: bool = False,
 ) -> list[str] | None:
-    """Parse `--only vlm,script` into canonical stages, preserving pipeline order."""
+    """Parse `--only analyze,script` into canonical stages, preserving pipeline order."""
     if value is None:
         return None
     if isinstance(value, str):
@@ -247,17 +256,20 @@ def parse_only(
     items = [item for item in items if item]
     if not items:
         return None
-    aliases = {**STAGE_ALIASES, "tts": "tts", "timeline": "tts"} if allow_internal else STAGE_ALIASES
+    aliases = dict(STAGE_ALIASES)
+    if allow_internal:
+        # Internal callers (batch reports, resume paths) pass real stage ids.
+        aliases.update({stage: (stage,) for stage in STAGE_ORDER})
     chosen: set[str] = set()
     for item in items:
         if item == "all":
             chosen.update(STAGE_ORDER)
             continue
-        stage = aliases.get(item.lower())
-        if stage is None:
+        stages = aliases.get(item.lower())
+        if stages is None:
             supported = ", ".join(sorted(aliases))
             raise ValueError(t("error.unknown_stage", item=item, available=supported))
-        chosen.add(stage)
+        chosen.update(stages)
     return [stage for stage in STAGE_ORDER if stage in chosen]
 
 
@@ -291,6 +303,7 @@ class Pipeline:
         self.frames_dir = self.workdir / "frames"
         self.tts_dir = self.workdir / "tts"
         self.scenes_path = self.workdir / "scenes.json"
+        self.profile_path = self.workdir / "profile.json"
         self.vlm_cache_path = self.workdir / "vlm_cache.json"
         self.script_path = self.workdir / "script.json"
         self.script_md_path = self.workdir / "script.md"
@@ -307,6 +320,8 @@ class Pipeline:
         self.manifest_path = self.workdir / "manifest.json"
         self._info: VideoInfo | None = None
         self._scenes: list[Scene] | None = None
+        self._profile: VideoProfile | None = None
+        self._profile_loaded = False
         self._scene_inputs_key: str | None = None
         self._segments: list[NarrationSegment] | None = None
         self.stage_inputs = StageInputs(self.workdir, self.video)
@@ -376,9 +391,9 @@ class Pipeline:
         self._scene_inputs_key = _data_key((
             SCENE_CHANGE_VERSION,
             self.video_cache_key(), self.video.stat().st_mtime_ns, info.duration,
-            settings.scene_threshold, settings.min_scene_seconds, settings.max_scene_seconds,
-            settings.max_scenes, settings.vlm_frames_per_scene, settings.vlm_max_width,
-            settings.vlm_frame_dedup,
+            settings.shot_sensitivity, settings.min_scene_seconds, settings.max_scene_seconds,
+            settings.max_scenes, settings.vision_frames_per_shot, settings.vision_max_width,
+            settings.vision_frame_dedup,
         ))
         if self.scenes_path.exists() and self.resume and not self.force:
             cached = read_json(self.scenes_path, {}) or {}
@@ -401,7 +416,7 @@ class Pipeline:
         scenes = detect_scenes(
             self.video,
             info.duration,
-            threshold=self.settings.scene_threshold,
+            threshold=self.settings.shot_sensitivity,
             min_len=self.settings.min_scene_seconds,
             max_len=self.settings.max_scene_seconds,
             max_scenes=self.settings.max_scenes,
@@ -412,9 +427,9 @@ class Pipeline:
             self.video,
             scenes,
             self.frames_dir,
-            per_scene=self.settings.vlm_frames_per_scene,
-            width=self.settings.vlm_max_width,
-            dedup=self.settings.vlm_frame_dedup,
+            per_scene=self.settings.vision_frames_per_shot,
+            width=self.settings.vision_max_width,
+            dedup=self.settings.vision_frame_dedup,
         )
         save_scenes(self.scenes_path, info, scenes, inputs_key=self._scene_inputs_key)
         self._scenes = scenes
@@ -423,6 +438,90 @@ class Pipeline:
         if self._video_key is None:
             self._video_key = video_key(self.video)
         return self._video_key
+
+    def profile_inputs_key(self) -> str:
+        """Fingerprint of everything that can change the whole-video analysis."""
+        settings = self.settings
+        return _data_key((
+            PROFILE_VERSION,
+            self.video_cache_key(),
+            self.video.stat().st_mtime_ns if self.video.is_file() else 0,
+            round(self.load_video().duration, 3),
+            public_ollama_url(settings.ollama_url),
+            settings.vision_model,
+            settings.vision_max_width,
+            settings.content_language,
+            settings.brief,
+        ))
+
+    def prepare_profile(self, *, force: bool | None = None) -> VideoProfile | None:
+        """Understand the whole video before its shots are analyzed one by one.
+
+        The result decides the genre and the narration approach for every later
+        stage, so a saved answer is reused until the source, the model, or the
+        wording settings change. An unavailable answer is remembered too: the
+        script stage then behaves as it did before whole-video analysis existed.
+        """
+        info = self.load_video()
+        settings = self.settings
+        force = self.force if force is None else force
+        inputs_key = self.profile_inputs_key()
+        if not force and self.resume and self.profile_path.is_file():
+            saved = _read_dict_json(self.profile_path)
+            if saved.get("inputs_key") == inputs_key:
+                if saved.get("status") == "unavailable":
+                    LOG.info("Reusing the saved whole-video analysis (no usable answer)")
+                    self._profile, self._profile_loaded = None, True
+                    return None
+                profile = VideoProfile.from_dict(saved.get("profile"))
+                if profile is not None:
+                    LOG.info(
+                        "Reusing the whole-video analysis: %s, narration approach %s",
+                        profile.genre, profile.narration_strategy,
+                    )
+                    self._profile, self._profile_loaded = profile, True
+                    return profile
+        count = profile_frame_count(info.duration)
+        frames = sample_source_frames(
+            self.video,
+            Scene(id=0, start=0.0, end=info.duration),
+            profile_timestamps(info.duration, count),
+            width=settings.vision_max_width,
+        )
+        LOG.info("Understanding the whole video (%d frames across %.1fs)", len(frames), info.duration)
+        profile = analyze_profile(
+            OllamaClient(settings.ollama_url, settings.vision_model),
+            frames,
+            duration=info.duration,
+            language=settings.content_language,
+            brief=settings.brief,
+        )
+        record: dict[str, Any] = {
+            "schema_version": 1,
+            "inputs_key": inputs_key,
+            "video": asdict(info),
+        }
+        if profile is None:
+            record["status"] = "unavailable"
+        else:
+            record["profile"] = profile.to_dict()
+            LOG.info(
+                "Video profile: %s · %s · narration approach %s (%s)",
+                profile.genre, profile.subject or "unknown",
+                profile.narration_strategy, profile.tone or "unknown",
+            )
+        atomic_write_json(self.profile_path, record)
+        self._profile, self._profile_loaded = profile, True
+        return profile
+
+    def load_profile(self) -> VideoProfile | None:
+        """Return the saved whole-video analysis, or ``None`` when there is none."""
+        if self._profile_loaded:
+            return self._profile
+        self._profile_loaded = True
+        saved = _read_dict_json(self.profile_path)
+        self._profile = VideoProfile.from_dict(saved.get("profile"))
+        return self._profile
 
     def understand(self, *, force: bool | None = None, report: Callable[[str], None] | None = None) -> None:
         assert self._scenes is not None
@@ -439,16 +538,16 @@ class Pipeline:
             analyze_scenes(
                 self._scenes,
                 base_url=self.settings.ollama_url,
-                model=self.settings.vlm_model,
-                workers=self.settings.vlm_workers,
+                model=self.settings.vision_model,
+                workers=self.settings.vision_workers,
                 cache_path=self.vlm_cache_path,
                 shared_cache_path=shared_cache_path,
-                max_width=self.settings.vlm_max_width,
+                max_width=self.settings.vision_max_width,
                 force=force,
                 context=self.settings.brief,
                 content_language=self.settings.content_language,
-                frame_dedup=self.settings.vlm_frame_dedup,
-                sample_frames=partial(sample_source_frames, self.video, width=self.settings.vlm_max_width),
+                frame_dedup=self.settings.vision_frame_dedup,
+                sample_frames=partial(sample_source_frames, self.video, width=self.settings.vision_max_width),
                 crop_frame=crop_frame,
                 decode_rgb=decode_rgb_frame,
                 cut_completion=self.settings.cut_completion,
@@ -524,6 +623,7 @@ class Pipeline:
         degraded = self._degraded_scene_ids()
         active_scenes = [scene for scene in self.effective_scenes() if scene.id not in degraded]
         duration = self.effective_duration()
+        profile = self.load_profile()
         options = {
             "duration": duration,
             "style": settings.style,
@@ -531,6 +631,7 @@ class Pipeline:
             "style_guidance": settings.resolved_style_guidance(),
             "oral_polish": settings.script_oral_polish,
             "brief": settings.brief,
+            "profile": profile,
             "cps": settings.resolved_speech_chars_per_second(),
             "density": settings.narration_density,
             "start_offset": settings.start_offset,
@@ -539,10 +640,12 @@ class Pipeline:
             "temperature": settings.llm_temperature,
             "content_language": language,
         }
+        # The profile object is passed to the writer, but the fingerprint needs its data.
+        options_key = {**options, "profile": profile.to_dict() if profile is not None else None}
         inputs_key = _data_key((
-            "confirmed-action-evidence-17",
-            options, settings.ollama_url, settings.llm_model,
-            load_prompt(language, "script"), load_content(language),
+            "whole-video-profile-18",
+            options_key, settings.ollama_url, settings.llm_model,
+            load_prompt(language, "script"), load_content(language), load_prompt(language, "profile"),
             load_prompt(language, "short_scene_fact"), load_prompt(language, "short_fact_scope"),
             [load_prompt(lang, name) for lang in SUPPORTED_LANGUAGES
              for name in ("cut_claims", "lift_claims", "placement_transition_claims", "supported_release_claims",
@@ -588,6 +691,7 @@ class Pipeline:
                 "content_language": language,
                 "style_preset": settings.resolved_style_preset(),
                 "style": settings.resolved_style(),
+                **({"video_profile": profile.to_dict()} if profile is not None else {}),
                 "segments": serialized,
                 "generation": {
                     "inputs_key": inputs_key, "segments_key": _data_key(serialized),
@@ -680,9 +784,15 @@ class Pipeline:
             saved = None
         chosen = None
         if not no_bgm:
-            chosen = bgm_file or (
-                pick_bgm(self.settings) if self.settings.bgm_file else saved or pick_bgm(self.settings)
-            )
+            if bgm_file is not None:
+                # An explicit request must name an existing file; only a saved
+                # setting is allowed to disappear silently.
+                candidate = bgm_file.expanduser()
+                if not candidate.is_file():
+                    raise ValueError(f"Background music not found: {candidate}")
+                chosen = candidate
+            else:
+                chosen = saved or pick_bgm(self.settings)
         self.bgm_disabled = chosen is None
         self.bgm_source = chosen
         self.bgm_metadata = bgm_metadata(chosen) if chosen else None
@@ -1837,12 +1947,16 @@ class Pipeline:
         label = stage_label("vlm")
         with progress(label, path=self.video, completion=label) as report:
             analysis_started = perf_counter()
+            profile_inputs = self.stage_inputs.capture("profile")
+            self.prepare_profile()
+            self.refreshed_stages.add("profile")
             inputs = self.stage_inputs.capture("vlm")
             self.prepare_scenes()
             self.understand(report=report)
             elapsed_seconds = round(perf_counter() - analysis_started, 6)
             self.write_manifest(
-                started=started, burned=None, announce=False, artifact_inputs={"vlm": inputs},
+                started=started, burned=None, announce=False,
+                artifact_inputs={"profile": profile_inputs, "vlm": inputs},
                 analysis_elapsed_seconds=elapsed_seconds,
             )
         return elapsed_seconds
@@ -2158,6 +2272,8 @@ class Pipeline:
                     inputs = self.stage_inputs.capture(stage)
                 if stage == "probe":
                     self.load_video()
+                elif stage == "profile":
+                    self.prepare_profile(force=force_stage)
                 elif stage == "vlm":
                     self.prepare_scenes()
                     self.understand(force=force_stage, report=report)
@@ -2166,7 +2282,7 @@ class Pipeline:
                     if self._analysis_settings_changed():
                         raise RuntimeError(t("error.analysis_options_changed", command=shlex.join((
                             "reachreel", "make", str(self.workdir),
-                            "--only", "vlm,script",
+                            "--only", "analyze,script",
                         ))))
                     self.write_script(reuse=not force_stage)
                 elif stage == "tts":
@@ -2354,7 +2470,7 @@ class Pipeline:
             "language": {
                 "content": settings.content_language,
                 "tts": settings.tts_language or None,
-                "asr": settings.resolved_asr_language(),
+                "asr": settings.resolved_subtitle_language(),
             },
             "style": {
                 "preset": settings.resolved_style_preset(),
@@ -2362,7 +2478,7 @@ class Pipeline:
                 "brief": bool(settings.brief.strip()),
             },
             "models": {
-                "vlm": settings.vlm_model,
+                "vlm": settings.vision_model,
                 "llm": settings.llm_model,
                 "tts": settings.tts_engine,
                 "voice": voice,
@@ -2549,6 +2665,16 @@ class Pipeline:
                 if count
                 else t("stage_note.probe_new")
             )
+        if stage == "profile":
+            saved = _read_dict_json(self.profile_path)
+            profile = VideoProfile.from_dict(saved.get("profile"))
+            if profile is None:
+                return t("stage_note.profile_new")
+            return t(
+                "stage_note.profile_reuse",
+                genre=profile.genre,
+                strategy=profile.narration_strategy,
+            )
         if stage == "vlm":
             data = read_json(self.scenes_path, {}) or {}
             count = len(data.get("scenes", []) or [])
@@ -2565,11 +2691,16 @@ class Pipeline:
         if stage == "script":
             if explicit:
                 return t("stage_note.script_rewrite")
-            return (
-                t("stage_note.script_reuse")
-                if exists("script.json")
-                else t("stage_note.script_new")
-            )
+            if not exists("script.json"):
+                return t("stage_note.script_new")
+            saved_profile = (read_json(self.script_path, {}) or {}).get("video_profile")
+            if not self.profile_path.is_file():
+                # The upcoming whole-video pass changes what the script is built from.
+                return t("stage_note.script_profile_changed")
+            current = self.load_profile()
+            if (current.to_dict() if current is not None else None) != saved_profile:
+                return t("stage_note.script_profile_changed")
+            return t("stage_note.script_reuse")
         if stage == "tts":
             audio_count = 0
             if self.tts_dir.exists():
@@ -2785,11 +2916,11 @@ class Pipeline:
             **({"batch_report": str(self.batch_report)} if self.batch_report is not None else {}),
             "cuts": cuts.to_dict() if cuts is not None else None,
             "settings": {
-                "vlm_model": self.settings.vlm_model,
+                "vision_model": self.settings.vision_model,
                 "llm_model": self.settings.llm_model,
                 "tts_engine": self.settings.tts_engine,
                 "voice": self.settings.resolved_voice(),
-                "whisper_model": self.settings.whisper_model,
+                "subtitle_model": self.settings.subtitle_model,
                 "bgm": (
                     str(self.bgm_path) if self.bgm_source and self.bgm_path.exists()
                     else None if self.bgm_disabled else previous.get("bgm")
@@ -2861,7 +2992,7 @@ class Pipeline:
             data["render_settings"] = {
                 "output_height": settings.output_height,
                 "output_fps": settings.output_fps,
-                "crf": settings.crf,
+                "quality": settings.resolved_quality(),
                 "preset": settings.preset,
                 "audio_bitrate": settings.audio_bitrate,
                 "subtitle_font": settings.resolved_subtitle_font(),
@@ -2882,7 +3013,7 @@ class Pipeline:
                 "content_language": settings.content_language,
                 "subtitle_text": settings.subtitle_text,
                 "max_speedup": settings.max_speedup,
-                "target_lufs": settings.target_lufs,
+                "loudness": settings.loudness,
             }
         if self._segments is None:
             for key in ("narration_segments", "narration_chars", "narration_seconds", "timeline"):
@@ -3134,6 +3265,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     workdir = workdir.expanduser().resolve()
     manifest = _read_dict_json(workdir / "manifest.json")
     scenes_data = _read_dict_json(workdir / "scenes.json")
+    profile_data = _read_dict_json(workdir / "profile.json")
     script_data = _read_dict_json(workdir / "script.json")
     timeline_data = _read_dict_json(workdir / "timeline.json")
     qa_data = _read_dict_json(workdir / "qa.json")
@@ -3191,6 +3323,14 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             status = "ok" if exists else "missing"
             if not artifact_path.is_file() and scenes_path.is_file():
                 artifact_path = scenes_path
+        elif stage == "profile":
+            exists = bool(profile_data.get("profile"))
+            if not exists:
+                status = "missing"
+            elif stage_inputs.first_stale(manifest, ("profile",)) == "profile":
+                status = "stale"
+            else:
+                status = "ok"
         elif stage == "vlm":
             exists = vlm_done
             if not exists:
@@ -3258,7 +3398,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             next_stage = stage
             if stage == "probe":
                 next_command = None
-            elif stage == "vlm":
+            elif stage in {"profile", "vlm"}:
                 if source_exists and video_path is not None:
                     next_command = shlex.join(
                         ("reachreel", "analyze", str(workdir))
@@ -3277,6 +3417,7 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
 
     artifact_candidates = {
         "manifest": workdir / "manifest.json",
+        "profile": workdir / "profile.json",
         "scenes": workdir / "scenes.json",
         "cuts": workdir / "cuts.json",
         "script": workdir / "script.json",
@@ -3310,11 +3451,11 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     summary_settings = {
         "content_language": snapshot.get("content_language")
         or script_data.get("content_language"),
-        "vlm_model": settings_block.get("vlm_model"),
+        "vision_model": settings_block.get("vision_model"),
         "llm_model": settings_block.get("llm_model"),
         "tts_engine": settings_block.get("tts_engine"),
         "voice": settings_block.get("voice"),
-        "whisper_model": settings_block.get("whisper_model"),
+        "subtitle_model": settings_block.get("subtitle_model"),
         "burned_subtitles": settings_block.get("burned_subtitles"),
     }
 
@@ -3500,7 +3641,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
             found,
             hint=f"pip install {pkg}",
         )
-    resolved_asr = settings.resolved_asr_language()
+    resolved_asr = settings.resolved_subtitle_language()
     resolved_voice = settings.resolved_voice()
     voice_display = (
         f"clone:{Path(settings.tts_ref_audio).name}"
@@ -3512,9 +3653,9 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
         ("content_language", t("doctor.content_language"), settings.content_language),
         ("tts_language", t("doctor.tts_language"), settings.tts_language or follows),
         (
-            "asr_language",
-            t("doctor.asr_language"),
-            settings.asr_language or f"{resolved_asr} {follows}",
+            "subtitle_language",
+            t("doctor.subtitle_language"),
+            settings.subtitle_language or f"{resolved_asr} {follows}",
         ),
         ("voice", t("doctor.voice"), voice_display),
     ):
@@ -3606,7 +3747,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
             data = json.loads(resp.read().decode("utf-8"))
         names = [m.get("name", "") for m in data.get("models", [])]
         add("ollama", t("doctor.ollama"), endpoint)
-        for model in (settings.vlm_model, settings.llm_model):
+        for model in (settings.vision_model, settings.llm_model):
             present = any(
                 name == model or name.startswith(model.split(":")[0] + ":") for name in names
             )
@@ -3647,13 +3788,21 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
     return {"ok": ok, "checks": checks}
 
 
-def doctor(settings: Settings, *, as_json: bool = False) -> int:
+def doctor(
+    settings: Settings, *, as_json: bool = False, config_path: Path | None = None,
+) -> int:
     """Print a local environment report. Returns 0 when the essentials are present."""
     report = doctor_report(settings)
+    report["paths"] = {
+        "config": str(config_path) if config_path else "",
+        "data_root": settings.data_root or str(Path(settings.workspace).expanduser().parent),
+    }
     if as_json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
     print(t("doctor.title") + "\n" + "=" * 60)
+    print(f"{pad_display(t('doctor.config_label'), 26)} {config_path or t('doctor.config_missing')}")
+    print(f"{pad_display(t('doctor.data_label'), 26)} {report['paths']['data_root']}")
     for check in report["checks"]:
         if check["ok"]:
             mark = "OK "

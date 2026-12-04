@@ -17,6 +17,7 @@ from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json, read_json
 from reachreel.domain.cuts import build_keep_cuts
 from reachreel.domain.models import NarrationSegment
+from reachreel.i18n import set_language
 from reachreel.media.edit_export import (
     _AudioFormat,
     _SegmentClip,
@@ -80,6 +81,20 @@ def _seed_workdir(root: Path) -> tuple[Path, Path]:
     (workdir / "mix.wav").write_bytes(b"fake-mix")
     (workdir / "final.mp4").write_bytes(b"fake-final")
 
+    atomic_write_json(
+        workdir / "profile.json",
+        {
+            "schema_version": 1,
+            "inputs_key": "p1",
+            "profile": {
+                "genre": "scenery",
+                "subject": "a harbor",
+                "narration_strategy": "observe",
+                "summary": "A calm harbor.",
+            },
+        },
+    )
+
     pipeline = Pipeline(video, Settings(content_language="en"), workdir=workdir, create_dir=False)
     manifest = {
         "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -87,15 +102,16 @@ def _seed_workdir(root: Path) -> tuple[Path, Path]:
         "workdir": str(workdir),
         "output": str(workdir / "final.mp4"),
         "settings": {
-            "vlm_model": "qwen3-vl:8b-instruct",
+            "vision_model": "qwen3-vl:8b-instruct",
             "llm_model": "qwen3:30b-instruct",
             "tts_engine": "say",
             "voice": "Samantha",
-            "whisper_model": "none",
+            "subtitle_model": "none",
             "burned_subtitles": False,
         },
         "settings_snapshot": {"content_language": "en", "tts_engine": "say"},
         "artifact_inputs": {
+            "profile": pipeline.stage_inputs.capture("profile"),
             "vlm": pipeline.stage_inputs.capture("vlm"),
             "tts": pipeline.stage_inputs.capture("tts"),
             "subtitles": pipeline.stage_inputs.capture("subtitles"),
@@ -258,6 +274,10 @@ class TimelineXmlRoundTripTest(unittest.TestCase):
 
 
 class ImportAndTunePipelineTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # Warnings are localized; pin the language so an earlier CLI test cannot change it.
+        set_language("en")
+
     def test_suggest_cuts_protects_repeated_contact_for_the_same_pair_pending_review(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             video, workdir = _seed_workdir(Path(tmp))

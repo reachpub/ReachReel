@@ -150,7 +150,7 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(read_json(manifest)["analysis_elapsed_seconds"], 3.5)
 
     def _render_job(self) -> Path:
-        self.start_script("--only", "vlm,script")
+        self.start_script("--only", "analyze,script")
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
         self.cli("mix", self.job, "--no-background-music")
@@ -158,7 +158,7 @@ class ResumeTest(unittest.TestCase):
         return self._recorded_output()
 
     def test_applying_an_edit_with_no_enabled_narration_renders_without_subtitles(self) -> None:
-        self.start_script("--only", "vlm,script", "--no-background-music")
+        self.start_script("--only", "analyze,script", "--no-background-music")
         self.cli("edit", self.job, "--narration-segment", "1", "--skip-segment", "--update-video", "--subtitle-timing", "segments", "--fail-on-warning")
         segment, = read_json(self.job / "timeline.json")["segments"]
         self.assertFalse(segment["enabled"])
@@ -169,7 +169,7 @@ class ResumeTest(unittest.TestCase):
 
     def test_generated_empty_script_resumes_and_delivers_without_synthesis(self) -> None:
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]) as generate:
-            self.start_script("--only", "vlm", "--no-background-music")
+            self.start_script("--only", "analyze", "--no-background-music")
             self.cli("edit", self.job, "--keep-ranges", "0.000-0.800")
             self.cli("script", self.job)
             script = read_json(self.job / "script.json")
@@ -219,7 +219,7 @@ class ResumeTest(unittest.TestCase):
             "-vf", "select='eq(n,0)+eq(n,5)+eq(n,7)+eq(n,10)+eq(n,14)+eq(n,15)+eq(n,20)+eq(n,21)+gte(n,24)'",
             "-fps_mode:v", "passthrough", "-output_ts_offset", "3", "-c:v", "libx264", "-c:a", "aac", str(source),
         ], timeout=30)
-        self.job_cli("make", source, self.job, "--content-language", "en", "--voice-engine", "say", "--only", "vlm")
+        self.job_cli("make", source, self.job, "--content-language", "en", "--voice-engine", "say", "--only", "analyze")
         self.cli("edit", self.job, "--keep-ranges", "0.180-0.460,0.580-3.940")
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
             self.cli("script", self.job)
@@ -1017,7 +1017,7 @@ class ResumeTest(unittest.TestCase):
 
         for command in (
             ("check-video", self.job, "--fail-on-warning"),
-            ("make", self.job, "--only", "qa", "--fail-on-warning"),
+            ("make", self.job, "--only", "check-video", "--fail-on-warning"),
         ):
             with self.subTest(command=command[0]):
                 self.cli(*command, expected=1)
@@ -1072,7 +1072,7 @@ class ResumeTest(unittest.TestCase):
         second = self.job.parent / "second.toml"
         first.write_text("max_scene_seconds = 3.0\n", encoding="utf-8")
         second.write_text("max_scene_seconds = 2.0\n", encoding="utf-8")
-        self.start_script("--only", "vlm,script", "--config", first)
+        self.start_script("--only", "analyze,script", "--config", first)
         script = self.job / "script.json"
         data = read_json(script)
         data["segments"][0]["scene_ids"] = [2]
@@ -1104,7 +1104,7 @@ class ResumeTest(unittest.TestCase):
         self.assertIn("reachreel analyze", self.cli("voiceover", self.job, expected=1))
 
     def test_mix_reselects_after_bgm_directory_changes(self) -> None:
-        self.start_script("--only", "vlm,script")
+        self.start_script("--only", "analyze,script")
         self.cli("voiceover", self.job)
         first, second = (self.job.parent / "old bgm", self.job.parent / "new bgm")
         for directory in (first, second):
@@ -1115,15 +1115,15 @@ class ResumeTest(unittest.TestCase):
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(Path(manifest["bgm_source"]), second / "track.wav")
 
-    def test_script_applies_an_explicit_vlm_model_change(self) -> None:
-        self.job_cli("analyze", self.source, self.job, "--vlm-model", "initial")
+    def test_script_applies_an_explicit_vision_model_change(self) -> None:
+        self.job_cli("analyze", self.source, self.job, "--vision-model", "initial")
         self.analyze_scene.reset_mock()
-        self.cli("script", self.job, "--vlm-model", "changed")
+        self.cli("script", self.job, "--vision-model", "changed")
         self.assertTrue(self.analyze_scene.called)
         self.assertTrue(all(call.args[0].model == "changed" for call in self.analyze_scene.call_args_list))
 
     def test_resume_from_script_to_quality_check(self) -> None:
-        self.assertEqual(Path(self.start_script("--only", "vlm,script")), self.job / "script.json")
+        self.assertEqual(Path(self.start_script("--only", "analyze,script")), self.job / "script.json")
         self.assertTrue((self.job / "script.json").is_file())
         self.assertTrue((self.job / "script.md").is_file())
         manifest = read_json(self.job / "manifest.json")
@@ -1324,7 +1324,7 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(read_json(self.job / "manifest.json")["analysis_evidence"], {})
 
     def test_changed_narration_requires_new_subtitles_and_mix(self) -> None:
-        self.start_script("--only", "vlm,script")
+        self.start_script("--only", "analyze,script")
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
         self.cli("mix", self.job, "--no-background-music")
@@ -1356,7 +1356,7 @@ class ResumeTest(unittest.TestCase):
             for command in (
                 ("subtitle", self.job, "--subtitle-timing", "segments"),
                 ("mix", self.job, "--no-background-music"),
-                ("make", self.job, "--only", "subtitles,mix",
+                ("make", self.job, "--only", "subtitle,mix",
                  "--subtitle-timing", "segments", "--no-background-music"),
             ):
                 with self.subTest(dependency=dependency.name, command=command[0]):
@@ -1371,7 +1371,7 @@ class ResumeTest(unittest.TestCase):
         changed = self.root / "changed.toml"
         initial.write_text('bgm_volume = 0.20\npreset = "ultrafast"\n', encoding="utf-8")
         changed.write_text(
-            'bgm_volume = 0.15\noutput_height = 120\nwhisper_model = "config-model"\n',
+            'bgm_volume = 0.15\noutput_height = 120\nsubtitle_model = "config-model"\n',
             encoding="utf-8",
         )
         self.start_script("--review-script", "--config", initial)
@@ -1383,7 +1383,7 @@ class ResumeTest(unittest.TestCase):
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(manifest["settings_snapshot"]["bgm_volume"], 0.15)
         self.assertEqual(manifest["settings_snapshot"]["preset"], "ultrafast")
-        self.assertEqual(manifest["settings_snapshot"]["whisper_model"], "env-model")
+        self.assertEqual(manifest["settings_snapshot"]["subtitle_model"], "env-model")
         self.cli("render", self.job, "--config", changed, "--height", "90", "--subtitle-mode", "selectable")
         stream = ffprobe_json(self._recorded_output())["streams"][0]
         self.assertEqual(stream["height"], 90)
@@ -1439,7 +1439,7 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(read_json(self.job / "manifest.json")["publishing_package"], result)
 
     def test_run_package_shortcut_and_dry_run(self) -> None:
-        planned = json.loads(self.start_script("--only", "vlm", "--prepare-post", "--dry-run", "--json"))
+        planned = json.loads(self.start_script("--only", "analyze", "--prepare-post", "--dry-run", "--json"))
         self.assertTrue(planned["publishing_package"])
         self.assertFalse(self.job.exists())
         response = '{"titles":["Moving Shapes","Shifting Colors"],"description":"Shapes move.","cover_candidate":1}'

@@ -37,7 +37,7 @@
 
 ## 0.1 最近完成
 
-- **P0-2 阶段级命令（已完成）**。`make --only vlm,script` 保存工作目录并回显 `script.json`，随后可用独立的 `voiceover` 命令接续。显式配置字段和命令行参数可以覆盖保存的设置。
+- **P0-2 阶段级命令（已完成）**。`make --only analyze,script` 保存工作目录并回显 `script.json`，随后可用独立的 `voiceover` 命令接续。显式配置字段和命令行参数可以覆盖保存的设置。
 - **P0-5 QA 闸门（已完成）**：`reachreel check-video`，输出 `qa.json`；`make` 默认自动执行；`--fail-on-warning` 警告也失败。新增字幕像素超框、旁白/字幕逐句偏差、`astats` 削波检查、`[qa]` 阈值配置、静态长镜头冻结误报调优。
 - **字幕布局（已完成）**：硬字幕改为 `subtitles.ass`，`PlayRes` 等于输出分辨率，`subtitle_size` / 边距按真实像素；竖屏超框问题已修复。
 - **P0-1 旋转元数据（已完成）**：显示/编码宽高分离，并补齐旋转测试。
@@ -75,11 +75,11 @@ reachreel mix         output/xxx
 reachreel render      output/xxx
 reachreel check-video output/xxx
 
-reachreel make output/xxx --only vlm,script
-reachreel make output/xxx --only vlm,script --dry-run
+reachreel make output/xxx --only analyze,script
+reachreel make output/xxx --only analyze,script --dry-run
 ```
 
-`--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render` 和 `check-video`。选中的阶段按流水线顺序执行，缺少输入时会提示补跑命令。`--dry-run` 只读取探测信息和缓存状态，不调用模型或写入文件。
+`--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render` 和 `check-video`。`analyze` 覆盖整个分析过程：整片分析加逐镜头分析。选中的阶段按流水线顺序执行，缺少输入时会提示补跑命令。`--dry-run` 只读取探测信息和缓存状态，不调用模型或写入文件。
 
 **验收**：改文案不必重跑 VLM；改字幕不必重跑 TTS；每步可单独重试。已通过。
 

@@ -2,7 +2,7 @@
 
 # BGM
 
-`inputs/bgm/` is a **local input directory** for background music. It is not part of the repository and is ignored by Git.
+`inputs/bgm/` is a **local input directory** for background music. It lives in the visible media folder (`~/reach-workspace/reachreel/inputs/bgm/` by default), outside the code checkout. `reachreel doctor` prints the exact path.
 
 ## Inputs layout
 
@@ -13,7 +13,7 @@ inputs/
   models/   # reserved for local model files
 ```
 
-Only `inputs/bgm/` is consumed today. `fonts/` and `models/` are reserved convention slots; the pipeline does not read them yet.
+Only `inputs/bgm/` is consumed today. `fonts/` and `models/` are reserved convention slots inside `data_root`; the pipeline does not read them yet.
 
 ## What it is for
 
@@ -33,19 +33,19 @@ Only `inputs/bgm/` is consumed today. `fonts/` and `models/` are reserved conven
 Naming tracks by mood makes manual selection easier:
 
 ```text
-inputs/bgm/
+~/reach-workspace/reachreel/inputs/bgm/
   calm-morning.mp3
   mountain-air.mp3
   river-walk.mp3
 ```
 
 ```bash
-reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music ~/Music/calm-morning.mp3
 ```
 
 ## No bundled tracks
 
-No BGM is bundled with the repository. Put your own tracks in `inputs/bgm/`; all audio files are ignored by Git. If you intentionally want to version a track, force-add it with `git add -f`.
+No BGM is bundled. Put your own tracks in `inputs/bgm/` under `data_root`; the pipeline reads that folder on every mix, so the tracks stay on your machine and never enter a repository.
 
 ## Track catalog
 

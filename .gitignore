@@ -1,6 +1,12 @@
+# Local settings and media live in the platform config/data folders, never in
+# this checkout (see src/reachreel/core/paths.py). These entries stay as a
+# safety net so a stray local file is never committed.
+config.toml
+inputs/
+output/
+
 .venv/
 .envrc
-config.toml
 __pycache__/
 dist/
 build/
@@ -8,7 +14,6 @@ site/
 *.pyc
 *.pyo
 .pytest_cache/
-output/
 
 # Local media: never commit source videos or renders.
 *.mp4
@@ -28,8 +33,6 @@ tests/fixtures/list.txt
 *.egg-info/
 .ruff_cache/
 
-# Local inputs (BGM, fonts, models). Never commit.
-inputs/
 
 # Generated MkDocs index pages (copied from README.md / README.zh-CN.md).
 docs/en/index.md

@@ -18,7 +18,8 @@ from typing import Any
 from ..pipeline.orchestrator import STAGE_ORDER
 
 STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
-    "probe": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "probe": ("profile", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "profile": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
     "vlm": ("script", "tts", "subtitles", "mix", "render", "qa"),
     "script": (),  # Let user review script before running downstream unless explicitly requested.
     "tts": ("subtitles", "mix", "render", "qa"),

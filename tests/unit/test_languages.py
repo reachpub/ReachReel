@@ -11,7 +11,7 @@ from reachreel.languages import (
     profile_for,
     require_tts,
     require_voice_match,
-    resolve_asr_language,
+    resolve_subtitle_language,
     resolve_tts_language,
     supported_tags,
     voice_language,
@@ -122,7 +122,7 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual(zh.resolved_say_voice(), "Tingting")
         self.assertEqual(zh.resolved_subtitle_max_chars(), 18)
         self.assertEqual(zh.resolved_subtitle_font(), "PingFang SC")
-        self.assertEqual(zh.resolved_asr_language(), "zh")
+        self.assertEqual(zh.resolved_subtitle_language(), "zh")
 
         en_us = Settings(content_language="en")
         self.assertEqual(en_us.resolved_speech_chars_per_second(), 14.5)
@@ -130,7 +130,7 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertEqual(en_us.resolved_say_voice(), "Samantha")
         self.assertEqual(en_us.resolved_subtitle_max_chars(), 42)
         self.assertEqual(en_us.resolved_subtitle_font(), "Helvetica Neue")
-        self.assertEqual(en_us.resolved_asr_language(), "en")
+        self.assertEqual(en_us.resolved_subtitle_language(), "en")
 
         en_gb = Settings(content_language="en", tts_language="en-GB")
         self.assertEqual(en_gb.resolved_voice(), "bf_emma")
@@ -170,15 +170,15 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("tts-en", detail)
 
-    def test_asr_language_follows_content(self):
-        self.assertEqual(resolve_asr_language("", "zh"), "zh")
-        self.assertEqual(resolve_asr_language("", "en"), "en")
-        self.assertEqual(resolve_asr_language("ja", "zh"), "ja")
+    def test_subtitle_language_follows_content(self):
+        self.assertEqual(resolve_subtitle_language("", "zh"), "zh")
+        self.assertEqual(resolve_subtitle_language("", "en"), "en")
+        self.assertEqual(resolve_subtitle_language("ja", "zh"), "ja")
 
     def test_settings_normalize_both_language_keys(self):
-        settings = Settings.load(overrides={"tts_language": "EN-us", "asr_language": ""})
+        settings = Settings.load(overrides={"tts_language": "EN-us", "subtitle_language": ""})
         self.assertEqual(settings.tts_language, "en-US")
-        self.assertEqual(settings.asr_language, "")
+        self.assertEqual(settings.subtitle_language, "")
         # An unknown tag is kept as typed so the engine can name it in the error.
         settings = Settings.load(overrides={"tts_language": "de"})
         self.assertEqual(settings.tts_language, "de")

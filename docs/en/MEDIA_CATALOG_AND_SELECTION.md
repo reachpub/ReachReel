@@ -14,7 +14,7 @@ Related docs: [Development](DEVELOPMENT.md) (global CLI output-directory & confi
 
 Travel vloggers and independent creators rarely start from one clean clip. A typical trip or shoot produces 50–300 raw clips (often mixed with photos on a phone export, SD card, or external SSD), including accidental 1-second taps, out-of-focus shots, severe camera shake, covered lenses, and 3–5 repeated takes of the same street or dish.
 
-ReachReel's core pipeline (`probe -> vlm -> script -> tts -> subtitles -> mix -> render -> qa`) solves production **after** a clip has been chosen. Media catalog and selection extends ReachReel **upstream** into the most tedious pre-editing step — ingest triage and theme picking — while keeping every architectural invariant intact:
+ReachReel's core pipeline (`probe -> profile -> vlm -> script -> tts -> subtitles -> mix -> render -> qa`) solves production **after** a clip has been chosen. Media catalog and selection extends ReachReel **upstream** into the most tedious pre-editing step — ingest triage and theme picking — while keeping every architectural invariant intact:
 
 - **Fully local**: source media never leaves the machine; no cloud API is required.
 - **Disk is the source of truth**: every catalog lives on disk (`catalog.json`, thumbnails, review page, and selections).
@@ -177,7 +177,7 @@ Every catalog file is written atomically via `core.util.atomic_write_json` and c
     "group_rank": 1
   },
   "tier1_semantic": {
-    "vlm_model": "qwen3-vl:8b-instruct",
+    "vision_model": "qwen3-vl:8b-instruct",
     "prompt_version": "catalog_skim_v2",
     "content_language": "en",
     "title": "Sunset wooden boardwalk slow push",
@@ -211,7 +211,7 @@ Technical ratios summarize bounded sample windows recorded in `sample_windows`. 
 1. **Identity by content fingerprint (`video_key`)**: reuses `core.cache.video_key()` (file size + first/last 1 MiB SHA-1). Renaming `IMG_4821.MOV` or moving it into a subfolder still hits both Tier 0 and Tier 1 caches.
 2. **Independent Tier 0 and Tier 1 cache invalidation**:
    - `tier0_technical` + thumbnails depend only on `video_key` and `analyzer_version` — upgrading VLM models or switching `content_language` never re-decodes the video.
-   - `tier1_semantic` is keyed by `(video_key, vlm_model, prompt_version, content_language)` and consumes the already-cached thumbnails.
+   - `tier1_semantic` is keyed by `(video_key, vision_model, prompt_version, content_language)` and consumes the already-cached thumbnails.
    - Both layers optionally integrate with the shared platform cache (`core.cache.cache_root()`).
 3. **Human curation is sacred**: `user_curation` (`decision`, custom `title`, custom `tags`, `note`) is stored separately from `tier1_semantic`. Re-running `scan --refresh` refreshes AI fields without overwriting user edits.
 4. **Thumbnail footprint**: 1–3 keyframes per clip scaled to 640px wide JPEG/WebP (~20–40 KB each; ~15–30 MB for 300 clips).
@@ -234,7 +234,7 @@ reachreel scan <source_dir> \
   [--include-live-photos] \
   [--long-clip-split-seconds 30] \
   [--content-language zh|en] \
-  [--vlm-model <model>] \
+  [--vision-model <model>] \
   [--refresh] \
   [-y | --yes] \
   [-q | --quiet] \

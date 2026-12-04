@@ -135,7 +135,7 @@ def _edit_codec(out: Path, settings: Settings) -> list[str]:
             "-c:a", "pcm_s16le",
         ]
     return [
-        "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.crf),
+        "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.resolved_crf()),
         "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", settings.audio_bitrate,
         "-movflags", "+faststart",
     ]

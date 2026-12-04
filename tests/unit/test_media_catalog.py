@@ -204,7 +204,7 @@ class CatalogScanTests(unittest.TestCase):
             with patch("reachreel.pipeline.catalog.inspect_clip", side_effect=AssertionError("Unexpected decode")):
                 self.assertEqual(self.scan("--content-language", "en", tier0_only=False)["summary"]["tier1_cache_hits"], 1)
                 self.assertEqual(chat.call_count, 1)
-                self.scan("--content-language", "zh", "--vlm-model", "new", tier0_only=False)
+                self.scan("--content-language", "zh", "--vision-model", "new", tier0_only=False)
                 self.assertEqual(chat.call_count, 2)
 
     def test_transient_skim_failure_keeps_scanning(self) -> None:
@@ -322,7 +322,7 @@ class CatalogScanTests(unittest.TestCase):
         row = next(item for item in data["items"] if item["source"]["filename"] == "shore_b.mp4")
         row["user_curation"] = {"title": "Sunset Cove", "decision": "pick"}
         row["tier1_semantic"] = {
-            "vlm_model": "test", "prompt_version": "test", "content_language": "en",
+            "vision_model": "test", "prompt_version": "test", "content_language": "en",
             "title": "Waves", "description": "Sea cliffs at dusk", "tags": ["cove"],
             "shot_type": "wide", "mood": "quiet", "has_people": False, "aesthetic_note": "",
             "quality_tier": "keep",
@@ -384,7 +384,7 @@ class CatalogScanTests(unittest.TestCase):
         data = self.scan()
         template = data["items"][0]
         template["tier1_semantic"] = {
-            "vlm_model": "test", "prompt_version": "test", "content_language": "en",
+            "vision_model": "test", "prompt_version": "test", "content_language": "en",
             "title": "Scene", "description": "Light", "tags": [], "shot_type": "wide",
             "mood": "calm", "has_people": False, "aesthetic_note": "", "quality_tier": "keep",
         }

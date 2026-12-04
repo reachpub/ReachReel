@@ -1,6 +1,7 @@
 """Configuration for the local video narration pipeline."""
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import asdict, dataclass, field, fields
@@ -15,11 +16,15 @@ from ..languages import (
     normalize_tag,
     profile_for,
     require_voice_match,
-    resolve_asr_language,
+    resolve_subtitle_language,
 )
 from ..prompts import load_prompt
 from ..prompts import normalize_language as normalize_content_language
 from ..prompts import text as prompt_text
+from .paths import data_root as default_data_root
+
+# Path settings whose relative values are anchored on the data root.
+_PATH_SETTINGS = ("workspace", "bgm_dir", "bgm_file", "tts_ref_audio")
 
 DEFAULT_QWEN3_CUSTOM_VOICE_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit"
 DEFAULT_QWEN3_BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
@@ -34,19 +39,19 @@ class Settings:
 
     # Model / service
     ollama_url: str = "http://localhost:11434"
-    vlm_model: str = "qwen3-vl:8b-instruct"
+    vision_model: str = "qwen3-vl:8b-instruct"
     llm_model: str = "qwen3:30b-instruct"
-    vlm_workers: int = 2
-    vlm_frames_per_scene: int = 3
-    vlm_max_width: int = 768
+    vision_workers: int = 2
+    vision_frames_per_shot: int = 3
+    vision_max_width: int = 768
     # Mean absolute difference (0-255) between 16x16 grayscale thumbnails below
     # which a frame counts as a duplicate of the previous kept one. 0 disables it.
-    vlm_frame_dedup: float = 4.0
+    vision_frame_dedup: float = 4.0
     cut_completion: str = "auto"
     llm_temperature: float = 0.6
 
     # Scene detection
-    scene_threshold: float = 0.32
+    shot_sensitivity: float = 0.32
     min_scene_seconds: float = 1.2
     max_scene_seconds: float = 8.0
     max_scenes: int = 160
@@ -86,9 +91,9 @@ class Settings:
     say_voice: str = ""  # empty = language default (Tingting, Samantha, Daniel)
 
     # ASR / subtitles
-    whisper_model: str = "mlx-community/whisper-large-v3-turbo"
+    subtitle_model: str = "mlx-community/whisper-large-v3-turbo"
     # Whisper hint; empty follows the primary subtag of content_language.
-    asr_language: str = ""
+    subtitle_language: str = ""
     subtitle_text: str = "script"  # script | asr
     subtitle_max_chars: int = 0  # 0 = language default (18 zh, 42 en)
     subtitle_max_lines: int = 2
@@ -113,15 +118,16 @@ class Settings:
     bgm_duck_db: float = -16.0
     ambient_volume: float = 0.16
     ambient_duck_db: float = -10.0
-    target_lufs: float = -14.0
-    true_peak: float = -1.5
-    two_pass_loudnorm: bool = True
+    loudness: float = -14.0
+    peak_ceiling: float = -1.5
+    accurate_loudness: bool = True
     bgm_fade_seconds: float = 2.0
 
     # Render
     output_height: int = 0  # 0 = keep source height
     output_fps: float = 0.0  # 0 = keep source fps
-    crf: int = 18
+    # Video quality level: high | balanced | small. Higher levels keep more detail.
+    quality: str = "high"
     preset: str = "medium"
     audio_bitrate: str = "192k"
     burn_subtitles: bool = True
@@ -159,7 +165,11 @@ class Settings:
     cache_enabled: bool = True
     cache_dir: str = ""  # empty = platform cache dir (macOS: ~/Library/Caches/reachreel)
 
-    # Paths
+    # Paths. Relative values resolve against data_root, so the code checkout
+    # never holds settings, background music, work directories or renders.
+    # Empty data_root = ~/reach-workspace/reachreel, a normal folder the user
+    # can browse; settings themselves live in the platform config directory.
+    data_root: str = ""
     workspace: str = "output"
     workspace_configured: bool = field(default=False, init=False, repr=False)
     bgm_root_resolved: Path | None = field(default=None, repr=False)
@@ -174,19 +184,9 @@ class Settings:
     ) -> Settings:
         """Load defaults, saved job settings, explicit config, environment, and CLI in order."""
         data: dict[str, Any] = {}
-        base: Path | None = None
         if path and path.exists():
             with path.open("rb") as fh:
                 data = tomllib.load(fh)
-            if "workspace" not in data and "work_root" in data:
-                data["workspace"] = data["work_root"]
-            base = path.parent
-            for key in ("bgm_dir", "bgm_file", "workspace", "tts_ref_audio"):
-                if data.get(key):
-                    value = Path(str(data[key])).expanduser()
-                    if not value.is_absolute():
-                        value = base / value
-                    data[key] = str(value)
         settings = cls()
         valid = {f.name for f in fields(cls) if f.name != "workspace_configured"}
         configured: dict[str, Any] = {}
@@ -223,11 +223,6 @@ class Settings:
                 for sub_key, sub_value in value.items():
                     attr = tts_aliases.get(sub_key, sub_key)
                     if attr in valid and sub_value is not None:
-                        if attr == "tts_ref_audio" and sub_value and base is not None:
-                            ref_path = Path(str(sub_value)).expanduser()
-                            if not ref_path.is_absolute():
-                                ref_path = base / ref_path
-                            sub_value = str(ref_path)
                         configured[attr] = sub_value
             elif key in valid and value is not None:
                 configured[key] = value
@@ -235,7 +230,10 @@ class Settings:
         for key, value in (inherited or {}).items():
             if key == "ollama_url":
                 value = public_ollama_url(value)
-            if key in valid and value is not None:
+            # Where music and renders live is an environment fact, not a
+            # production choice: a saved job keeps its settings but follows the
+            # current configuration for these paths.
+            if key in valid and key not in _PATH_SETTINGS and value is not None:
                 setattr(settings, key, value)
         settings.content_language = normalize_content_language(settings.content_language)
         cli = {
@@ -273,14 +271,42 @@ class Settings:
         if settings.cut_completion not in CUT_COMPLETIONS:
             raise ValueError("cut_completion must be auto, blade_clear, or piece_separated")
         settings.style_preset = normalize_style_preset(settings.style_preset)
+        settings.quality = normalize_quality(settings.quality)
         settings.tts_engine = str(settings.tts_engine or "kokoro").strip().lower()
         settings.subtitle_preset = normalize_subtitle_preset(settings.subtitle_preset)
         settings.subtitle_render = normalize_subtitle_render(settings.subtitle_render)
         settings.tts_language = normalize_tag(settings.tts_language) or str(
             settings.tts_language or ""
         ).strip()
+        cls._resolve_paths(settings, configured, overrides=cli)
         settings.bgm_root_resolved = Path(settings.bgm_dir).expanduser()
         return settings
+
+    @staticmethod
+    def _resolve_paths(
+        settings: Settings,
+        configured: dict[str, Any],
+        *,
+        overrides: dict[str, Any],
+    ) -> None:
+        """Anchor relative paths on the data root, not on the code checkout.
+
+        Config-file values and defaults are relative to ``data_root`` so the
+        checkout stays code-only. A value a caller supplied explicitly (a CLI
+        option or an environment variable) already means what that person wrote:
+        relative to the current directory.
+        """
+        explicit_root = str(configured.get("data_root") or "").strip()
+        root = Path(explicit_root).expanduser() if explicit_root else default_data_root()
+        root = root if root.is_absolute() else (Path.cwd() / root)
+        settings.data_root = str(root)
+        called_out = set(overrides) | set(Settings.environment_values())
+        for key in _PATH_SETTINGS:
+            value = str(getattr(settings, key) or "").strip()
+            if not value or key in called_out:
+                continue
+            path = Path(value).expanduser()
+            setattr(settings, key, str(path if path.is_absolute() else root / path))
 
     @staticmethod
     def environment_values() -> dict[str, Any]:
@@ -290,11 +316,11 @@ class Settings:
             "REACHREEL_CONTENT_LANGUAGE": "content_language",
             "REACHREEL_STYLE_PRESET": "style_preset",
             "REACHREEL_OLLAMA_URL": "ollama_url",
-            "REACHREEL_VLM_MODEL": "vlm_model",
+            "REACHREEL_VISION_MODEL": "vision_model",
             "REACHREEL_LLM_MODEL": "llm_model",
             "REACHREEL_VOICE": "voice",
             "REACHREEL_BGM_DIR": "bgm_dir",
-            "REACHREEL_WHISPER_MODEL": "whisper_model",
+            "REACHREEL_WHISPER_MODEL": "subtitle_model",
             "REACHREEL_TTS_ENGINE": "tts_engine",
             "REACHREEL_QWEN3_MODEL": "qwen3_model",
             "REACHREEL_CACHE_DIR": "cache_dir",
@@ -387,11 +413,33 @@ class Settings:
             return explicit
         return self.content_profile().font_hint
 
-    def resolved_asr_language(self) -> str:
-        return resolve_asr_language(self.asr_language, self.content_language)
+    def resolved_subtitle_language(self) -> str:
+        return resolve_subtitle_language(self.subtitle_language, self.content_language)
+
+    def resolved_quality(self) -> str:
+        return normalize_quality(self.quality)
+
+    def resolved_crf(self) -> int:
+        """Encoder constant rate factor for the selected quality level."""
+        return QUALITY_PRESETS[self.resolved_quality()]
 
 
 STYLE_PRESETS = ("oral", "casual", "literary", "documentary", "commentary")
+
+# x264 constant rate factor per quality level: a lower value keeps more detail.
+QUALITY_PRESETS = {"high": 18, "balanced": 23, "small": 28}
+
+
+def normalize_quality(value: str | None) -> str:
+    """Normalize a video quality level; unknown or empty values mean ``high``."""
+    level = str(value or "").strip().lower()
+    aliases = {
+        "best": "high", "hd": "high", "original": "high",
+        "medium": "balanced", "normal": "balanced", "web": "balanced",
+        "low": "small", "compact": "small", "tiny": "small",
+    }
+    level = aliases.get(level, level)
+    return level if level in QUALITY_PRESETS else "high"
 
 
 def normalize_style_preset(value: str | None) -> str:
@@ -467,3 +515,216 @@ def settings_to_dict(settings: Settings) -> dict[str, Any]:
     data["bgm_file"] = str(settings.bgm_file)
     data["workspace"] = str(settings.workspace)
     return data
+
+
+# ---------------------------------------------------------------------------
+# Reading and writing the settings file from the CLI
+# ---------------------------------------------------------------------------
+
+# Keys that live in a TOML table instead of the top level.
+_TABLE_FIELDS = {"qa_": "qa"}
+
+_ENUM_CHOICES: dict[str, tuple[str, ...]] = {}
+
+
+def _enum_choices() -> dict[str, tuple[str, ...]]:
+    if not _ENUM_CHOICES:
+        _ENUM_CHOICES.update({
+            "ui_language": ("en", "zh-CN"),
+            "content_language": ("zh", "en"),
+            "tts_engine": ("kokoro", "qwen3", "say"),
+            "style_preset": tuple(STYLE_PRESETS),
+            "quality": tuple(QUALITY_PRESETS),
+            "subtitle_preset": tuple(name for name in SUBTITLE_PRESETS if name),
+            "subtitle_render": tuple(SUBTITLE_RENDER_MODES),
+            "cut_completion": tuple(CUT_COMPLETIONS),
+        })
+    return _ENUM_CHOICES
+
+
+def settings_fields() -> dict[str, Any]:
+    """Return ``{field: default}`` for the user-settable settings."""
+    return {
+        item.name: item.default
+        for item in fields(Settings)
+        if item.name not in {"workspace_configured", "bgm_root_resolved"}
+    }
+
+
+def resolve_config_key(name: str) -> str:
+    """Accept ``freeze_min_seconds`` as well as ``qa_freeze_min_seconds``."""
+    key = name.strip()
+    available = settings_fields()
+    if key in available:
+        return key
+    prefixed = f"qa_{key}"
+    if prefixed in available:
+        return prefixed
+    raise ValueError(key)
+
+
+def field_table(field_name: str) -> str:
+    """The TOML table a field is written to, or ``""`` for the top level."""
+    for prefix, table in _TABLE_FIELDS.items():
+        if field_name.startswith(prefix):
+            return table
+    return ""
+
+
+def field_key(field_name: str) -> str:
+    """The key inside its table, e.g. ``freeze_min_seconds`` for ``qa_*``."""
+    table = field_table(field_name)
+    return field_name[len("qa_"):] if table else field_name
+
+
+def parse_setting_value(name: str, raw: str) -> Any:
+    """Convert text from the command line into a typed, validated value."""
+    field_name = resolve_config_key(name)
+    default = settings_fields()[field_name]
+    text = raw.strip()
+    choices = _enum_choices().get(field_name)
+    if choices is not None:
+        value = text.lower()
+        if value not in choices:
+            raise ValueError(", ".join(choices))
+        return value
+    if isinstance(default, bool):
+        lowered = text.lower()
+        if lowered in {"true", "yes", "on", "1"}:
+            return True
+        if lowered in {"false", "no", "off", "0"}:
+            return False
+        raise ValueError("true or false")
+    if isinstance(default, int):
+        try:
+            return int(text)
+        except ValueError as exc:
+            raise ValueError("an integer") from exc
+    if isinstance(default, float):
+        try:
+            return float(text)
+        except ValueError as exc:
+            raise ValueError("a number") from exc
+    return text
+
+
+def toml_value(value: Any) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    return json.dumps(str(value), ensure_ascii=False)
+
+
+def read_config_file(path: Path) -> dict[str, Any]:
+    if not path.is_file():
+        return {}
+    with path.open("rb") as handle:
+        return tomllib.load(handle)
+
+
+def _section_span(lines: list[str], table: str) -> tuple[int, int]:
+    """Return the ``[start, end)`` line span of a table's body."""
+    header = f"[{table}]"
+    for index, line in enumerate(lines):
+        if line.strip() == header:
+            end = len(lines)
+            for offset in range(index + 1, len(lines)):
+                if lines[offset].lstrip().startswith("["):
+                    end = offset
+                    break
+            return index, end
+    return -1, -1
+
+
+def write_config_setting(path: Path, field_name: str, value: Any) -> None:
+    """Set one key, keeping the rest of the file (including comments) intact."""
+    table = field_table(field_name)
+    key = field_key(field_name)
+    new_line = f"{key} = {toml_value(value)}"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    lines = text.splitlines()
+    if table:
+        start, end = _section_span(lines, table)
+        if start < 0:
+            if lines and lines[-1].strip():
+                lines.append("")
+            lines.extend([f"[{table}]", new_line])
+        else:
+            for index in range(start + 1, end):
+                if lines[index].split("=", 1)[0].strip() == key:
+                    lines[index] = new_line
+                    break
+            else:
+                lines.insert(end, new_line)
+    else:
+        first_section = next(
+            (index for index, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines)
+        )
+        for index in range(first_section):
+            if lines[index].split("=", 1)[0].strip() == key:
+                lines[index] = new_line
+                break
+        else:
+            lines.insert(first_section, new_line)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+
+
+def remove_config_setting(path: Path, field_name: str) -> bool:
+    """Drop one key from the file; returns whether anything was removed."""
+    if not path.is_file():
+        return False
+    table = field_table(field_name)
+    key = field_key(field_name)
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if table:
+        start, end = _section_span(lines, table)
+        span = range(start + 1, end) if start >= 0 else range(0)
+    else:
+        first_section = next(
+            (index for index, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines)
+        )
+        span = range(first_section)
+    for index in span:
+        if lines[index].split("=", 1)[0].strip() == key:
+            del lines[index]
+            if table:
+                # An empty table is noise; drop the header when its last key goes.
+                start, end = _section_span(lines, table)
+                if start >= 0 and not any("=" in line for line in lines[start + 1:end]):
+                    del lines[start:end]
+                    while lines and not lines[-1].strip():
+                        lines.pop()
+            path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+            return True
+    return False
+
+
+def starter_config(
+    *,
+    data_root: str = "",
+    ui_language: str = "en",
+    content_language: str = "zh",
+    vision_model: str = "qwen3-vl:8b-instruct",
+    llm_model: str = "qwen3:30b-instruct",
+    vision_workers: int = 2,
+) -> str:
+    """A commented settings file with the values the installer would choose."""
+    root = data_root or ""
+    return f"""# ReachReel settings. Edit with `reachreel config set KEY VALUE` or by hand.
+#
+# data_root holds background music (inputs/bgm) and jobs/renders (output).
+# Empty = ~/reach-workspace/reachreel (a normal folder you can browse).
+data_root = {toml_value(root)}
+
+ui_language = {toml_value(ui_language)}
+content_language = {toml_value(content_language)}
+
+vision_model = {toml_value(vision_model)}
+llm_model = {toml_value(llm_model)}
+vision_workers = {toml_value(vision_workers)}
+
+bgm_dir = "inputs/bgm"
+workspace = "output"
+"""

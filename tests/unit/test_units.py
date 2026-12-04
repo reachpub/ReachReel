@@ -1910,6 +1910,7 @@ class UnitTests(unittest.TestCase):
             ref.parent.mkdir(parents=True)
             ref.write_bytes(b"RIFF" + b"\x00" * 40)
             cfg.write_text(
+                f'data_root = "{Path(tmp)}"\n'
                 '[tts]\n'
                 'engine = "qwen3"\n'
                 "speed = 0.92\n"

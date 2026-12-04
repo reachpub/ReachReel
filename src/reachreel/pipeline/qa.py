@@ -1102,8 +1102,8 @@ def run_qa(
 
     if audio_stream:
         loud = _loudness(output)
-        target_lufs = float(settings.get("target_lufs", -14.0))
-        target_tp = float(settings.get("true_peak", -1.5))
+        loudness = float(settings.get("loudness", -14.0))
+        target_tp = float(settings.get("peak_ceiling", -1.5))
         if loud:
             try:
                 integrated = float(loud.get("input_i"))
@@ -1116,7 +1116,7 @@ def run_qa(
             elif integrated == float("-inf"):
                 _add(checks, "loudness", FAIL, t("qa.loudness_missing"))
             else:
-                delta = abs(integrated - target_lufs)
+                delta = abs(integrated - loudness)
                 status = (
                     PASS
                     if delta <= thresholds.lufs_warn_delta
@@ -1128,15 +1128,15 @@ def run_qa(
                     checks,
                     "loudness",
                     status,
-                    t("qa.loudness", integrated=integrated, target=target_lufs),
+                    t("qa.loudness", integrated=integrated, target=loudness),
                     integrated=round(integrated, 2),
-                    target=target_lufs,
+                    target=loudness,
                     delta=round(delta, 2),
                 )
             if silent:
-                _add(checks, "true_peak", PASS, t("qa.audio_intentional_silence"))
+                _add(checks, "peak_ceiling", PASS, t("qa.audio_intentional_silence"))
             elif peak == float("-inf"):
-                _add(checks, "true_peak", WARN, t("qa.true_peak_missing"))
+                _add(checks, "peak_ceiling", WARN, t("qa.true_peak_missing"))
             else:
                 tolerance = thresholds.true_peak_tolerance_db
                 status = (
@@ -1148,9 +1148,9 @@ def run_qa(
                 )
                 _add(
                     checks,
-                    "true_peak",
+                    "peak_ceiling",
                     status,
-                    t("qa.true_peak", peak=peak, target=target_tp, tolerance=tolerance),
+                    t("qa.peak_ceiling", peak=peak, target=target_tp, tolerance=tolerance),
                     peak=round(peak, 2),
                     limit=target_tp,
                 )

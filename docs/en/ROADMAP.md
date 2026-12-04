@@ -37,7 +37,7 @@ Validated on two real clips:
 
 ## 0.1 Recently completed
 
-- **P0-2 stage commands (done)**. `make --only vlm,script` saves the work directory and reports `script.json`, so the dedicated `voiceover` command can resume it. Explicit config keys and flags override saved settings.
+- **P0-2 stage commands (done)**. `make --only analyze,script` saves the work directory and reports `script.json`, so the dedicated `voiceover` command can resume it. Explicit config keys and flags override saved settings.
 - **P0-5 QA gate (done)**: `reachreel check-video`, writes `qa.json`; `make` executes it automatically by default; `--fail-on-warning` makes warnings fail too. Added subtitle pixel overflow, narration/subtitle per-sentence deviation, `astats` clipping checks, `[qa]` threshold configuration, and tuning for static long-shot freeze false positives.
 - **Subtitle layout (done)**: burned-in subtitles now use `subtitles.ass`, `PlayRes` equals the output resolution, and `subtitle_size` / margins are real pixels; the portrait overflow issue is fixed.
 - **P0-1 rotation metadata (done)**: display vs coded dimensions and rotation tests.
@@ -75,11 +75,11 @@ reachreel mix         output/xxx
 reachreel render      output/xxx
 reachreel check-video output/xxx
 
-reachreel make output/xxx --only vlm,script
-reachreel make output/xxx --only vlm,script --dry-run
+reachreel make output/xxx --only analyze,script
+reachreel make output/xxx --only analyze,script --dry-run
 ```
 
-`--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. The pipeline runs the selected stages in order and shows the next command when an input is missing. `--dry-run` reads probe and cache information without calling models or writing files.
+`--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. `analyze` covers the whole analysis: the whole-video profile plus the per-shot pass. The pipeline runs the selected stages in order and shows the next command when an input is missing. `--dry-run` reads probe and cache information without calling models or writing files.
 
 **Acceptance**: editing the script does not require rerunning the VLM; editing subtitles does not require rerunning TTS; every step can be retried independently. Passed.
 

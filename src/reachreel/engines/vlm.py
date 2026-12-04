@@ -392,7 +392,7 @@ def skim_clip(client: OllamaClient, thumbnails: list[Path], *, language: str) ->
     if not title or not description or quality not in QUALITY_TIERS:
         raise ValueError("The model returned an incomplete catalog skim.")
     return SemanticSummary(
-        vlm_model=client.model, prompt_version=CATALOG_SKIM_VERSION, content_language=language,
+        vision_model=client.model, prompt_version=CATALOG_SKIM_VERSION, content_language=language,
         title=title, description=description, tags=_as_list(result.get("tags"))[:8],
         shot_type=_evidence_text(result.get("shot_type")), mood=_evidence_text(result.get("mood")),
         has_people=result["has_people"] if isinstance(result.get("has_people"), bool) else None,

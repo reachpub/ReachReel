@@ -79,13 +79,16 @@ qa
 | `src/reachreel/cli/main.py` | 参数解析、子命令 | `main`, `build_parser` |
 | `src/reachreel/core/config.py` | 配置 dataclass、TOML、环境变量、优先级 | `Settings`, `Settings.load` |
 | `src/reachreel/core/util.py` | 子进程、ffprobe、JSON、时间戳 | `run`, `ffprobe_json`, `ffmpeg_full`, `srt_timestamp` |
+| `src/reachreel/core/paths.py` | 平台配置目录与数据根，位于代码仓库之外 | `config_path`, `data_root` |
 | `src/reachreel/core/cache.py` | 共享缓存路径、视频指纹、清理 | `cache_root`, `video_key`, `cache_stats`, `clean_cache` |
 | `src/reachreel/i18n/__init__.py` | CLI/UI 语言协商与文案目录 | `t`, `set_language`, `negotiate_language` |
 | `src/reachreel/prompts/__init__.py` | Prompt 包与内容文案目录加载 | `load_prompt`, `load_content`, `text` |
-| `src/reachreel/prompts/{zh,en}/` | 语言相关 prompt 与 fallback 数据 | `vlm.txt`, `script.txt`, `style.txt`, `messages.toml` |
+| `src/reachreel/prompts/{zh,en}/` | 语言相关 prompt 与 fallback 数据 | `profile.txt`, `vlm.txt`, `script.txt`, `style.txt`, `messages.toml` |
 | `src/reachreel/domain/models.py` | 共享领域模型 | `VideoInfo`, `Scene`, `NarrationSegment`, `Cue`, `QualityFlag` |
+| `src/reachreel/domain/profile.py` | 适配器、编排器与写稿共用的整片分析模型 | `VideoProfile`, `GENRES`, `NARRATION_STRATEGIES` |
 | `src/reachreel/domain/timeline.py` | 旁白落点、整体加速、旁白轨 | `place_segments`, `build_narration_track` |
-| `src/reachreel/engines/vlm.py` | Ollama OpenAI 兼容客户端、VLM prompt、缓存 | `OllamaClient`, `analyze_scenes` |
+| `src/reachreel/engines/vlm.py` | Ollama OpenAI 兼容客户端、逐镜头分析 prompt、缓存 | `OllamaClient`, `analyze_scenes` |
+| `src/reachreel/engines/profile.py` | 整片分析 prompt：类型、观众、旁白做法 | `analyze_profile`, `profile_frame_count`, `profile_timestamps` |
 | `src/reachreel/engines/tts.py` | Kokoro / say 合成、文本切分、缓存 | `KokoroEngine`, `SayEngine`, `synthesize_segments` |
 | `src/reachreel/generation/script.py` | 写稿、压缩/扩写、兜底 | `generate_script` |
 | `src/reachreel/media/scenes.py` | 视频探测、镜头检测、抽帧 | `probe_video`, `detect_scenes`, `extract_frames` |
@@ -107,7 +110,36 @@ qa
 
 所有中间文件都在 `workdir/` 下，使用 UTF-8 JSON。
 
-### 4.1 `scenes.json`
+### 4.1 `profile.json`
+
+整片分析结果。它在读任何镜头之前生成，之后所有措辞都以它为准。
+
+```json
+{
+  "schema_version": 1,
+  "inputs_key": "…",
+  "video": {"path": "/abs/path/video.mp4", "duration": 60.371973, "...": "..."},
+  "profile": {
+    "genre": "scenery",
+    "subject": "公园湖面上的喷泉",
+    "viewer": "刷短视频的普通观众",
+    "intent": "慢下来看看水面",
+    "tone": "安静、不催促",
+    "narration_strategy": "observe",
+    "avoid": ["逐镜头复述画面", "夸张感叹"],
+    "summary": "夏日午后的公园湖面喷泉。"
+  }
+}
+```
+
+- `genre` 取值：`scenery`、`vlog`、`craft`、`food`、`event`、`portrait`、`city`、`wildlife`、`other`。
+- `narration_strategy` 取值：`describe_action`、`observe`、`narrate`、`inform`、`silent`。它决定写稿阶段套用哪条措辞规则、以及用哪种证据核查：`observe` 和 `narrate` 描述的是画面观感而不是某个带时间的动作，因此只做结构核查、不逐句比对事实；`silent` 表示不写任何旁白。
+- `inputs_key` 覆盖提示词版本、素材标识、看画面模型、抽帧宽度、内容语言和背景简报，任一项变化都不会复用。
+- 模型不可用时会写入 `"status": "unavailable"` 并保留同一个 `inputs_key`，写稿阶段退回逐镜头写法；`--rebuild` 或 `reachreel analyze --refresh` 可重试。
+- 这个文件允许手工修改。改动会改变写稿阶段记录的输入指纹，因此下一次 `make` 会重写脚本，即使没有改任何设置。
+
+### 4.2 `scenes.json`
+
 
 ```json
 {
@@ -157,7 +189,7 @@ qa
 - `inputs_key` 记录原片以及镜头检测、抽帧所用的配置。执行 VLM 阶段时可以刷新缺少此键的旧 `scenes.json`。
 - VLM 字段可能为空；脚本阶段有兜底。
 
-### 4.2 `vlm_cache.json`
+### 4.3 `vlm_cache.json`
 
 ```json
 {
@@ -182,7 +214,7 @@ qa
 - 缓存保存成功的分析结果。后续运行可重试失败或降级的镜头，包括缺少关键帧或无法解析模型响应的情况。旧缓存键会在使用时重建。
 - `analyze --refresh` 和 `make --rebuild` 跳过工作目录和共享缓存的读取。成功结果可重新写入缓存。
 
-### 4.3 `script.json`
+### 4.4 `script.json`
 
 ```json
 {
@@ -205,9 +237,9 @@ qa
 - `text` 是人工可编辑字段；
 - `audio_path` / `duration` / `start` / `end` / `tts_speed` 由后续阶段回填；
 - `scene_ids` 决定旁白锚定到哪个场景。
-- 自动生成的稿件还记录 `generation.inputs_key`（写稿输入）和 `generation.segments_key`（生成的段落）。正常续跑用这些哈希值判断是否需要更新生成稿，同时保留人工编辑过的稿件。旧版本的稿件在成片语言一致时仍可复用。
+- 自动生成的稿件还记录 `video_profile`（本次措辞所依据的整片分析）、`generation.inputs_key`（写稿输入，含该分析）和 `generation.segments_key`（生成的段落）。正常续跑用这些哈希值判断是否需要更新生成稿，同时保留人工编辑过的稿件。旧版本的稿件在成片语言一致时仍可复用。
 
-### 4.4 `timeline.json`
+### 4.5 `timeline.json`
 
 ```json
 {
@@ -227,7 +259,7 @@ qa
 }
 ```
 
-### 4.5 `manifest.json`
+### 4.6 `manifest.json`
 
 关键字段：
 
@@ -238,11 +270,11 @@ qa
   "workdir": "...",
   "output": "...",
   "settings": {
-    "vlm_model": "...",
+    "vision_model": "...",
     "llm_model": "...",
     "tts_engine": "kokoro",
     "voice": "zf_xiaoxiao",
-    "whisper_model": "...",
+    "subtitle_model": "...",
     "bgm": "...",
     "burned_subtitles": true
   },
@@ -262,7 +294,7 @@ qa
   },
   "settings_snapshot": {
     "ollama_url": "http://localhost:11434",
-    "vlm_model": "qwen3-vl:8b-instruct",
+    "vision_model": "qwen3-vl:8b-instruct",
     "llm_model": "qwen3:30b-instruct",
     "voice": "zf_xiaoxiao",
     "tts_engine": "kokoro",
@@ -311,7 +343,7 @@ qa
 
 用 `make` 更新已有任务的制作设置时，每个阶段成功后将仍待更新的阶段存入 `pending_settings_stages`。如果制作中断，重试会使用已保存的设置完成这些阶段。每个阶段完成后都会移除对应条目。
 
-`analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `vlm` 阶段的耗时，从记录输入指纹开始，涵盖镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --json` 以 `elapsed_seconds` 返回同一阶段的耗时。
+`analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `analyze` 阶段的耗时，从记录输入指纹开始，涵盖整片分析、镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --json` 以 `elapsed_seconds` 返回同一阶段的耗时。
 
 `quality_flags` 记录没有中断流程的降级情况。当前 code：
 
@@ -327,10 +359,11 @@ qa
 
 `bgm_metadata` 在曲目存在于目录中时从 `inputs/bgm/manifest.json` 复制；`reachreel licenses <workdir>` 会把它渲染成 `licenses.md`。
 
-### 4.6 其他文件
+### 4.7 其他文件
 
 | 文件 | 说明 |
 |---|---|
+| `profile.json` | 整片分析：类型、观众、语气、旁白做法 |
 | `frames/*.jpg` | 每个镜头的关键帧 |
 | `tts/seg_XXX_<hash>.wav` | 每段配音，48k 单声道 |
 | `narration.wav` | 全片旁白轨，含静音间隔 |
@@ -345,7 +378,7 @@ qa
 | `<source_stem>_narrated.mp4` | 成片，文件路径由 `manifest.json` 的 `output` 记录 |
 | `edit/` | 可选剪辑素材包，`edit/manifest.json` 记录包内相对文件名 |
 
-### 4.7 共享缓存（可选）
+### 4.8 共享缓存（可选）
 
 跨工作目录缓存与工作目录分开：
 
@@ -384,11 +417,11 @@ VLM 文件沿用 `vlm_cache.json` 的结构。`cache_dir` 可改根目录；`cac
 
 `extract_frames`：
 
-- 每个场景按 `vlm_frames_per_scene` 在 `[start+pad, end-pad]` 均匀取时间点；
+- 每个场景按 `vision_frames_per_shot` 在 `[start+pad, end-pad]` 均匀取时间点；
 - 用 `ffmpeg -ss T -i video -frames:v 1 -vf scale=...` 抽帧；
 - `ThreadPoolExecutor` 并发 4；
 - 输出 `frames/scene_XXXX_YY.jpg`。
-- 随后做去重：每帧降采样成 16×16 灰度缩略图，如果与上一张保留帧的平均绝对像素差低于 `vlm_frame_dedup`（默认 `4.0`，`0` 关闭），就删掉该文件并从 `scenes.json` 的 `frames` 里移除。`select_representative_frames` 是纯函数，所以规则不依赖 FFmpeg 也能做单测。
+- 随后做去重：每帧降采样成 16×16 灰度缩略图，如果与上一张保留帧的平均绝对像素差低于 `vision_frame_dedup`（默认 `4.0`，`0` 关闭），就删掉该文件并从 `scenes.json` 的 `frames` 里移除。`select_representative_frames` 是纯函数，所以规则不依赖 FFmpeg 也能做单测。
 - 该阈值计入 VLM 缓存 key（`engines.vlm.settings_key`），因为它改变了模型实际看到的帧。
 
 ### 5.3 VLM 分析
@@ -512,8 +545,8 @@ factor = clamp(factor, 1.0, max_speedup)
 - `sidechaincompress` 的 ratio 由 `abs(duck_db)/2` 近似换算；
 - 原声或 BGM 缺失时自动减少 `asplit` 输出，避免空标签；
 - BGM 在闪避前按 `bgm_fade_seconds` 淡出；
-- `two_pass_loudnorm` 先测量再线性归一；测量失败时回退单遍；
-- 最后统一响度到 `target_lufs`、真峰值 `true_peak`。
+- `accurate_loudness` 先测量再线性归一；测量失败时回退单遍；
+- 最后统一响度到 `loudness`、真峰值 `peak_ceiling`。
 
 ### 5.9 渲染
 
@@ -532,7 +565,8 @@ factor = clamp(factor, 1.0, max_speedup)
 
 | 方法 | 命令 | 输入 | 输出 |
 |---|---|---|---|
-| `stage_analyze` | `reachreel analyze` | 原片 | `scenes.json` + `manifest.json` |
+| `prepare_profile` | `reachreel analyze` | 原片 | `profile.json` |
+| `stage_analyze` | `reachreel analyze` | 原片 | `profile.json` + `scenes.json` + `manifest.json` |
 | `stage_script` | `reachreel script` | `scenes.json` | `script.json` + `script.md` |
 | `stage_tts` | `reachreel voiceover` | `script.json` + `scenes.json` | `tts/` + `timeline.json` + `narration.wav` |
 | `stage_subtitle` | `reachreel subtitle` | `timeline.json` + `narration.wav` | `subtitles.srt` + `subtitles.ass` |
@@ -540,7 +574,7 @@ factor = clamp(factor, 1.0, max_speedup)
 | `render_final` | `reachreel render` | `mix.wav` + SRT/ASS | `<source_stem>_narrated.mp4` |
 | `run_qa` | `reachreel check-video` | `<source_stem>_narrated.mp4` + 中间文件 | `qa.json` |
 
-`analyze` 和 `make --only vlm,script` 会保存 `manifest.json`，供后续命令加载工作目录。工作目录清单提供已保存的设置，随后依次应用显式配置字段、环境变量和命令行参数。两种渲染命令都通过 `Pipeline`，由同一处更新渲染设置和 QA 状态。
+`analyze` 和 `make --only analyze,script` 会保存 `manifest.json`，供后续命令加载工作目录。工作目录清单提供已保存的设置，随后依次应用显式配置字段、环境变量和命令行参数。两种渲染命令都通过 `Pipeline`，由同一处更新渲染设置和 QA 状态。
 
 `Pipeline.export_edit` 读取原片、已有旁白和字幕，以及可选的混音。发布渲染生成单个合成视频，剪辑所用的编码和两种 XML 序列化由剪辑导出模块处理。每次导出先在同级临时目录生成素材，再通过重命名发布完整素材包。任务清单的 `files.edit_export` 声明默认导出位置，素材包清单记录相对于包根目录的文件名。XML 引用导出位置下的素材，可在该位置直接导入。
 
@@ -565,7 +599,7 @@ factor = clamp(factor, 1.0, max_speedup)
 
 #### 输出目录布局与解析优先级
 
-产物统一保存在工作区。安装器默认提供安装目录下的 `output/`。没有安装配置和命令行覆盖时，内置默认值是当前目录下的 `<CWD>/output/`。
+产物统一保存在工作区，工作区位于 `data_root` 下，绝不在代码仓库内部。`data_root` 默认是可见目录 `~/reach-workspace/reachreel`，可在 `config.toml` 中覆盖。因此内置的 `workspace` 值 `output` 会解析为 `<data_root>/output`。设置文件放在平台配置目录（见 `core/paths.py`），因为它很少改动，也不属于素材。
 
 ```text
 <workspace>/
@@ -580,10 +614,10 @@ factor = clamp(factor, 1.0, max_speedup)
 解析优先级（从高到低）：
 
 1. **显式传入 `--workspace <dir>`** 指定父目录。ReachReel 在其下自动创建上图所示的命令对应目录，并跳过确认。该父目录与 `config.toml` 的 `workspace` 和 `reachreel studio --workspace` 含义一致。
-2. **`config.toml` 中用户显式配置了 `workspace`**（与代码内置默认值区分）→ **直接执行，不弹确认**。
-3. **两者均未指定（零配置直接调用 CLI）** → 默认解析到 `<CWD>/output/...`：
+2. **`config.toml` 中用户显式配置了 `workspace`**（与代码内置默认值区分，相对路径按 `data_root` 解析）→ **直接执行，不弹确认**。
+3. **两者均未指定（零配置直接调用 CLI）** → 默认解析到 `<data_root>/output/...`：
    - **交互终端（`sys.stdin.isatty()` 且未传 `--json`）**：打印只读源路径（适用时附带扫描计数摘要）与解析后的目标完整绝对路径，弹出 `[Y/n]` 确认（传 `-y` / `--yes` 可跳过）。
-   - **输出位于源目录内的安全提醒**：如果解析后的输出路径落入源素材目录内部或与之重合（例如直接在素材目录内执行命令），明确警告将在源目录内新建子目录且不改动原片，确认默认值改为保守的 `[y/N]`，并自动将该输出目录排除出递归扫描。
+   - **输出位于源目录内的安全提醒**：如果解析后的输出路径落入源素材目录内部或与之重合（例如把 `data_root` 指到了素材目录），明确警告将在源目录内新建子目录且不改动原片，确认默认值改为保守的 `[y/N]`，并自动将该输出目录排除出递归扫描。
    - **目标目录不可写检查**：如果解析出的父目录无写入权限（例如 `/` 或只读挂载卷），提前快速失败并提示传 `--workspace <可写目录>`。
    - **非交互环境（脚本、CI、Agent、管道或 `--json`）**：绝不阻塞等待 `stdin`；直接按解析出的默认路径执行，并在日志或 JSON 返回中明示实际写入路径。
 4. **桌面端 / 本地服务（`reachreel studio`）**：无 CWD 假设，沿用 [桌面版与多前端架构](DESKTOP_ARCHITECTURE.md) 定义的 `platformdirs` 应用数据目录或界面选定目录。
@@ -621,7 +655,8 @@ factor = clamp(factor, 1.0, max_speedup)
 | 缓存 | 位置 | 失效条件 |
 |---|---|---|
 | 场景/抽帧 | `scenes.json` + `frames/` | 原片、镜头检测或抽帧设置变动，关键帧缺失，`--rebuild`，`--redo-scenes-and-script` |
-| VLM | `vlm_cache.json` | VLM 设置、镜头起止时间或帧内容变动，`--rebuild` |
+| 整片分析 | `profile.json` | 素材、看画面模型、抽帧宽度、内容语言或简报变动，`--rebuild`，`reachreel analyze --refresh` |
+| 逐镜头分析 | `vlm_cache.json` | 画面设置、镜头起止时间或帧内容变动，`--rebuild` |
 | 解说 | `script.json` | 带生成记录且未编辑的稿件遇到写稿输入变动，显式重写文案，`--rebuild`，`--redo-scenes-and-script` |
 | TTS | `tts/seg_*_<hash>.wav` | 文本或生效的音色、合成设置变动，`--rebuild` |
 | 渲染 | `<source_stem>_narrated.mp4` | 输入仍然有效时复用 |
@@ -691,7 +726,7 @@ VLM 阶段在前置条件变化后重新检测镜头并抽帧。直接运行后�
 - `reachreel mix <workdir>`：只重做混音；
 - `reachreel render <workdir>`：只重渲染；
 - `reachreel check-video <workdir>`：只跑质量检查；
-- `reachreel make ... --only vlm,script`：按流水线顺序只跑选中阶段；
+- `reachreel make ... --only analyze,script`：按流水线顺序只跑选中阶段。`--only` 每个阶段（或阶段组）只认一个面向用户的名字（`probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`、`all`）；`analyze` 展开为 `profile` + `vlm` 两个阶段，内部阶段名只供内部调用（`allow_internal`）使用；
 - `reachreel make ... --dry-run`：只打印计划与缓存状态，不写文件；
 - `reachreel make <folder-or-selection>`：逐条调用单视频流水线。
 

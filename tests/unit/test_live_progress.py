@@ -55,6 +55,7 @@ class LiveProgressTests(unittest.TestCase):
             self.assertLogs("reachreel") as logs,
             patch("reachreel.core.progress._HEARTBEAT_SECONDS", 0.02),
             patch.object(self.pipeline, "prepare_scenes"),
+            patch.object(self.pipeline, "prepare_profile"),
             patch.object(self.pipeline, "load_video"),
             patch.object(self.pipeline, "write_manifest"),
             patch("reachreel.pipeline.orchestrator.save_scenes"),

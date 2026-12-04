@@ -20,7 +20,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .. import __version__
 from ..core.cache import tts_cache_dir
-from ..core.config import STYLE_PRESETS, Settings, normalize_subtitle_render
+from ..core.config import STYLE_PRESETS, Settings, normalize_quality, normalize_subtitle_render
 from ..core.util import atomic_write_json, host_platform, read_json
 from ..domain.cuts import load_cuts, parse_ranges, parse_timestamp
 from ..domain.models import Cue
@@ -78,10 +78,10 @@ _EDITABLE_GLOBAL_SETTINGS: dict[str, tuple[type, str]] = {
     "bgm_fade_seconds": (float, "mix"),
     "ambient_volume": (float, "mix"),
     "ambient_duck_db": (float, "mix"),
-    "target_lufs": (float, "mix"),
+    "loudness": (float, "mix"),
     "output_height": (int, "render"),
     "output_fps": (float, "render"),
-    "crf": (int, "render"),
+    "quality": (str, "render"),
 }
 
 
@@ -121,14 +121,14 @@ def _validate_global_setting(key: str, val: Any) -> Any:
         raise ValueError(f"{key} must be between -48.0 and 0.0 dB.")
     if key == "bgm_fade_seconds" and not (0.0 <= val <= 30.0):
         raise ValueError("bgm_fade_seconds must be between 0 and 30.")
-    if key == "target_lufs" and not (-36.0 <= val <= -3.0):
-        raise ValueError("target_lufs must be between -36.0 and -3.0.")
+    if key == "loudness" and not (-36.0 <= val <= -3.0):
+        raise ValueError("loudness must be between -36.0 and -3.0.")
     if key == "output_height" and not (0 <= val <= 4320):
         raise ValueError("output_height must be between 0 and 4320.")
     if key == "output_fps" and not (0.0 <= val <= 120.0):
         raise ValueError("output_fps must be between 0 and 120.")
-    if key == "crf" and not (0 <= val <= 51):
-        raise ValueError("crf must be between 0 and 51.")
+    if key == "quality":
+        val = normalize_quality(val)
     return val
 
 
@@ -233,7 +233,7 @@ class StudioState:
         inherited = {
             **{
                 key: old_settings.get(key)
-                for key in ("vlm_model", "llm_model", "tts_engine", "voice", "whisper_model")
+                for key in ("vision_model", "llm_model", "tts_engine", "voice", "subtitle_model")
             },
             **saved,
         }

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 @dataclass
 class Settings:
     ui_language: str = "en"
-    vlm_workers: int = 2
+    vision_workers: int = 2
     subtitle_size: int = 48
     qa_freeze_fail_seconds: float = 8.0
     bgm_root_resolved: object = None
@@ -20,7 +20,7 @@ class Settings:
 
 EXAMPLE = """\
 ui_language = "en"
-vlm_workers = 2
+vision_workers = 2
 subtitle_size = 48
 
 [qa]
@@ -29,7 +29,7 @@ freeze_fail_seconds = 8.0
 
 DOC = """\
 | `ui_language` | `en` | UI language |
-| `vlm_workers` | `2` | Workers |
+| `vision_workers` | `2` | Workers |
 | `subtitle_size` | `48` | Size |
 
 ```toml
@@ -60,14 +60,14 @@ class ConfigDocsTests(unittest.TestCase):
     def test_missing_example_key_is_a_problem(self):
         root = self._root()
         example = root / "config.example.toml"
-        example.write_text(example.read_text().replace("vlm_workers = 2\n", ""))
+        example.write_text(example.read_text().replace("vision_workers = 2\n", ""))
         problems, _ = compare(root)
-        self.assertTrue(any("missing 'vlm_workers'" in problem for problem in problems))
+        self.assertTrue(any("missing 'vision_workers'" in problem for problem in problems))
 
     def test_typo_in_example_is_a_problem(self):
         root = self._root()
         example = root / "config.example.toml"
-        example.write_text(example.read_text().replace("vlm_workers", "vlm_wrkers"))
+        example.write_text(example.read_text().replace("vision_workers", "vlm_wrkers"))
         problems, _ = compare(root)
         self.assertTrue(any("not a Settings field" in problem for problem in problems))
 
@@ -82,15 +82,15 @@ class ConfigDocsTests(unittest.TestCase):
     def test_default_mismatch_is_only_a_warning(self):
         root = self._root()
         example = root / "config.example.toml"
-        example.write_text(example.read_text().replace("vlm_workers = 2", "vlm_workers = 4"))
+        example.write_text(example.read_text().replace("vision_workers = 2", "vision_workers = 4"))
         problems, warnings = compare(root)
         self.assertEqual(problems, [])
-        self.assertTrue(any("vlm_workers" in warning for warning in warnings))
+        self.assertTrue(any("vision_workers" in warning for warning in warnings))
 
     def test_default_mismatch_fails_in_strict_mode(self):
         root = self._root()
         example = root / "config.example.toml"
-        example.write_text(example.read_text().replace("vlm_workers = 2", "vlm_workers = 4"))
+        example.write_text(example.read_text().replace("vision_workers = 2", "vision_workers = 4"))
         problems, _ = compare(root, strict=True)
         self.assertTrue(any("Settings default is 2" in problem for problem in problems))
 

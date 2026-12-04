@@ -11,7 +11,7 @@ This is the complete user-facing operating manual. For development and architect
 Give it a local video and it automatically:
 
 1. splits the video into scenes and extracts keyframes for each scene;
-2. uses a local VLM (`qwen3-vl`) to look at the footage and describe location, people, actions, details, and mood;
+2. uses a local vision model (`qwen3-vl`) to look at the footage and describe location, people, actions, details, and mood;
 3. uses a local LLM (`qwen3`) to write narration in Chinese or English in chronological order;
 4. uses local TTS (Kokoro-82M / MLX) to voice each segment;
 5. anchors the narration to the corresponding scenes, speeding it up overall when necessary;
@@ -40,7 +40,7 @@ Use `reachreel studio --open` to review and edit existing jobs in a local browse
 | Machine | Apple Silicon Mac (M1 / M2 / M3 / M4) |
 | OS | macOS 14+ (Sonoma or later) on Apple silicon; CI validates macOS 15 |
 | Python | 3.11 – 3.12 (3.10 is unsupported because `mlx-audio` requires 3.11+; do not use 3.13, the Kokoro dependency chain is not fully compatible yet) |
-| Memory | 16 GB works; 32 GB is more comfortable; 64 GB allows higher VLM concurrency |
+| Memory | 16 GB works; 32 GB is more comfortable; 64 GB allows more shots to be analyzed at once |
 | Disk | Ollama models use about 9 GB for the light pack or 24 GB for the standard pack. Allow extra space for voice, subtitle, and video files. |
 | External tools | `ffmpeg`, `ffmpeg-full`, `ffprobe`, `ollama` |
 | Network | Needed for the initial model download; offline afterwards |
@@ -110,7 +110,7 @@ Then specify them on the command line:
 
 ```bash
 reachreel make video.mp4 \
-  --vlm-model qwen3-vl:4b-instruct \
+  --vision-model qwen3-vl:4b-instruct \
   --llm-model qwen3.5:9b
 ```
 
@@ -134,7 +134,7 @@ Recommendations:
 
 - Resolution: 1080p is the fastest; for 4K, downscale to 1080p on output.
 - Frame rate: anything from 24–60 fps works; output keeps the source frame rate by default, and specifying 30 explicitly is recommended.
-- Duration: the MVP works best with 1–10 minute clips; longer clips significantly increase VLM time.
+- Duration: the MVP works best with 1–10 minute clips; longer clips significantly increase analysis time.
 - Audio track: ambient audio is preferred; the pipeline also runs without an audio track.
 - Rotation: iPhone portrait videos carry rotation metadata. The program outputs the frame as auto-rotated by FFmpeg, and the logs/`manifest` record the display resolution.
 
@@ -152,7 +152,7 @@ reachreel make video.mp4 --height 1920 --fps 30
 
 ### 4.3 Shooting tips
 
-- Clear cuts or movement between scenes make it easier for the VLM to write something distinct.
+- Clear cuts or movement between scenes make it easier for the analysis to write something distinct.
 - Continuous single-take footage is split into chunks according to `max_scene_seconds` (default 8s), and the narration may end up describing similar shots repeatedly.
 - If the footage involves place names, relationships between people, or background context for the activity, put them in `--video-context`; this significantly reduces fabrication.
 
@@ -160,12 +160,19 @@ reachreel make video.mp4 --height 1920 --fps 30
 
 ## 5. Preparing BGM
 
-`inputs/bgm/` is a local input directory, ignored by Git and created automatically on first run. No BGM is bundled. See [BGM](BGM.md) for details.
+ReachReel keeps settings and media outside the code folder:
 
-Put music in `inputs/bgm/`:
+| What | Default |
+|---|---|
+| Music, jobs, videos | `~/reach-workspace/reachreel/` |
+| Settings file | `~/Library/Application Support/reachreel/config.toml` (Linux: `~/.config/reachreel/config.toml`) |
+
+The media folder is a normal visible folder: `~/reach-workspace/reachreel/inputs/bgm/` holds music and `~/reach-workspace/reachreel/output/` holds job directories and finished videos. `~/reach-workspace` is the shared container for every Reach product; each product owns one child folder, so tools never look at each other's files. `reachreel doctor` prints both paths, and `reachreel --help` prints the settings path. Point `data_root` in the settings file at another volume to move all media there.
+
+Put music in `~/reach-workspace/reachreel/inputs/bgm/`:
 
 ```text
-inputs/bgm/
+~/reach-workspace/reachreel/inputs/bgm/
   calm-morning.mp3
   mountain-air.mp3
   river-walk.wav
@@ -181,7 +188,7 @@ Supported formats: `.mp3` `.wav` `.m4a` `.aac` `.flac` `.ogg` `.opus`.
 To pick a specific track:
 
 ```bash
-reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music ~/reach-workspace/reachreel/inputs/bgm/calm-morning.mp3
 ```
 
 To make a video without background music, run this command.
@@ -301,21 +308,22 @@ For pitch, volume, or using a recording as a voice sample, see [advanced voiceov
 ### What happens during the run
 
 1. `Probe video`: ffprobe reads duration, resolution, frame rate, and audio tracks.
-2. `Detect scenes`: FFmpeg scene scores find hard cuts; long takes are split into chunks and fragmented shots are merged.
-3. `Extract keyframes`: 1–3 frames per scene, 768 px on the long edge.
-4. `VLM analysis`: Ollama is called scene by scene and returns structured visual descriptions.
-5. `Write script`: the local LLM reads the scene table and writes JSON narration segments.
-6. `Voiceover`: Kokoro synthesizes each segment and caches it in `tts/`.
-7. `Narration placement`: narration is anchored to scene starts; when it runs long, atempo speeds it up overall.
-8. `Subtitles`: Whisper detects speech boundaries; script text + timestamps produce the SRT.
-9. `Mix`: sidechain ducking for BGM / ambient / narration, with loudness normalized to -14 LUFS.
-10. `Render`: burn subtitles, H.264, AAC, faststart.
+2. `Understand the whole video`: a few frames from across the video decide the genre, the viewer, and the narration approach, saved in `profile.json`.
+3. `Detect scenes`: FFmpeg scene scores find hard cuts; long takes are split into chunks and fragmented shots are merged.
+4. `Extract keyframes`: 1–3 frames per scene, 768 px on the long edge.
+5. `Read each shot`: Ollama is called scene by scene and returns structured visual descriptions.
+6. `Write script`: the local LLM reads the video profile and the scene table and writes JSON narration segments.
+7. `Voiceover`: Kokoro synthesizes each segment and caches it in `tts/`.
+8. `Narration placement`: narration is anchored to scene starts; when it runs long, atempo speeds it up overall.
+9. `Subtitles`: Whisper detects speech boundaries; script text + timestamps produce the SRT.
+10. `Mix`: sidechain ducking for BGM / ambient / narration, with loudness normalized to -14 LUFS.
+11. `Render`: burn subtitles, H.264, AAC, faststart.
 
 ### Time estimates
 
 Measured on an M4 Pro / 64 GB with `qwen3-vl:8b` and 2 workers:
 
-| Footage | Scenes | VLM | Script | TTS | Subtitles | Render | Total |
+| Footage | Scenes | Analysis | Script | TTS | Subtitles | Render | Total |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | 82s portrait 1080p | 12 | ~3 min | ~10s | ~5s | ~5s | ~30s | ~4 min |
 | 93s landscape 4K | 12 | ~4 min | ~10s | ~5s | ~5s | ~50s | ~5 min |
@@ -345,20 +353,20 @@ reachreel make <source> [options]
 | `--content-language LANG` | `zh` | Set the script and subtitles separately with `zh` or `en` |
 | `--voice-language TAG` | Follows content language when no voiceover language is set | Set the voiceover separately, for example `zh-CN`, `en-US`, or `en-GB` |
 | `--background-music FILE` | Random | Use this audio file as background music |
-| `--background-music-dir DIR` | `inputs/bgm` | Choose background music from this folder |
+| `--background-music-dir DIR` | `~/reach-workspace/reachreel/inputs/bgm` | Choose background music from this folder |
 | `--background-music-fade-out SECONDS` | `2.0` | Fade out the background music over the final seconds |
 | `--no-background-music` | Off | Leave background music out of the video |
 | `--voice NAME` | Follows language and voice engine | Choose who reads the narration. List voices with `reachreel voices` and listen with `reachreel voices --preview NAME` |
 | `--voice-engine ENGINE` | `kokoro` | Choose how to generate voiceover. Use `qwen3` for Qwen3 voices or `say` for macOS testing |
 | `--voice-speed X` | `1.0` | Base speech rate. Use a lower value to slow down or a higher value to speed up |
 | `--voice-instructions TEXT` | Empty | Describe how Qwen3 should read the script. With VoiceDesign, describe the voice to create |
-| `--vlm-model NAME` | `qwen3-vl:8b-instruct` | Visual understanding model |
+| `--vision-model NAME` | `qwen3-vl:8b-instruct` | Model that watches the footage |
 | `--llm-model NAME` | `qwen3:30b-instruct` | Script-writing model |
-| `--whisper-model NAME` | `mlx-community/whisper-large-v3-turbo` | Subtitle model |
-| `--vlm-workers N` | `2` | VLM concurrency |
-| `--vlm-frames N` | `3` | Frames extracted per scene |
-| `--vlm-dedup X` | `4.0` | Drop frames whose difference from the previous kept frame is below `X` (`0` disables deduplication) |
-| `--scene-threshold X` | `0.32` | Scene cut threshold; lower is more sensitive |
+| `--subtitle-model NAME` | `mlx-community/whisper-large-v3-turbo` | Speech recognition model used to time the subtitles |
+| `--vision-workers N` | `2` | How many shots are analyzed at the same time |
+| `--vision-frames N` | `3` | How many pictures are looked at per shot |
+| `--vision-dedup X` | `4.0` | Skip pictures that look nearly identical to the previous one (`0` looks at every picture) |
+| `--shot-sensitivity X` | `0.32` | How eagerly the video is split into shots; a lower value cuts more often |
 | `--narration-style TEXT` | Built-in | How to narrate the video, including perspective, tone, and focus |
 | `--narration-preset NAME` | `oral` | A ready-made style, such as `casual` or `documentary` |
 | `--video-context TEXT` | Empty | What to know about the video, including location, people, and what they did or said |
@@ -368,7 +376,7 @@ reachreel make <source> [options]
 | `--subtitle-timing MODE` | `speech` | `speech` matches subtitles to the spoken narration. `segments` uses the saved voiceover timings |
 | `--height N` | Source resolution | Output height |
 | `--fps N` | Source frame rate | Output frame rate |
-| `--crf N` | `18` | Video quality and file size (0–51). Try `20`–`23` for a smaller file |
+| `--quality LEVEL` | `high` | Finished video quality: `high` keeps the most detail, `balanced` saves space, `small` gives the smallest file |
 | `--subtitle-size N` | `48` | Subtitle font size (output pixels) |
 | `--subtitle-chars-per-line N` | Follows language (`18` zh / `42` en) | Maximum characters per line |
 | `--subtitle-preset NAME` | Empty | `douyin` / `reels` / `shorts` / `landscape` safe-area preset; overrides the margins |
@@ -381,7 +389,7 @@ reachreel make <source> [options]
 | `--subtitle-margin-right N` | `50` | Right safe margin (output pixels) |
 | `--skip-video-check` | Off | Skip the finished video check |
 | `--fail-on-warning` | Off | Return exit code 1 if the video check reports a warning |
-| `--only STAGES` | All | Run only the specified stages, comma-separated, e.g. `vlm,script` |
+| `--only STAGES` | All | Run only the specified stages, comma-separated, e.g. `analyze,script` |
 | `--dry-run` | Off | Only print the stages that would run and their cache status; do not call models or write files |
 | `--review-script` | Off | Stop after the script stage and write `script.md` for review |
 | `--json` | Off | Print a machine-readable JSON plan (`--dry-run`) or execution summary (including `workdir`, artifacts, QA report, and `next_command`) to stdout |
@@ -408,7 +416,7 @@ Common patterns:
 # First confirm which stages would run
 reachreel make output/xxx --only analyze,script --dry-run
 
-# Redo VLM + script only, without re-voicing
+# Redo the analysis and the script only, without re-voicing
 reachreel make output/xxx --only analyze,script
 
 # Redo subtitles and the final render only
@@ -423,19 +431,21 @@ reachreel make output/xxx
 reachreel make video.mp4 --language en --height 1080 --fps 30
 ```
 
-`--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. It also accepts `vlm`, `subtitles`, and `qa` as aliases. The selected stages run in pipeline order. A missing input produces a command for the prerequisite stage.
+`--only` accepts one name per stage: `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. `analyze` covers the whole analysis, so the video is understood as a whole before each shot is read. The selected stages run in pipeline order. A missing input produces a command for the prerequisite stage. Other stage names are rejected so a typo cannot silently skip work.
 
 `make --only` prints the artifact from the last selected stage. For example, `make --only analyze,script` prints `script.json`, and `reachreel voiceover <workdir>` can resume from that work directory. Scripts that consume a movie path from stdout should use a run that ends at `render`.
 
 ### 7.2 `reachreel analyze`
 
-Runs scene detection, frame extraction, and VLM analysis. It prints `scenes.json` and saves a work directory that `reachreel script <workdir>` can resume.
+Understands the footage in two passes. First it watches a few frames from across the whole video and records what kind of video this is, who it is for, and how it should be narrated in `profile.json`. Then it detects scenes, extracts frames, and reads each shot, writing `scenes.json`. It prints `scenes.json` and saves a work directory that `reachreel script <workdir>` can resume.
 
 ```bash
 reachreel analyze video.mp4 --workspace output
 ```
 
-The work directory's `manifest.json` saves the latest successful analysis time in `analysis_elapsed_seconds`. With `--json`, the command also returns that value as `elapsed_seconds`. It includes time spent checking or reusing cached results. Generating `--suggest-cuts` suggestions is a separate step.
+The whole-video pass is what keeps narration from turning into a shot-by-shot description. It decides the genre, the intended viewer, the mood, and the narration approach: step-by-step action, observation, story, explanation, or no narration at all. `script.json` records the answer under `video_profile`, and every narration line follows it. If the judgement is wrong, edit `profile.json` and run `reachreel make <workdir> --only script` again; the script is rewritten because the profile changed. Pass `--video-context "..."` to give the model background it cannot see.
+
+The work directory's `manifest.json` saves the latest successful analysis time in `analysis_elapsed_seconds`, covering both passes. With `--json`, the command also returns that value as `elapsed_seconds` and the saved whole-video analysis path as `profile`. It includes time spent checking or reusing cached results. Generating `--suggest-cuts` suggestions is a separate step.
 
 Use the directory containing `scenes.json` and a scene ID to export the original frames behind the analysis. Replace `output/analysis` with the directory reported by `analyze`.
 
@@ -447,9 +457,10 @@ Open the images listed in the JSON report and use the original timecodes to find
 
 Good for:
 
-- checking whether the VLM actually understands the footage;
+- checking whether the model actually understands the footage;
+- checking what kind of video it is and how the narration will talk (`profile.json`);
 - reusing the analysis results and writing the script later;
-- Adjust scene detection with `--scene-threshold`. To supply background and redo analysis from the CLI, use `reachreel make output/my-job --only analyze --video-context "Background information"`.
+- Adjust scene detection with `--shot-sensitivity`. To supply background and redo the analysis from the CLI, use `reachreel make output/my-job --only analyze --video-context "Background information"`.
 
 <a name="agent-workflow"></a>
 
@@ -484,7 +495,7 @@ ln -s "$(pwd)/skills/reachreel" ~/.claude/skills/reachreel
 
 ### 7.3 `reachreel render`
 
-Re-renders from an existing work directory without rerunning VLM/TTS.
+Re-renders from an existing work directory without rerunning analysis or voiceover.
 
 ```bash
 reachreel render output/ski_20261121_203000
@@ -497,7 +508,7 @@ reachreel render output/ski_20261121_203000 --subtitle-mode selectable
 reachreel render output/ski_20261121_203000 --subtitle-mode always-on --subtitle-style background
 reachreel render output/ski_20261121_203000 --subtitle-size 52 --subtitle-margin-bottom 220
 reachreel render output/ski_20261121_203000 --height 1080 --fps 30
-reachreel render output/ski_20261121_203000 --crf 22
+reachreel render output/ski_20261121_203000 --quality balanced
 ```
 
 Render uses the job's saved settings by default. `--subtitle-mode` controls whether viewers can turn subtitles off in the player. `--subtitle-style` controls how always-on subtitles look. Use `render` to apply changes to an existing video.
@@ -526,6 +537,23 @@ Checks:
 
 Exit code 0 means all required items passed.
 
+### 7.4b `reachreel config`
+
+Read and change the settings file without hunting for it. Settings live in the platform configuration directory (`reachreel config path` prints it), media lives in `~/reach-workspace/reachreel`.
+
+```bash
+reachreel config path                      # where the settings file is
+reachreel config list                      # every key and the value in effect
+reachreel config get quality               # one value
+reachreel config set quality balanced      # write one value
+reachreel config set freeze_min_seconds 4  # [qa] keys land in the [qa] table
+reachreel config unset quality             # remove it, back to the default
+reachreel config edit                      # open the file in $EDITOR
+reachreel config init --data-dir ~/reels   # create it (same starter install.sh writes)
+```
+
+`config set` checks the key and the value before writing, keeps your comments and every other key intact, and prints the value that is actually in effect. `config list --json` and `config get --json` are there for scripts.
+
 ### 7.5 Stage commands
 
 A full run is slow; when you change the script, subtitles, or BGM, redo only the corresponding stage:
@@ -551,7 +579,7 @@ reachreel check-video output/xxx
 
 Stage commands start from the settings saved in `manifest.json`. Explicit `--config` keys, environment variables, and command-line options can override those settings in that order. [Configuration precedence](CONFIGURATION.md#precedence)
 
-`reachreel script` refreshes scene analysis when its VLM settings change. With `make --only`, include `vlm,script` to apply those changes. Passing a new `--background-music-dir` selects from that directory again. An explicit `--background-music` still takes precedence.
+`reachreel script` refreshes the analysis when its frame-analysis settings change. With `make --only`, include `analyze,script` to apply those changes. Passing a new `--background-music-dir` selects from that directory again. An explicit `--background-music` still takes precedence.
 
 <a name="check-video"></a>
 
@@ -606,7 +634,7 @@ The command reads `bgm_metadata` from `manifest.json` (populated from `inputs/bg
 
 ### 7.8 `reachreel cache`
 
-The shared cache lives in the platform cache directory (`~/Library/Caches/reachreel` on macOS) and lets a different work directory reuse VLM analysis and TTS audio for the same footage/text. If the legacy `~/.cache/reachreel` exists and the new directory does not, the legacy directory is used.
+The shared cache lives in the platform cache directory (`~/Library/Caches/reachreel` on macOS) and lets a different work directory reuse the frame analysis and TTS audio for the same footage/text. If the legacy `~/.cache/reachreel` exists and the new directory does not, the legacy directory is used.
 
 ```bash
 reachreel cache info
@@ -659,7 +687,7 @@ Open `review.html` in the catalog directory to compare timed thumbnails, defect 
 | `--basic` | Run a basic scan for blur, black screens, duplicate clips, and speech activity |
 | `--include-live-photos` | Include Live Photo companions in the semantic pass when they meet its minimum picture requirements |
 | `--long-clip-split-seconds N` | Optionally index scenes inside clips longer than `N` seconds. The default is one entry per video |
-| `--content-language zh\|en`, `--vlm-model MODEL` | Choose the semantic description language and Ollama model |
+| `--content-language zh\|en`, `--vision-model MODEL` | Choose the semantic description language and Ollama model |
 | `--refresh` | Refresh cached analysis while preserving `user_curation` in `catalog.json` |
 | `-y`, `-q`, `--json` | Skip confirmation, hide routine logs, or return paths, counts, and timings as JSON, respectively |
 
@@ -765,8 +793,9 @@ output/<video-name>_<job-id>/
 ├── subtitles.ass      # hard-subtitle layout (PlayRes = output resolution)
 ├── script.json        # editable narration segments
 ├── script.md          # optional script review with scene evidence
-├── scenes.json        # scenes + VLM analysis
-├── vlm_cache.json     # VLM resume cache
+├── profile.json       # whole-video analysis: genre, viewer, narration approach
+├── scenes.json        # scenes + frame analysis
+├── vlm_cache.json     # frame-analysis resume cache
 ├── timeline.json      # narration placement
 ├── narration.wav      # narration-only track, 48k
 ├── mix.wav            # narration + ambient + BGM
@@ -833,7 +862,7 @@ reachreel make video.mp4 --language en --narration-amount 0.75 --narration-style
 ### 9.3 Fast turnaround from 4K footage
 
 ```bash
-reachreel make 4k.mp4 --height 1080 --fps 30 --vlm-workers 2
+reachreel make 4k.mp4 --height 1080 --fps 30 --vision-workers 2
 ```
 
 ### 9.4 Vertical short video
@@ -846,10 +875,10 @@ reachreel make portrait.mov --height 1920 --fps 30 --subtitle-size 56 --subtitle
 
 ```bash
 reachreel make video.mp4 \
-  --vlm-model qwen3-vl:4b-instruct \
+  --vision-model qwen3-vl:4b-instruct \
   --llm-model qwen3.5:9b \
-  --vlm-workers 1 \
-  --vlm-frames 2
+  --vision-workers 1 \
+  --vision-frames 2
 ```
 
 ### 9.6 Make a video without background music
@@ -873,7 +902,7 @@ and then write an SRT yourself based on `scenes.json`, or run a pass with `subti
 ### 9.8 The file is too large
 
 ```bash
-reachreel render output/xxx --crf 22
+reachreel render output/xxx --quality balanced
 ```
 
 The higher the CRF, the smaller the file and the lower the quality. The default is 18; 20–23 is recommended.
@@ -898,7 +927,7 @@ reachreel make output/xxx
 
 The program will:
 
-- reuse `scenes.json` / the VLM cache;
+- reuse `scenes.json` / the frame-analysis cache;
 - read your edited `script.json`;
 - re-run TTS on the new text;
 - redo the timeline, subtitles, mixing, and rendering.
@@ -943,7 +972,7 @@ reachreel render output/xxx
 reachreel make output/xxx --rebuild
 ```
 
-This re-extracts frames, re-runs VLM, rewrites the script, re-voices, and re-renders. VLM and TTS bypass cache reads in both the work directory and the shared cache.
+This re-extracts frames, re-runs the analysis, rewrites the script, re-voices, and re-renders. Analysis and TTS bypass cache reads in both the work directory and the shared cache.
 
 ### 10.4 Detect scenes and write the script again
 
@@ -951,7 +980,7 @@ This re-extracts frames, re-runs VLM, rewrites the script, re-voices, and re-ren
 reachreel make output/xxx --redo-scenes-and-script
 ```
 
-This re-detects scenes and rewrites the script, but the VLM cache and TTS cache can still hit.
+This re-detects scenes and rewrites the script, but the frame-analysis cache and the TTS cache can still hit.
 
 ### 10.5 Change the background music and original audio levels
 
@@ -1241,12 +1270,12 @@ ollama serve
 curl http://localhost:11434/api/tags
 ```
 
-Make sure the model names match `--vlm-model` / `--llm-model`.
+Make sure the model names match `--vision-model` / `--llm-model`.
 
-### 12.4 VLM is slow / out of memory
+### 12.4 The frame analysis is slow / out of memory
 
 ```bash
-reachreel make video.mp4 --vlm-workers 1 --vlm-frames 2
+reachreel make video.mp4 --vision-workers 1 --vision-frames 2
 ```
 
 Or switch to the 4B model.
@@ -1308,14 +1337,14 @@ Confirm that:
 
 - you passed the original job directory;
 - you did not add `--rebuild`;
-- the script/models/voice did not change (a change triggers a new TTS or VLM run).
+- the script/models/voice did not change (a change triggers a new TTS or analysis run).
 
-### 12.11 QA reports a `true_peak` warning
+### 12.11 QA reports a `peak_ceiling` warning
 
 This means the final video's true peak is slightly above the target ceiling (default `-1.5 dBTP`). You can:
 
 ```toml
-true_peak = -2.0
+peak_ceiling = -2.0
 ```
 
 Then rerun `mix` + `render`. For personal publishing, -1.0 dBTP is usually acceptable too, but leaving a little headroom before platform transcoding is safer.

@@ -10,17 +10,48 @@
 
 ## 1. 加载方式
 
-`./install.sh` 把设置保存为 ReachReel 安装目录下的 `config.toml`。新任务会自动读取此文件，在其他目录调用 ReachReel 时也一样。如果从源码目录进行可编辑安装，可以在该目录把 `config.example.toml` 复制成 `config.toml`。通过 wheel 安装时（包括 `uv tool install`），ReachReel 默认使用内置设置，可用 `--config FILE` 指定配置文件。
+配置文件放在操作系统的配置目录里，**不在代码仓库中**：
+
+| 文件 | macOS | Linux |
+|---|---|---|
+| `config.toml` | `~/Library/Application Support/reachreel/config.toml` | `~/.config/reachreel/config.toml` |
+
+`./install.sh` 会生成这个文件。新任务会自动读取它，在其他目录调用 ReachReel 时也一样。`reachreel doctor` 会打印本机的确切路径。通过 wheel 安装（包括 `uv tool install`）时，文件存在前使用内置默认值，也可用 `--config FILE` 指定配置文件。
+
+素材放在一个可见的目录里，方便你自己翻看成片：
+
+| 目录 | 默认位置 |
+|---|---|
+| `data_root` | `~/reach-workspace/reachreel` |
+| 背景音乐 | `~/reach-workspace/reachreel/inputs/bgm/` |
+| 任务目录与成片 | `~/reach-workspace/reachreel/output/` |
+
+把 `data_root` 指到别处（例如移动硬盘）就能整体搬走；安装时会询问，也可用 `--data-dir DIR` 指定。设置文件放在系统配置目录（很少改），`reachreel --help` 和 `reachreel doctor` 都会打印它的路径。
+
+`~/reach-workspace` 是 Reach 各产品共用的容器：每个产品只占一个与命令同名的子目录，所以 ReachRelay 读 `~/reach-workspace/reachrelay`，ReachReel 读 `~/reach-workspace/reachreel`。这条约定记录在组织规划仓（`reachpub-hq/organization/local-paths.md`）。
 
 已有任务沿用工作目录里保存的设置。用 `--config FILE` 可为新任务选用另一份配置，或覆盖已有任务的设置。
-
-安装时会询问工作区放在哪里。直接回车就使用安装目录里的 `output`，存放素材索引、任务和成片。以后要修改默认位置，编辑 `config.toml` 中的 `workspace`。只想改这一次时，在命令里加 `--workspace DIR`。
-
-升级时，请将 `config.toml` 中的 `work_root` 改为 `workspace`。如果文件里没有 `workspace`，ReachReel 仍会读取 `work_root`。
 
 ```bash
 reachreel make video.mp4 --config alternate.toml
 ```
+
+### 用命令读写设置
+
+不用去找文件：
+
+```bash
+reachreel config path                      # 设置文件在哪
+reachreel config list                      # 所有配置项 + 当前生效的值
+reachreel config get quality               # 读一项
+reachreel config set quality balanced      # 改一项（写入设置文件）
+reachreel config set freeze_min_seconds 4  # qa 的项写进 [qa] 表
+reachreel config unset quality             # 删除，恢复默认
+reachreel config edit                      # 用 $EDITOR 打开
+reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh 相同）
+```
+
+`config set` 会先校验配置项名称和取值，写入时保留注释和其他配置项，并打印真正生效的值。脚本可用 `config list --json` 和 `config get --json`。`data_root`、`workspace`、`bgm_dir`、`bgm_file`、`tts_ref_audio` 是路径，`config list` 会显示解析后的绝对路径。
 
 <a name="precedence"></a>
 
@@ -29,7 +60,7 @@ reachreel make video.mp4 --config alternate.toml
 从低到高：
 
 1. 内置默认值。
-2. 新任务省略 `--config` 时，读取安装目录下的 `config.toml`。已有任务读取工作目录里保存的设置。
+2. 新任务省略 `--config` 时，读取平台配置目录下的 `config.toml`。已有任务读取工作目录里保存的设置。
 3. `--config` 指定文件中显式设置的字段。
 4. 环境变量（`REACHREEL_*`）。
 5. 命令行参数。
@@ -38,9 +69,10 @@ reachreel make video.mp4 --config alternate.toml
 
 ### 路径解析
 
-- `config.toml` 里的 `bgm_dir`、`bgm_file`、`workspace` 如果是相对路径，会相对于 **config 文件所在目录** 解析。
-- 命令行传入的路径相对于 **当前工作目录**。
+- 默认值和 `config.toml` 里的相对路径，都相对于 **`data_root`** 解析。`data_root` 留空或不写就表示上面的平台数据目录。
+- 命令行参数和环境变量里的相对路径，相对于 **当前工作目录** 解析——写命令的人预期就是这样。
 - `~` 会展开为用户目录。
+- `config.toml` 里的 `data_root` 如果是相对路径，相对于当前工作目录解析。
 
 对于 `make`、`analyze`、`scan` 和 `run`，已读取的配置文件中的 `workspace` 会指定输出父目录，并跳过默认路径确认。`--workspace DIR` 可在本次调用中覆盖该设置。
 
@@ -52,7 +84,7 @@ reachreel make video.mp4 --config alternate.toml
 ui_language = "en"
 content_language = "zh"
 ollama_url = "http://localhost:11434"
-vlm_model = "qwen3-vl:8b-instruct"
+vision_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
 bgm_dir = "inputs/bgm"
 output_height = 1080
@@ -75,13 +107,13 @@ output_fps = 30
 | 字段 | 默认 | 说明 | CLI 参数 |
 |---|---|---|---|
 | `ollama_url` | `http://localhost:11434` | Ollama 地址 | `--ollama-url` |
-| `vlm_model` | `qwen3-vl:8b-instruct` | 画面理解模型；低内存可换 `qwen3-vl:4b-instruct` | `--vlm-model` |
+| `vision_model` | `qwen3-vl:8b-instruct` | 用哪个模型看画面；低内存可换 `qwen3-vl:4b-instruct` | `--vision-model` |
 | `llm_model` | `qwen3:30b-instruct` | 写稿模型；可换 `qwen3.5:9b`、`qwen3:8b` | `--llm-model` |
-| `vlm_workers` | `2` | VLM 并发数；越大越快，但更吃内存 | `--vlm-workers` |
-| `vlm_frames_per_scene` | `3` | 每个镜头抽几张关键帧 | `--vlm-frames` |
+| `vision_workers` | `2` | 同时分析几个镜头；越大越快，但更吃内存 | `--vision-workers` |
+| `vision_frames_per_shot` | `3` | 每个镜头看几张图 | `--vision-frames` |
 | `cut_completion` | `"auto"` | 已核实切割的完成条件。可在 `analyze` 或 `make` 中用 `--cut-completion` 显式指定 `blade_clear` 或 `piece_separated`。 | `--cut-completion` |
-| `vlm_max_width` | `768` | 抽帧长边像素；越小越快、越省内存 | — |
-| `vlm_frame_dedup` | `4.0` | 抽帧后与上一张保留帧的 16×16 灰度差异低于该值就丢弃，可减少送进 VLM 的重复帧；`0` 表示关闭、全部发送 | `--vlm-dedup` |
+| `vision_max_width` | `768` | 抽帧长边像素；越小越快、越省内存 | — |
+| `vision_frame_dedup` | `4.0` | 与上一张保留图相比 16×16 灰度差异低于该值就丢弃，减少送进模型的重复图片；`0` 表示全部发送 | `--vision-dedup` |
 | `llm_temperature` | `0.6` | 写稿温度；越低越稳，越高越发散 | — |
 
 ### 试用较短的 Ollama 上下文
@@ -94,7 +126,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vlm-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
 ```
 
 分析期间通过 `ollama ps` 核对实际上下文和模型内存。在独立工作目录用原模型做对照，比较人工标注的动作、主体归属、无依据的断言和裁剪结果。下一次运行省略模型覆盖参数，就会恢复使用配置中的模型。 [Ollama Modelfile 参考](https://docs.ollama.com/modelfile)
@@ -105,16 +137,16 @@ reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vlm-mode
 
 | 字段 | 默认 | 说明 | CLI 参数 |
 |---|---|---|---|
-| `scene_threshold` | `0.32` | FFmpeg scene 分数阈值；越低越敏感，切得越碎 | `--scene-threshold` |
+| `shot_sensitivity` | `0.32` | FFmpeg scene 分数阈值；越低越敏感，切得越碎 | `--shot-sensitivity` |
 | `min_scene_seconds` | `1.2` | 短于此值的场景会尝试合并 | — |
 | `max_scene_seconds` | `8.0` | 长镜头会切成不超过这个长度的块 | — |
 | `max_scenes` | `160` | 场景数上限；超过会均匀合并 | — |
 
 调参建议：
 
-- 一镜到底 / 慢摇：降低 `scene_threshold` 到 `0.22–0.26`，或增大 `max_scene_seconds`。
-- 快切 / 运动镜头：提高 `scene_threshold` 到 `0.38–0.45`，避免碎镜头。
-- VLM 太慢：增大 `max_scene_seconds`（减少场景数）、减少 `vlm_frames_per_scene`。`vlm_frame_dedup` 已能把静态长镜头压缩成 1 张；慢摇镜头如果仍然送出近似帧，可以调高它。
+- 一镜到底 / 慢摇：降低 `shot_sensitivity` 到 `0.22–0.26`，或增大 `max_scene_seconds`。
+- 快切 / 运动镜头：提高 `shot_sensitivity` 到 `0.38–0.45`，避免碎镜头。
+- VLM 太慢：增大 `max_scene_seconds`（减少场景数）、减少 `vision_frames_per_shot`。`vision_frame_dedup` 已能把静态长镜头压缩成 1 张；慢摇镜头如果仍然送出近似帧，可以调高它。
 
 ---
 
@@ -242,8 +274,8 @@ reachreel make video.mp4 --language en --voice-engine qwen3 \
 
 | 字段 | 默认 | 说明 | CLI 参数 |
 |---|---|---|---|
-| `whisper_model` | `mlx-community/whisper-large-v3-turbo` | mlx-whisper 模型 | `--whisper-model` |
-| `asr_language` | `""` | Whisper 识别提示；留空跟随 `content_language` 的主语言子标签 | — |
+| `subtitle_model` | `mlx-community/whisper-large-v3-turbo` | mlx-whisper 模型 | `--subtitle-model` |
+| `subtitle_language` | `""` | Whisper 识别提示；留空跟随 `content_language` 的主语言子标签 | — |
 | `subtitle_text` | `script` | `script`：原稿文字 + Whisper 时间戳；`asr`：直接用 Whisper 文字 | — |
 | `subtitle_max_chars` | `0` | 每行最多字数；`0` 跟随成片语言（`zh-CN` 为 `18`，`en` 为 `42`） | `--subtitle-chars-per-line` |
 | `subtitle_max_lines` | `2` | 每条字幕最多行数 | — |
@@ -329,9 +361,9 @@ reachreel render output/xxx --subtitle-size 52
 | `bgm_duck_db` | `-16.0` | BGM 闪避深度；绝对值越大压得越狠 | `--background-music-reduction` |
 | `ambient_volume` | `0.16` | 原声环境音基础音量 | `--original-audio-volume` |
 | `ambient_duck_db` | `-10.0` | 原声闪避深度 | `--original-audio-reduction` |
-| `target_lufs` | `-14.0` | 成品响度目标 | `--target-lufs` |
-| `true_peak` | `-1.5` | 真峰值上限 dBTP | — |
-| `two_pass_loudnorm` | `true` | 先测量混音，再线性归一 | — |
+| `loudness` | `-14.0` | 成品响度目标 | `--loudness` |
+| `peak_ceiling` | `-1.5` | 真峰值上限 dBTP | — |
+| `accurate_loudness` | `true` | 先测量混音，再线性归一 | — |
 | `bgm_fade_seconds` | `2.0` | BGM 结尾淡出秒数；`0` 关闭 | `--background-music-fade-out` |
 
 这两个压低参数用 dB 值换算压缩比，约为 `abs(db)/2`，压缩比限制在 2–20。可在 `-48` 到 `0` 之间尝试。例如，旁白播放时 `-20` 比 `-10` 压得更低。数值越接近零，压缩越轻。
@@ -358,11 +390,11 @@ ambient_duck_db = -8.0
 |---|---|---|---|
 | `output_height` | `0` | 输出高度；0 = 保持源高度。为 0 且素材短边超过 1080 时，`render` 会打印警告：成品保持源分辨率、字幕在 4K 画面上偏小；4K 素材建议传 `--height 1080` | `--height` |
 | `output_fps` | `0` | 输出帧率；0 = 保持源帧率 | `--fps` |
-| `crf` | `18` | x264 CRF；越大文件越小 | `--crf` |
+| `quality` | `high` | 成片画质：`high` 最清楚，`balanced` 体积和画质平衡，`small` 文件最小。内部各自对应一个 x264 CRF | `--quality` |
 | `preset` | `medium` | x264 preset：`veryfast` / `fast` / `medium` / `slow` | — |
 | `audio_bitrate` | `192k` | AAC 码率 | — |
 | `burn_subtitles` | `true` | `true` 把字幕固定在画面上，`false` 让观众在播放器里开关。CLI 对应 `--subtitle-mode always-on` 和 `--subtitle-mode selectable` | `--subtitle-mode` |
-| `workspace` | `output` | 默认工作目录根 | `--workspace` |
+| `workspace` | `output` | `data_root` 下的默认工作目录根 | `--workspace` |
 | `cache_enabled` | `true` | 跨工作目录复用 VLM 分析结果和 TTS 音频 | `--no-cache` |
 | `cache_dir` | `""` | 共享缓存根目录；空表示平台缓存目录（macOS 为 `~/Library/Caches/reachreel`，旧 `~/.cache/reachreel` 存在时优先复用） | `--cache-dir` |
 
@@ -379,7 +411,7 @@ reachreel cache clean --yes
 # 4K 横屏
 output_height = 1080
 output_fps = 30
-crf = 20
+quality = "balanced"
 
 # 竖屏
 output_height = 1920
@@ -437,11 +469,11 @@ skip_subtitle_pixels = false
 | `REACHREEL_LANG` | `ui_language` |
 | `REACHREEL_CONTENT_LANGUAGE` | `content_language` |
 | `REACHREEL_OLLAMA_URL` | `ollama_url` |
-| `REACHREEL_VLM_MODEL` | `vlm_model` |
+| `REACHREEL_VISION_MODEL` | `vision_model` |
 | `REACHREEL_LLM_MODEL` | `llm_model` |
 | `REACHREEL_VOICE` | `voice` |
 | `REACHREEL_BGM_DIR` | `bgm_dir` |
-| `REACHREEL_WHISPER_MODEL` | `whisper_model` |
+| `REACHREEL_WHISPER_MODEL` | `subtitle_model` |
 | `REACHREEL_TTS_ENGINE` | `tts_engine` |
 | `REACHREEL_CACHE_DIR` | `cache_dir` |
 | `REACHREEL_CACHE` | 设为 `0` / `false` 关闭共享缓存（`cache_enabled`） |
@@ -451,7 +483,7 @@ skip_subtitle_pixels = false
 
 ```bash
 export REACHREEL_OLLAMA_URL=http://127.0.0.1:11434
-export REACHREEL_VLM_MODEL=qwen3-vl:4b-instruct
+export REACHREEL_VISION_MODEL=qwen3-vl:4b-instruct
 reachreel make video.mp4
 ```
 
@@ -466,17 +498,17 @@ content_language = "zh"
 
 # 模型
 ollama_url = "http://localhost:11434"
-vlm_model = "qwen3-vl:8b-instruct"
+vision_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
-vlm_workers = 2
-vlm_frames_per_scene = 3
+vision_workers = 2
+vision_frames_per_shot = 3
 cut_completion = "auto"
-vlm_max_width = 768
-vlm_frame_dedup = 4.0
+vision_max_width = 768
+vision_frame_dedup = 4.0
 llm_temperature = 0.6
 
 # 镜头
-scene_threshold = 0.32
+shot_sensitivity = 0.32
 min_scene_seconds = 1.2
 max_scene_seconds = 8.0
 max_scenes = 160
@@ -500,8 +532,8 @@ tts_speed = 1.0
 say_voice = "Tingting"
 
 # 字幕
-whisper_model = "mlx-community/whisper-large-v3-turbo"
-asr_language = ""            # 留空跟随 content_language
+subtitle_model = "mlx-community/whisper-large-v3-turbo"
+subtitle_language = ""            # 留空跟随 content_language
 subtitle_text = "script"
 subtitle_max_chars = 18
 subtitle_max_lines = 2
@@ -523,15 +555,15 @@ bgm_volume = 0.20
 bgm_duck_db = -16.0
 ambient_volume = 0.16
 ambient_duck_db = -10.0
-target_lufs = -14.0
-true_peak = -1.5
-two_pass_loudnorm = true
+loudness = -14.0
+peak_ceiling = -1.5
+accurate_loudness = true
 bgm_fade_seconds = 2.0
 
 # 渲染
 output_height = 1080
 output_fps = 30
-crf = 20
+quality = "balanced"
 preset = "medium"
 audio_bitrate = "192k"
 burn_subtitles = true

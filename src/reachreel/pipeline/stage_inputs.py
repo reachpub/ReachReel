@@ -15,6 +15,7 @@ from ..media.scenes import load_scenes
 
 STAGE_ARTIFACTS = {
     "probe": "manifest.json",
+    "profile": "profile.json",
     "vlm": "scenes.json",
     "script": "script.json",
     "tts": "timeline.json",
@@ -32,12 +33,14 @@ RENDER_STAGES = (*NARRATION_STAGES, "subtitles", "mix")
 NARRATION_OMITTED = "no_grounded_narration"
 
 _INPUT_FILES = {
+    # The script wording depends on the whole-video analysis, never the other way round.
+    "script": ("profile.json",),
     "tts": ("script.json", "scenes.json", "cuts.json"),
     "subtitles": ("narration.wav", "timeline.json"),
     "mix": ("narration.wav", "timeline.json", "cuts.json"),
     "render": ("mix.wav", "subtitles.srt", "timeline.json", "cuts.json"),
 }
-_SOURCE_STAGES = {"vlm", "tts", "mix", "render"}
+_SOURCE_STAGES = {"profile", "vlm", "tts", "mix", "render"}
 _CUTS_STAGES = {"tts", "mix", "render"}
 
 

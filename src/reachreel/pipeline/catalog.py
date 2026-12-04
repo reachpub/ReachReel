@@ -298,7 +298,7 @@ class CatalogPipeline:
     def _tier0_settings(self, split_seconds: float | None) -> str:
         tools = [run([binary, "-version"], timeout=10).stdout.partition("\n")[0]
                  for binary in (ffmpeg_bin(), ffprobe_bin())]
-        split = (split_seconds, self.settings.scene_threshold, SCENE_CHANGE_VERSION) if split_seconds else None
+        split = (split_seconds, self.settings.shot_sensitivity, SCENE_CHANGE_VERSION) if split_seconds else None
         return sha1_text(json.dumps([ANALYZER_VERSION, split, cv2.__version__, *tools]))
 
     def _inspect_source(
@@ -309,7 +309,7 @@ class CatalogPipeline:
         duration = info.duration
         spans = [(0.0, duration)]
         if split_seconds and duration > split_seconds:
-            scenes = detect_scenes(path, duration, threshold=self.settings.scene_threshold,
+            scenes = detect_scenes(path, duration, threshold=self.settings.shot_sensitivity,
                                    max_len=max(split_seconds, duration / 160))
             spans = [(scene.start, scene.end) for scene in scenes]
         results = []
@@ -337,7 +337,7 @@ class CatalogPipeline:
         files = [sha1_file(self._thumbnail_path(frame)) for frame in item.keyframes]
         settings = self.settings
         return sha1_text(json.dumps([
-            item.video_key, item.span, CATALOG_SKIM_VERSION, settings.vlm_model,
+            item.video_key, item.span, CATALOG_SKIM_VERSION, settings.vision_model,
             settings.content_language, public_ollama_url(settings.ollama_url), files,
         ]))
 
@@ -479,7 +479,7 @@ class CatalogPipeline:
         with progress(t("progress.scan_duplicates"), path=source):
             rank_duplicate_groups(items)
         if not tier0_only:
-            client = OllamaClient(self.settings.ollama_url, self.settings.vlm_model, timeout=60)
+            client = OllamaClient(self.settings.ollama_url, self.settings.vision_model, timeout=60)
             attempted: dict[str, SemanticSummary] = {}
             unavailable = False
             semantic = t("progress.scan_semantic")

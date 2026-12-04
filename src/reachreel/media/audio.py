@@ -103,9 +103,11 @@ def bgm_license_markdown(entries: list[dict[str, Any]]) -> str:
 def pick_bgm(settings: Settings) -> Path | None:
     if settings.bgm_file:
         path = Path(settings.bgm_file).expanduser()
-        if not path.exists():
-            raise RuntimeError(f"BGM file not found: {path}")
-        return path
+        if path.exists():
+            return path
+        # A saved job can outlive the track it once used. Pick another track from
+        # the music folder instead of failing the whole run.
+        LOG.warning("Configured background music is gone; picking from the music folder instead: %s", path)
     directory = settings.resolved_bgm_dir()
     directory.mkdir(parents=True, exist_ok=True)
     tracks = sorted(
@@ -146,7 +148,7 @@ def prepare_bgm_loop(bgm: Path, duration: float, out_wav: Path) -> None:
 
 
 def _loudnorm_filter(settings: Settings, measured: dict[str, Any] | None = None) -> str:
-    result = f"loudnorm=I={settings.target_lufs}:TP={settings.true_peak}:LRA=11"
+    result = f"loudnorm=I={settings.loudness}:TP={settings.peak_ceiling}:LRA=11"
     if measured:
         result += (
             f":measured_I={measured['input_i']}"
@@ -387,7 +389,7 @@ def mix_audio(
     )
 
     if has_narration or has_ambient or bgm_wav is not None:
-        measured = _measure_loudness(inputs, filters, duration, settings) if settings.two_pass_loudnorm else None
+        measured = _measure_loudness(inputs, filters, duration, settings) if settings.accurate_loudness else None
         # Loudnorm can jump the final block's timestamp, although the PCM is continuous.
         filters.append(
             f"[premix]{_loudnorm_filter(settings, measured)},"

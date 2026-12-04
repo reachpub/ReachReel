@@ -1,19 +1,25 @@
-# ReachReel configuration example. Copy to config.toml and edit as needed.
+# ReachReel configuration example.
+# Save it to the platform config path (`reachreel doctor` prints it), for example
+# ~/Library/Application Support/reachreel/config.toml on macOS.
+
+# Where background music (inputs/bgm) and jobs/renders (output) live.
+# Empty = ~/reach-workspace/reachreel (a normal folder you can browse).
+data_root = ""
 
 ui_language = "en"       # CLI/UI language: en | zh-CN
 content_language = "zh"  # narration/subtitles language: zh | en
 
 ollama_url = "http://localhost:11434"
-vlm_model = "qwen3-vl:8b-instruct"
+vision_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
-vlm_workers = 2
-vlm_frames_per_scene = 3
-vlm_max_width = 768
-vlm_frame_dedup = 4.0
+vision_workers = 2
+vision_frames_per_shot = 3
+vision_max_width = 768
+vision_frame_dedup = 4.0
 cut_completion = "auto"
 llm_temperature = 0.6
 
-scene_threshold = 0.32
+shot_sensitivity = 0.32
 min_scene_seconds = 1.2
 max_scene_seconds = 8.0
 max_scenes = 160
@@ -33,7 +39,7 @@ max_speedup = 1.32
 
 tts_engine = "kokoro"        # kokoro | qwen3 | say (say is a macOS debug fallback)
 tts_language = ""            # BCP 47 tag for the voiceover, e.g. "zh-CN", "en-US", "en-GB"; empty follows content_language
-asr_language = ""            # Whisper hint; empty follows the content_language primary subtag
+subtitle_language = ""            # Whisper hint; empty follows the content_language primary subtag
 kokoro_model = "mlx-community/Kokoro-82M-4bit"
 # Empty = auto (1.7B-CustomVoice-6bit, or 0.6B-Base-bf16 when tts_ref_audio is set)
 qwen3_model = ""
@@ -52,7 +58,7 @@ tts_pitch = 0.0              # pitch shift in semitones (e.g. -1.5 to +1.5)
 tts_volume = 1.0             # pre-mix narration gain multiplier
 say_voice = ""               # empty = language default (Tingting, Samantha, Daniel)
 
-whisper_model = "mlx-community/whisper-large-v3-turbo"
+subtitle_model = "mlx-community/whisper-large-v3-turbo"
 subtitle_text = "script"   # script: script text + Whisper timing; asr: Whisper text
 subtitle_max_chars = 0       # 0 = language default (18 for zh-CN, 42 for en)
 subtitle_max_lines = 2
@@ -74,12 +80,13 @@ bgm_volume = 0.20
 bgm_duck_db = -16.0
 ambient_volume = 0.16
 ambient_duck_db = -10.0
-target_lufs = -14.0
-true_peak = -1.5
-two_pass_loudnorm = true   # measure first, then linear-normalize
+loudness = -14.0
+peak_ceiling = -1.5
+accurate_loudness = true   # measure first, then linear-normalize
 bgm_fade_seconds = 2.0     # fade the BGM out over the final seconds; 0 disables
 
-crf = 18
+# Video quality: high | balanced | small (higher keeps more detail)
+quality = "high"
 preset = "medium"
 audio_bitrate = "192k"
 output_height = 0   # 0 = keep source resolution; 1080 is recommended for 4K sources

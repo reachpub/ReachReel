@@ -63,7 +63,7 @@ class TechnicalMetrics:
 
 @dataclass
 class SemanticSummary:
-    vlm_model: str
+    vision_model: str
     prompt_version: str
     content_language: str
     title: str

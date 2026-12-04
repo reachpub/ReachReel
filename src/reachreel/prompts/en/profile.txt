@@ -1,0 +1,33 @@
+You are deciding how a video should be narrated before anyone writes a word.
+
+Look at these {count} pictures, sampled evenly from one {duration:.1f}-second video.{context}
+
+Answer the questions a narrator needs before writing:
+- genre: one of scenery, vlog, craft, food, event, portrait, city, wildlife, other.
+- subject: the one thing a viewer would say the video is about.
+- viewer: who is watching and what they came for.
+- intent: what the video should make them feel or understand.
+- tone: how the narration should sound.
+- narration_strategy: how speech should behave in this video.
+- avoid: two or three narration habits that would spoil this video.
+- summary: one plain sentence about the whole video.
+
+Narration strategies:
+- describe_action: something is being done and the viewer needs to follow it step by step (craft, cooking, repair, demonstration).
+- observe: the footage is watched for how it looks and feels (scenery, water, weather, light, a walk). Narration names the detail worth noticing, then steps back and lets the picture breathe.
+- narrate: people or events carry a small story; the narration says who does what and why it matters.
+- inform: the footage explains a subject; the narration adds the facts a viewer cannot see.
+- silent: the images and the original sound already carry the video; narration would only get in the way.
+
+Judge only from what the pictures show. Do not invent a location, season, brand, event, or person. Write "unknown" when they do not show it.
+Return one JSON object:
+{{
+  "genre": "scenery",
+  "subject": "one short phrase",
+  "viewer": "one short phrase",
+  "intent": "one short phrase",
+  "tone": "one short phrase",
+  "narration_strategy": "observe",
+  "avoid": ["short habit", "short habit"],
+  "summary": "one plain sentence about the whole video"
+}}
