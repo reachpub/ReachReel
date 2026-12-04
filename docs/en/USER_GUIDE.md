@@ -348,6 +348,8 @@ reachreel make <source> [options]
 | `--workspace DIR` | Configured root or `output` | Create a named job directory under this root |
 | `-y`, `--yes` | Off | Skip confirmation for the default output directory |
 | `--config FILE` | Installation settings for a new job | Choose a TOML file with settings for this run |
+| `--source-root DIR` | Source root saved in selection | New location of the original footage for a saved selection (saved selection only) |
+| `--keep-clips IDS` | All selected entries | Clip IDs checked on the review page to produce (saved selection only) |
 | `--language LANG` | Unset | Set the interface, narration, subtitles, and voiceover together with `zh` or `en` |
 | `--ui-language LANG` | Language preference or system language | Set the interface separately with `zh`, `zh-CN`, or `en` |
 | `--content-language LANG` | `zh` | Set the script and subtitles separately with `zh` or `en` |
@@ -369,8 +371,8 @@ reachreel make <source> [options]
 | `--shot-sensitivity X` | `0.32` | How eagerly the video is split into shots; a lower value cuts more often |
 | `--narration-style TEXT` | Built-in | How to narrate the video, including perspective, tone, and focus |
 | `--narration-preset NAME` | `oral` | A ready-made style, such as `casual` or `documentary` |
-| `--video-context TEXT` | Empty | What to know about the video, including location, people, and what they did or said |
-| `--prepare-post` | Off | Prepare a cover, title options, and a description after the selected stages |
+| `--video-context TEXT` | Empty | What to know about the video, including location, people, and what they did or said (applies to every clip in a batch) |
+| `--prepare-post` | Off | Prepare a cover, title options, and a description after the selected stages (single video or job folder only) |
 | `--narration-amount X` | `0.62` | Choose how much narration to write. A smaller value gives less narration. Range 0.2–1.0 |
 | `--max-speedup X` | `1.32` | Maximum speedup allowed when narration runs too long |
 | `--subtitle-timing MODE` | `speech` | `speech` matches subtitles to the spoken narration. `segments` uses the saved voiceover timings |
@@ -389,12 +391,12 @@ reachreel make <source> [options]
 | `--subtitle-margin-right N` | `50` | Right safe margin (output pixels) |
 | `--skip-video-check` | Off | Skip the finished video check |
 | `--fail-on-warning` | Off | Return exit code 1 if the video check reports a warning |
-| `--only STAGES` | All | Run only the specified stages, comma-separated, e.g. `analyze,script` |
+| `--only STAGES` | All | Run only the specified stages, comma-separated, e.g. `analyze,script` (single video or job folder only) |
 | `--dry-run` | Off | Only print the stages that would run and their cache status; do not call models or write files |
-| `--review-script` | Off | Stop after the script stage and write `script.md` for review |
+| `--review-script` | Off | Stop after the script stage and write `script.md` for review (single video or job folder only) |
 | `--json` | Off | Print a machine-readable JSON plan (`--dry-run`) or execution summary (including `workdir`, artifacts, QA report, and `next_command`) to stdout |
-| `--rebuild` | Off | Regenerate the selected stages and bypass work directory and shared cache reads |
-| `--redo-scenes-and-script` | Off | Detect scenes and write the script again. Cached analysis and voiceover can still be reused |
+| `--rebuild` | Off | Regenerate the selected stages and bypass work directory and shared cache reads (single video or job folder only) |
+| `--redo-scenes-and-script` | Off | Detect scenes and write the script again. Cached analysis and voiceover can still be reused (single video or job folder only) |
 | `--verbose` | Off | Debug logging |
 | `-q`, `--quiet` | Off | Hide routine progress logs and keep warnings, errors, and results |
 
@@ -403,6 +405,12 @@ reachreel make <source> [options]
 [Mixing and background music](BGM.md) · [Advanced voiceover settings](CONFIGURATION.md#advanced-voiceover)
 
 A video file makes one finished video. A folder makes one video per source file. A saved selection makes one video per selected clip, keeping its selected bounds. An existing job folder continues that job. The installation workspace determines where new jobs are saved. Use `--workspace DIR` to choose another location for this invocation.
+
+Option scope:
+
+- **Single video or existing job folder only**: `--only`, `--review-script`, `--prepare-post`, `--rebuild`, and `--redo-scenes-and-script`. Passing these with a folder or saved selection returns an error. To review or rerun stages for one clip from a batch, point `reachreel make` at its job directory under `<batch_dir>/jobs/`.
+- **Saved selection only**: `--source-root` and `--keep-clips`.
+- **Whole-batch options**: language, script/style, voiceover, subtitles, background music/mix, vision analysis, video output, and video-check options apply to every clip when `<source>` is a folder or saved selection. Options such as `--video-context` and `--background-music FILE` are best used on a batch only when all clips share the same context or music track.
 
 Repeating `make` with the same original and production settings reuses the job. Pass the existing job folder directly after editing the script or to continue a job made earlier. `make` runs only the missing or stale stages. In the examples below, `output/xxx` stands for an existing job folder.
 
@@ -764,6 +772,7 @@ Each clip gets its own narrated MP4. The command prints the video paths and the 
 
 - When you pass a folder, ReachReel also searches its subfolders and skips symbolic links and existing ReachReel job folders. If the drive for a saved selection moved, add `--source-root /Volumes/TravelSSD/Trip` to relink the originals by fingerprint.
 - Use `--config FILE` to choose another settings file, or set options for the whole batch with flags such as `--language en`, `--voice`, `--subtitle-mode selectable`, and `--no-background-music`. Run `.venv/bin/reachreel make --help` for all options. Use `--workspace DIR` to choose the workspace for this run.
+- Production options such as `--video-context` or `--background-music FILE` apply to every clip in the batch. Single-job workflow flags (`--only`, `--review-script`, `--prepare-post`, `--rebuild`, and `--redo-scenes-and-script`) cannot be used on a folder or saved selection; to review the script or rerun stages for one clip, run `reachreel make` on its individual job directory under `<batch_dir>/jobs/`.
 - The batch report lists each job's `workdir`, finished MP4 path in `output`, quality-check summary, and any error. If the automatic evidence check leaves a clip without a narration, the report marks it `no_grounded_narration`. The MP4s are stored in their separate job folders under `jobs/`. You can open them together with `reachreel studio --workspace <batch_dir>/jobs --open`.
 - If a clip fails, the batch continues with the other clips and returns exit code 1. Use the report to locate the job and fix its input or settings, then rerun the same batch command. Current results are reused and missing or outdated stages are picked up from each job. Changing shared production settings creates separate jobs and keeps the earlier results on disk. Use `--fail-on-warning` to treat quality warnings as failures, or `--json` for the report on stdout.
 
@@ -771,7 +780,7 @@ Each clip gets its own narrated MP4. The command prints the video paths and the 
 
 ### 7.13 `reachreel run`
 
-Use this when you want ReachReel to scan a folder, pick the best eligible take from each duplicate group, and produce those clips in one step.
+Use this when you want ReachReel to scan a folder, pick the best eligible take from each duplicate group, and produce those clips automatically using your saved settings.
 
 ```text
 reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [--top N]
@@ -781,7 +790,7 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 .venv/bin/reachreel run videos
 ```
 
-Use `--dry-run` to preview the steps and catalog location. To review the selection before producing it, follow [Pick, review, then produce](#batch-production).
+`run` accepts a source video folder only; use `reachreel make` for a single video or an existing job folder. To keep the one-step command focused, `run` exposes picking options (`--basic`, `--theme`, `--preset`, `--top`) alongside language, workspace, cache, and video-check flags. To customize voiceover, subtitles, background music, vision analysis, or video output settings, pass `--config FILE` or follow [Pick, review, then produce](#batch-production) (`scan` -> `pick` -> `make`). Use `--dry-run` to preview the steps and catalog location.
 
 ## 8. Output directory
 

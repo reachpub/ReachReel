@@ -1,6 +1,7 @@
 """Unit tests for CLI UX, JSON purity, portable workdirs, resume, voices, and export."""
 from __future__ import annotations
 
+import argparse
 import io
 import json
 import tempfile
@@ -23,7 +24,7 @@ from reachreel.core.util import (
     pad_display,
 )
 from reachreel.domain.models import NarrationSegment, Scene, VideoInfo
-from reachreel.i18n import current_language
+from reachreel.i18n import current_language, set_language
 from reachreel.languages import resolve_tts_language
 from reachreel.media.edit_export import _timeline, _write_fcpxml, _write_xmeml
 from reachreel.media.scenes import save_scenes
@@ -949,6 +950,33 @@ class VoicesDryRunAndExportTests(unittest.TestCase):
             self.assertEqual([c.get("audioRole") for c in connected], ["dialogue", "music", "effects"])
             fcp_markers = froot.findall(".//spine/asset-clip/marker")
             self.assertEqual(len(fcp_markers), 2)
+
+    def test_make_and_run_help_document_single_job_and_batch_option_scopes(self) -> None:
+        previous = current_language()
+        self.addCleanup(set_language, previous)
+        set_language("en")
+        parser = build_parser()
+        subparsers = next(
+            action for action in parser._actions if isinstance(action, argparse._SubParsersAction)
+        )
+        make_parser = subparsers.choices["make"]
+        groups = {
+            group.title: {opt for action in group._group_actions for opt in action.option_strings}
+            for group in make_parser._action_groups
+        }
+        self.assertEqual(
+            groups["Single-video / job options"],
+            {"--review-script", "--prepare-post", "--only", "--rebuild", "--redo-scenes-and-script"},
+        )
+        self.assertEqual(
+            groups["Saved selection options"],
+            {"--source-root", "--keep-clips"},
+        )
+        make_help = " ".join(make_parser.format_help().split())
+        self.assertIn("apply to every clip in the batch", make_help)
+
+        run_help = " ".join(subparsers.choices["run"].format_help().split())
+        self.assertIn("pass --config or run scan -> pick -> make", run_help)
 
 
 if __name__ == "__main__":

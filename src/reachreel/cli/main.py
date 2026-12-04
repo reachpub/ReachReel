@@ -497,15 +497,17 @@ def build_parser() -> argparse.ArgumentParser:
         target.add_argument("--loudness", type=float, default=None, help=t("cli.loudness"))
 
     # ---- make ----
-    make = sub.add_parser("make", help=t("cli.make"), description=t("cli.make"))
+    make = sub.add_parser("make", help=t("cli.make"), description=t("cli.make_description"))
     make.add_argument("video", type=Path, metavar="SOURCE", help=t("cli.make_source"))
 
     make_general = make.add_argument_group(t("cli.group_general"))
     make_general.add_argument("--config", help=t("cli.config"))
-    make_general.add_argument("--source-root", type=Path, help=t("batch.source_root"))
-    make_general.add_argument("--keep-clips", metavar="IDS", help=t("batch.keep_clips"))
     _add_output_flags(make_general)
     _add_global_flags(make_general, "make")
+
+    make_selection = make.add_argument_group(t("cli.group_selection"), description=t("cli.group_selection_desc"))
+    make_selection.add_argument("--source-root", type=Path, help=t("batch.source_root"))
+    make_selection.add_argument("--keep-clips", metavar="IDS", help=t("batch.keep_clips"))
 
     make_script = make.add_argument_group(t("cli.group_script"))
     add_script_options(make_script)
@@ -532,21 +534,23 @@ def build_parser() -> argparse.ArgumentParser:
     make_video.add_argument("--quality", choices=QUALITY_PRESETS, default=None, help=t("cli.video_quality"))
 
     make_exec = make.add_argument_group(t("cli.group_execution"))
-    make_exec.add_argument("--review-script", action="store_true", help=t("cli.review_script"))
-    make_exec.add_argument("--prepare-post", action="store_true", help=t("cli.prepare_post_flag"))
-    make_exec.add_argument("--only", default=None, help=t("cli.only"))
     make_exec.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
-    make_exec.add_argument("--rebuild", action="store_true", help=t("cli.rebuild"))
-    make_exec.add_argument("--redo-scenes-and-script", action="store_true", help=t("cli.redo_scenes_and_script"))
     make_exec.add_argument("--skip-video-check", action="store_true", help=t("cli.skip_video_check"))
     make_exec.add_argument("--fail-on-warning", action="store_true", help=t("cli.fail_on_warning"))
     make_exec.add_argument("--json", action="store_true", help=t("cli.json"))
+
+    make_single = make.add_argument_group(t("cli.group_single_job"), description=t("cli.group_single_job_desc"))
+    make_single.add_argument("--review-script", action="store_true", help=t("cli.review_script"))
+    make_single.add_argument("--prepare-post", action="store_true", help=t("cli.prepare_post_flag"))
+    make_single.add_argument("--only", default=None, help=t("cli.only"))
+    make_single.add_argument("--rebuild", action="store_true", help=t("cli.rebuild"))
+    make_single.add_argument("--redo-scenes-and-script", action="store_true", help=t("cli.redo_scenes_and_script"))
     add_advanced_voice_options(make.add_argument_group(t("cli.group_voice_advanced")))
 
     make.set_defaults(subtitle_timing=None)
 
     # ---- run ----
-    auto = sub.add_parser("run", help=t("cli.run"), description=t("cli.run"))
+    auto = sub.add_parser("run", help=t("cli.run"), description=t("cli.run_description"))
     auto.add_argument("video", type=Path, metavar="SOURCE_VIDEO_FOLDER", help=t("catalog.source_dir"))
     auto.add_argument("--config", help=t("cli.config"))
     _add_output_flags(auto)

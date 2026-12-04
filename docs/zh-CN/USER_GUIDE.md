@@ -350,6 +350,8 @@ reachreel make <source> [options]
 | `--workspace DIR` | 配置值或 `output` | 在此父目录下创建自动命名的工作目录 |
 | `-y`、`--yes` | 关 | 跳过默认输出目录的确认 |
 | `--config FILE` | 新任务使用安装设置 | 为本次运行指定 TOML 配置文件 |
+| `--source-root DIR` | 选片记录的原路径 | 为已保存的选片结果指定原片的新位置（仅选片文件） |
+| `--keep-clips IDS` | 全部入选条目 | 只制作审片页勾选的片段编号（仅选片文件） |
 | `--language LANG` | 未设 | 用 `zh` 或 `en` 一起设置界面、旁白、字幕和配音 |
 | `--ui-language LANG` | 语言设置或系统语言 | 用 `zh`、`zh-CN` 或 `en` 单独设置界面 |
 | `--content-language LANG` | `zh` | 用 `zh` 或 `en` 单独设置旁白稿和字幕 |
@@ -371,8 +373,8 @@ reachreel make <source> [options]
 | `--shot-sensitivity X` | `0.32` | 镜头切分灵敏度；调小切得更碎，调大切得更少 |
 | `--narration-style TEXT` | 内置 | 旁白怎么讲，包括叙述视角、口吻和重点 |
 | `--narration-preset NAME` | `oral` | 预设旁白口吻，例如 `casual` 轻松随拍，`documentary` 纪录片 |
-| `--video-context TEXT` | 空 | 视频背景，包括拍摄地、人物以及他们做过或说过的事 |
-| `--prepare-post` | 关 | 选定阶段结束后准备封面、备选标题和简介 |
+| `--video-context TEXT` | 空 | 视频背景，包括拍摄地、人物以及他们做过或说过的事（批量模式下会套用到整批每条视频） |
+| `--prepare-post` | 关 | 选定阶段结束后准备封面、备选标题和简介（仅单视频或已有任务目录） |
 | `--narration-amount X` | `0.62` | 调整旁白多少。范围 0.2–1.0，值越小旁白越少 |
 | `--max-speedup X` | `1.32` | 旁白过长时允许的最大加速 |
 | `--subtitle-timing MODE` | `speech` | `speech` 按配音的实际说话时间对齐字幕，`segments` 使用已有的配音分段时间 |
@@ -391,12 +393,12 @@ reachreel make <source> [options]
 | `--subtitle-margin-right N` | `50` | 右侧安全边距（输出像素） |
 | `--skip-video-check` | 关 | 跳过成片检查 |
 | `--fail-on-warning` | 关 | 成片检查出现警告时也返回退出码 1 |
-| `--only STAGES` | 全部 | 只运行指定阶段，逗号分隔，如 `analyze,script` |
+| `--only STAGES` | 全部 | 只运行指定阶段，逗号分隔，如 `analyze,script`（仅单视频或已有任务目录） |
 | `--dry-run` | 关 | 只打印将要运行的阶段和缓存状态，不调用模型、不写文件 |
-| `--review-script` | 关 | 跑到脚本阶段停下，输出 `script.md` 供人工确认 |
+| `--review-script` | 关 | 跑到脚本阶段停下，输出 `script.md` 供人工确认（仅单视频或已有任务目录） |
 | `--json` | 关 | 向标准输出打印机器可读的 JSON 计划（`--dry-run`）或执行摘要（含 `workdir`、产物路径、QA 报告与 `next_command`） |
-| `--rebuild` | 关 | 重新生成选中的阶段，跳过工作目录缓存和共享缓存的读取 |
-| `--redo-scenes-and-script` | 关 | 重新划分镜头、重新写稿，可复用画面分析和配音缓存 |
+| `--rebuild` | 关 | 重新生成选中的阶段，跳过工作目录缓存和共享缓存的读取（仅单视频或已有任务目录） |
+| `--redo-scenes-and-script` | 关 | 重新划分镜头、重新写稿，可复用画面分析和配音缓存（仅单视频或已有任务目录） |
 | `--verbose` | 关 | 调试日志 |
 | `-q`、`--quiet` | 关 | 隐藏常规进度日志，保留警告、错误和结果 |
 
@@ -405,6 +407,12 @@ reachreel make <source> [options]
 [背景音乐和混音](BGM.md) · [进阶配音设置](CONFIGURATION.md#advanced-voiceover)
 
 传入原片文件就制作一条成片。传入源视频文件夹就逐条制作其中的视频。传入选片文件就按入选区间制作。传入已有任务目录就继续该任务。新任务保存在安装时选好的工作区，也可用 `--workspace DIR` 指定本次保存位置。
+
+参数适用范围：
+
+- **仅限单视频或已有任务目录**：`--only`、`--review-script`、`--prepare-post`、`--rebuild`、`--redo-scenes-and-script`。传给文件夹或选片文件时会直接报错。需要单独重跑或审稿时，请指向 `<batch_dir>/jobs/` 下的具体任务目录。
+- **仅限已保存的选片文件**：`--source-root`、`--keep-clips`。
+- **整批生效**：语言、文案与风格、配音、字幕、背景音乐与混音、画面分析、成片输出以及 QA 参数在传入文件夹或选片文件时都会应用到整批每一条视频。其中 `--video-context` 和 `--background-music FILE` 适合同一场拍摄或希望共用同一首配乐的批次；素材主题各不相同时建议留空。
 
 用同一个原片和相同制作设置重跑 `make` 时，会复用同一个任务。改完旁白或想继续已有任务时，也可直接传入任务目录。`make` 只补做缺失或已过期的步骤。下面的 `output/xxx` 代表已有任务目录。
 
@@ -767,6 +775,7 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 
 - 传入文件夹时，ReachReel 也会查找子文件夹里的视频，并跳过软链接和已有的 ReachReel 任务目录。选片所用的素材盘换了挂载位置时，加 `--source-root /Volumes/TravelSSD/Trip`，按内容指纹重新定位原片。
 - 用 `--config FILE` 指定另一份配置，也可用 `--language en`、`--voice`、`--subtitle-mode selectable` 或 `--no-background-music` 调整整批设置。用 `.venv/bin/reachreel make --help` 查看全部选项，用 `--workspace DIR` 选择本次的工作区。
+- 传入 `--video-context` 或 `--background-music FILE` 等整批制作参数时，会应用到该批次里的每一条视频。单任务流程控制参数（`--only`、`--review-script`、`--prepare-post`、`--rebuild`、`--redo-scenes-and-script`）不能直接用于整个文件夹或选片文件；如需对其中某一条单独审稿或重跑阶段，请直接把 `<batch_dir>/jobs/` 下对应的任务目录传给 `reachreel make`。
 - 批次报告逐条列出任务目录 `workdir`、成片路径 `output`、质检摘要及错误信息。若画面证据不足以生成旁白，该片段会标为 `no_grounded_narration`。MP4 保存在 `jobs/` 下各自的任务目录，可用 `reachreel studio --workspace <batch_dir>/jobs --open` 集中查看。
 - 某条失败后，批次继续制作其他条目，并以退出码 1 结束。根据报告定位任务，修好素材或任务设置后重跑同一条命令。当前有效的结果会复用，缺失或过期的阶段会按任务续跑。修改整批制作设置会创建另一组任务，已有结果仍保留在磁盘上。用 `--fail-on-warning` 将质检警告判为失败，或加 `--json` 将报告输出到 stdout。
 
@@ -774,7 +783,7 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 
 ### 7.13 `reachreel run`
 
-想让 ReachReel 一步完成扫描、挑片和制作时，用 `run`。它会从每组重复镜头里选出符合条件的最佳一条，再逐条出片。
+想让 ReachReel 一步完成扫描、挑片和制作时，用 `run`。它会从每组重复镜头里选出符合条件的最佳一条，并按已保存的设置自动逐条出片。
 
 ```text
 reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [--top N]
@@ -784,7 +793,7 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 .venv/bin/reachreel run videos
 ```
 
-用 `--dry-run` 可预览执行步骤和索引保存位置。要在制作前确认保留哪些片段，请走[先挑片，再审片和制作](#batch-production)的流程。
+`run` 只接受源视频文件夹；制作单个视频或继续已有任务请用 `reachreel make`。为保持一键命令简洁，`run` 只提供挑片参数（`--basic`、`--theme`、`--preset`、`--top`）、语言、工作区、缓存与成片检查开关；如需自定义配音、字幕、背景音乐、画面分析或分辨率等制作参数，请用 `--config FILE` 指定配置文件，或改走[先挑片，再审片和制作](#batch-production)（`scan` -> `pick` -> `make`）流程。用 `--dry-run` 可预览执行步骤和索引保存位置。
 
 ## 8. 输出目录
 
