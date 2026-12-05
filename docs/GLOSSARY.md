@@ -113,7 +113,15 @@
 |---|---|---|
 | backend / engine | 引擎 | `engines/`；区分 backend（推理后端）与 provider（服务商） |
 | provider | provider | 不译「提供者」「服务商」（首次可注） |
-| capability | 能力 | — |
+| capability | 能力 | An application operation with a callable contract / 具有调用契约的应用操作 |
+| capability runtime | 能力运行时 | Registers, validates and dispatches capabilities / 注册、校验和分派能力 |
+| microkernel | 微内核 | The embedded `apcore` runtime, not the media pipeline / 指嵌入式 `apcore` 运行时，不是媒体流水线 |
+| extension point | 扩展点 | A versioned host contract implemented by an extension / 由扩展实现的带版本宿主契约 |
+| extension source | 扩展源 | Catalog identity and download location, verified under a configured trust root / 由已配置信任根校验的目录身份与下载位置 |
+| update channel | 更新通道 | Selects a stream of signed releases / 选择签名发布序列 |
+| activation mode | 激活方式 | When an installed release takes effect / 已安装版本何时生效 |
+| hot update | 热更新 | Activate for newly admitted jobs without restarting the app / 不重启应用，只对新接收的任务生效 |
+| preflight | 调用预检 | Validation before dispatch; not a business preview / 调用前校验，不等同于业务预览 |
 | registry | 注册表 | 引擎注册表 |
 | local-first | 本地优先 | — |
 | remote mode | 远程模式 | — |

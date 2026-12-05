@@ -29,6 +29,8 @@ Language policy / 语言策略: **all documentation is bilingual.**
 | Development / 开发文档 | [zh-CN/DEVELOPMENT.md](zh-CN/DEVELOPMENT.md) | [en/DEVELOPMENT.md](en/DEVELOPMENT.md) |
 | Video analysis and cutting / 视频分析与裁剪 | [zh-CN/VIDEO_ANALYSIS_AND_CUTTING.md](zh-CN/VIDEO_ANALYSIS_AND_CUTTING.md) | [en/VIDEO_ANALYSIS_AND_CUTTING.md](en/VIDEO_ANALYSIS_AND_CUTTING.md) |
 | Media catalog and selection / 素材整理与挑片 | [zh-CN/MEDIA_CATALOG_AND_SELECTION.md](zh-CN/MEDIA_CATALOG_AND_SELECTION.md) | [en/MEDIA_CATALOG_AND_SELECTION.md](en/MEDIA_CATALOG_AND_SELECTION.md) |
+| Capability runtime / 能力运行时 | [zh-CN/CAPABILITY_RUNTIME.md](zh-CN/CAPABILITY_RUNTIME.md) | [en/CAPABILITY_RUNTIME.md](en/CAPABILITY_RUNTIME.md) |
+| Extensions and distribution / 扩展与分发 | [zh-CN/EXTENSIONS_AND_DISTRIBUTION.md](zh-CN/EXTENSIONS_AND_DISTRIBUTION.md) | [en/EXTENSIONS_AND_DISTRIBUTION.md](en/EXTENSIONS_AND_DISTRIBUTION.md) |
 | Desktop and multi-frontend architecture / 桌面版与多前端架构 | [zh-CN/DESKTOP_ARCHITECTURE.md](zh-CN/DESKTOP_ARCHITECTURE.md) | [en/DESKTOP_ARCHITECTURE.md](en/DESKTOP_ARCHITECTURE.md) |
 | Localization / 多语言与本地化 | [zh-CN/LOCALIZATION.md](zh-CN/LOCALIZATION.md) | [en/LOCALIZATION.md](en/LOCALIZATION.md) |
 | Language and voice specification / 语言与音色规范 | [zh-CN/LANGUAGES.md](zh-CN/LANGUAGES.md) | [en/LANGUAGES.md](en/LANGUAGES.md) |
@@ -73,6 +75,8 @@ docs/
     DEVELOPMENT.md
     VIDEO_ANALYSIS_AND_CUTTING.md
     MEDIA_CATALOG_AND_SELECTION.md
+    CAPABILITY_RUNTIME.md
+    EXTENSIONS_AND_DISTRIBUTION.md
     DESKTOP_ARCHITECTURE.md
     LOCALIZATION.md
     ROADMAP.md
@@ -83,6 +87,8 @@ docs/
     DEVELOPMENT.md
     VIDEO_ANALYSIS_AND_CUTTING.md
     MEDIA_CATALOG_AND_SELECTION.md
+    CAPABILITY_RUNTIME.md
+    EXTENSIONS_AND_DISTRIBUTION.md
     DESKTOP_ARCHITECTURE.md
     LOCALIZATION.md
     ROADMAP.md

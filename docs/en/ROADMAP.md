@@ -14,6 +14,8 @@ This document answers two questions:
 
 ## 0. Current status
 
+**Next architecture milestone (proposed):** preserve and verify the local narration workflow while migrating the CLI and Studio to a shared Python capability runtime. See [Capability runtime](CAPABILITY_RUNTIME.md) for the migration sequence and release gates. New production workflows follow this milestone; the runtime does not replace the video engine.
+
 Already working reliably:
 
 - local scene detection + frame extraction;
@@ -196,7 +198,7 @@ See [LOCALIZATION.md §4](LOCALIZATION.md) (split table / migration steps / bann
 - pronunciation dictionary for polyphonic characters/proper nouns;
 - more natural pauses at sentence ends;
 
-**Goal**: Chinese naturalness clearly better than Kokoro, close to commercial narration.
+**Goal**: Chinese naturalness clearly better than Kokoro, natural enough for a finished narration track.
 
 ### P1-2 VLM scene understanding upgrade
 
@@ -270,7 +272,7 @@ See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the three-
 
 - Windows / Linux;
 - CUDA / ROCm / CPU backends;
-- non-Apple TTS: Piper, Kokoro ONNX, Edge-TTS (optional cloud);
+- non-Apple TTS: Piper and Kokoro ONNX;
 - non-Apple VLM: cross-platform Ollama is enough, but needs testing.
 
 ### P2-2 Graphical interface
@@ -295,18 +297,13 @@ Do not use Gradio/Streamlit, and do not build a timeline editor.
 - Docker (CPU/GPU);
 - model download manager (Kokoro/Whisper/Ollama).
 
-### P2-4 Provider plugins
+### P2-4 Extensions and trusted distribution
 
-- `providers/` directory;
-- VLM / LLM / TTS / ASR / Renderer interfaces;
-- entry points plugin;
-- config schema validation;
-- third-party provider example.
+See [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md). Validate a versioned analyzer with the local production workflow first. Signed packs can be tested locally; remote catalogs and automatic updates are later milestones, not prerequisites for the core release. Executable third-party packages and private-project protection have separate release gates.
 
-### P2-5 Publishing integration
+### P2-5 Delivery and editing handoff
 
 - export to Jianying/CapCut drafts;
-- publish directly to YouTube/Bilibili/Douyin (requires user authorization);
 - Done. Draft title options and a description with `reachreel prepare-post` or `make --prepare-post`.
 - generate tags and a photo album from selected stills.
 
@@ -321,7 +318,6 @@ These would significantly increase complexity with little current payoff:
 - local music generation models (slow, unstable quality; CC0 BGM is more reliable);
 - lip sync / digital humans;
 - a full non-linear editing timeline;
-- cloud rendering/cloud TTS (violates "local-first");
 - training our own video generation models.
 
 ---

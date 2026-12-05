@@ -22,8 +22,7 @@ These point to a product shape that is a **pipeline/factory**, not an editing su
 |---|---|---|
 | Timeline editor for narrated videos | ❌ | Head-on competition with CapCut/Descript; UI investment is a bottomless pit |
 | **Local batch narration factory** | ✅ | Unattended, resumable, quality gates, privacy never leaves the machine |
-| Cloud SaaS | ❌ | Its only advantage is "footage never leaves the machine"; going cloud destroys itself |
-| Local node + remote interface | ✅ (v3) | Keeps local compute and privacy while gaining multi-device/multi-user |
+| Local render node + LAN interface | Proposed | The desktop node runs jobs; another device on the same network can review them if access is enabled. |
 
 **The core interaction is just one thing: review the script → rerun locally.**
 
@@ -61,8 +60,8 @@ The only benefits of a native GUI (system integration, drag-and-drop, notificati
 1. **The server is the only entry point.** The CLI and the panel share the same `Pipeline` / `JobRunner` call layer; do not write two sets of logic.
 2. **Disk is the truth.** Job state comes from `manifest.json` and `events.jsonl`, not from in-memory objects. After a process restart, scan `output/` to rebuild the job list.
 3. **Single-worker serial queue.** MLX/Ollama saturate memory; job-level concurrency only leads to OOM. Concurrency happens only inside a job (`vision_workers`).
-4. **Local-first, pluggable engines.** MLX is "one of the acceleration backends on arm64", not the only implementation; remote models are an optional fallback, not the main path.
-5. **The privacy boundary stays near the footage; the interaction boundary stays away from the machine.** Visual frames stay on the local machine; only text summaries/narration may go remote.
+4. **Local, interchangeable engines.** MLX is one acceleration backend on arm64. Other platforms need compatible local backends.
+5. **Keep production on the desktop node.** Any future LAN review is an explicitly enabled client connection, not a change to where inference or rendering runs.
 6. **Stage-level actions must correspond one-to-one.** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`.
 
 ---
@@ -326,99 +325,36 @@ TTS already synthesizes incrementally by text (`tts/*.wav` named by text hash), 
 
 ---
 
-## 8. Engine abstraction (cross-platform + remote)
+## 8. Local engine abstraction
 
 ### 8.1 Current state and goal
 
 Currently `mlx-audio` / `mlx-whisper` are Apple Silicon exclusive. But the code boundaries are already good:
 
-- `vlm.py` uses `POST {base_url}/v1/chat/completions` + Bearer → **already an OpenAI-compatible protocol**; changing `base_url`/`api_key` is enough to call a remote service.
+- `vlm.py` calls the local Ollama HTTP interface. Keep protocol handling in the adapter.
 - `tts.py:67` and `subtitles.py:297` both use **lazy imports inside functions**, so they are naturally replaceable.
 - `misaki[zh]` (Chinese G2P) is pure Python and cross-platform → replacing TTS only requires replacing the vocoder inference backend.
 
-### 8.2 Four interfaces
+### 8.2 Engine interfaces
 
-```python
-# src/reachreel/engines/base.py
-class VisionLLM(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def describe(self, images: list[Path], prompt: str) -> str: ...
-
-class TextLLM(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def chat(self, messages: list[dict], **kw) -> str: ...
-
-class TTS(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def synthesize(self, text: str, voice: str, speed: float) -> tuple[bytes, int]: ...  # (PCM, sample_rate)
-
-class ASR(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def spans(self, wav: Path, language: str) -> list[Span]: ...   # speech boundaries only
-```
+Keep vision, text generation, speech synthesis and speech alignment behind distinct adapter interfaces. The desktop panel selects validated local presets and displays availability. [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md) owns proposed adapter contracts and the local provider pilot; the panel does not define a separate adapter API.
 
 ### 8.3 Engine matrix
 
-| Capability | macOS arm64 | Windows / Linux | Remote |
-|---|---|---|---|
-| VLM | Ollama `qwen3-vl` (current) | Ollama / LM Studio / llama.cpp | Any OpenAI-compatible (Qwen-VL, Gemini, OpenAI) |
-| LLM | Ollama `qwen3` (current) | Same as above | Any OpenAI-compatible |
-| TTS | `kokoro-mlx` (current) | `kokoro-onnx` (runs on CPU, G2P reuses misaki) | OpenAI `tts-1`, DashScope CosyVoice, MiniMax |
-| ASR | `mlx-whisper` (current) | `faster-whisper` (CTranslate2 int8, CPU is enough) | OpenAI Whisper, Groq |
-| `say` | macOS only (kept as a fallback) | — | — |
+| Capability | macOS arm64 | Windows / Linux candidates |
+|---|---|---|
+| VLM | Ollama `qwen3-vl` (current) | Local Ollama or llama.cpp |
+| LLM | Ollama `qwen3` (current) | Local Ollama or llama.cpp |
+| TTS | `kokoro-mlx` (current); `say` as a fallback | `kokoro-onnx` |
+| ASR | `mlx-whisper` (current) | `faster-whisper` |
 
-**Recommended fallback combinations** (the panel exposes only two switches; don't make users configure 4 backends):
+### 8.4 Configuration
 
-```text
-Default "fully local"   VLM local · LLM local · TTS local · ASR local
-"Light remote"          VLM local (frames never leave the machine) · LLM remote · TTS local/remote · ASR local
-```
+Reuse the shipped settings and precedence in [Configuration](CONFIGURATION.md), including `ollama_url`, `vision_model`, `llm_model`, `tts_engine` and `subtitle_model`. Do not expose settings that the installed engine does not support. If a required local engine is unavailable, show remediation instead of silently switching.
 
-> Moving only the "write the script" step to remote is the best trade-off between privacy and compute: only scene summary text is uploaded, not frames.
+### 8.5 Cache keys
 
-### 8.4 Configuration groups
-
-```toml
-[vlm]
-provider = "ollama"          # ollama | openai
-base_url = "http://localhost:11434"
-model    = "qwen3-vl:8b-instruct"
-api_key_env = "REACHREEL_VLM_KEY"
-
-[llm]
-provider = "openai"
-base_url = "https://dashscope.aliyuncs.com/compatible-mode"
-model    = "qwen3-max"
-api_key_env = "DASHSCOPE_API_KEY"
-
-[tts]
-provider = "kokoro-mlx"      # kokoro-mlx | kokoro-onnx | openai | say
-voice    = "zf_xiaoxiao"
-
-[asr]
-provider = "mlx-whisper"     # mlx-whisper | faster-whisper | openai
-model    = "mlx-community/whisper-large-v3-turbo"
-```
-
-Backward compatibility: the old flat keys (`ollama_url`, `vision_model`, `llm_model`, `tts_engine`, `subtitle_model`) remain valid; on load they are mapped to the new groups with unchanged precedence (defaults < toml < environment variables < CLI).
-
-**Secrets do not go into toml**: macOS Keychain (`security add-generic-password`), Windows DPAPI, Linux `secret-tool`; the fallback is the environment variable pointed to by `api_key_env`. The panel uses masked input.
-
-### 8.5 Cache keys must include provider
-
-The current key in `vlm.py`:
-
-```python
-settings_key = f"{model}|{PROMPT_VERSION}|{max_width}|{context}"
-```
-
-Local `qwen3` and remote `qwen3-max` would collide in the cache. Change to:
-
-```python
-settings_key = f"{provider}|{base_url_host}|{model}|{PROMPT_VERSION}|{max_width}|{context}"
-```
-
-The text hash keys for TTS/ASR work the same way: add `provider` and `voice`/`model`.
+The pipeline owns cache identity, not the desktop panel. A provider change invalidates only affected stages and their dependents; include the selected engine, model, voice or prompt version where they affect outputs. Use the same cache rules as CLI jobs.
 
 ### 8.6 doctor output
 
@@ -479,12 +415,12 @@ The panel is a local tool, not a public service. Hard constraints:
 | Dependencies | per-platform extras: MLX on mac, onnx + faster-whisper on Win/Linux |
 | FFmpeg | bundled (libass required on all three platforms), `FFMPEG_FULL` points to `<resources>/bin/ffmpeg` |
 | Fonts | bundled subsetted Chinese font (OFL) to guarantee consistent subtitle rendering on all three platforms |
-| Updates | Tauri updater; models and Ollama are not in the installer and are downloaded on first run |
+| Updates | Early desktop builds use the release installer. An in-app updater is a later milestone, subject to the release and consent gates in [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md). Model and Ollama installation remain separate. |
 
 Size targets (after removing torch): macOS arm64 **450–600 MB**, Windows x64 **550–700 MB**, Linux x64 **550–700 MB**.
 Do not bundle CUDA; GPU users install `onnxruntime-gpu` themselves.
 
-Signing: macOS uses Developer ID + `notarytool` (requires the `com.apple.security.cs.allow-jit` and `com.apple.security.cs.disable-library-validation` entitlements); Windows uses Authenticode or Azure Trusted Signing; Linux publishes AppImage + checksum.
+Signing: macOS uses Developer ID + `notarytool` (requires the `com.apple.security.cs.allow-jit` and `com.apple.security.cs.disable-library-validation` entitlements); Windows uses Authenticode; Linux publishes AppImage + checksum.
 **No App Store** (GPL FFmpeg, external Ollama, runtime model downloads).
 
 ---
@@ -505,7 +441,7 @@ Estimate: backend 800–1200 lines, frontend 1500–2500 lines, **about 2 weeks*
 
 ### Don't
 
-Timeline editing, multi-track audio, transition effects, media cloud drive, account systems, App Store, Windows GPU, multi-machine distribution, Gradio/Streamlit-style single-page forms.
+Timeline editing, multi-track audio, transition effects, account systems, App Store, Windows GPU, multi-machine distribution, Gradio/Streamlit-style single-page forms.
 
 **Do not use Gradio/Streamlit**: fast to start, but it locks you into a "single-page form" and makes the review loop, queue, and reconnect impossible.
 
@@ -525,7 +461,7 @@ v3 (~3 months)  Render node mode: always-on Mac mini, LAN multi-user access;
                 project manager reviews + editors receive only the final cut; external HTTP API / Webhook
 ```
 
-v3 is not "going cloud" but "local node + remote interface": compute and footage stay on the local machine, and interaction extends to any device.
+A future LAN review interface would leave computation and project storage on the desktop node.
 
 ---
 
@@ -533,8 +469,7 @@ v3 is not "going cloud" but "local node + remote interface": compute and footage
 
 | Item | Recommendation | Status |
 |---|---|---|
-| Whether Windows GPU (CUDA) goes into the first release | No; CPU + remote first | Pending |
-| Which provider to document as the remote default | Only write "any OpenAI-compatible + custom base_url"; do not bind to a vendor | Pending |
+| Whether Windows GPU (CUDA) goes into the first release | Validate the local CPU path first | Pending |
 | Whether panel features are 100% aligned with the CLI | Aligned (same JSONL protocol) | Proposed to approve |
 | Definition of cross-platform | Design for "consistent experience on three platforms", accept "Win/Linux can produce a final cut" | Proposed to approve |
 | Whether v1 should first hand-write a minimal HTML page to validate the event stream | Yes; at most two days wasted, avoiding two weeks of rework | Proposed to approve |
@@ -559,14 +494,14 @@ v3 is not "going cloud" but "local node + remote interface": compute and footage
 11. `src/reachreel/cli/main.py` add `studio`, `make --emit-events`
 12. frontend four pages (first validate with a hand-written 200-line HTML page, then move to a framework)
 
-**P2 · Engines and remote (~2 weeks)**
-13. `engines/` four interfaces + registry (move MLX over as the default)
-14. remote provider + secret storage + cache key includes provider
+**P2 · Local engines**
+13. Reuse the shared adapter interfaces with MLX as the existing default
+14. Validate provider selection and cache identity for local model presets
 15. `faster-whisper` ASR (biggest payoff: immediate Win/Linux support)
 16. `kokoro-onnx` TTS
 
 **P3 · Packaging (~1 week)**
-17. Tauri shell, three-platform build scripts, signing and notarization, update channel
+17. Tauri shell, platform build scripts, signing and notarization; validate the release installer before adding an update channel
 
 ---
 
@@ -579,5 +514,5 @@ v3 is not "going cloud" but "local node + remote interface": compute and footage
 - [ ] Edit one narration segment on the review page → only `tts→render→qa` rerun, taking < 1 minute
 - [ ] After a service restart, `interrupted` jobs can be continued with one click (reusing caches)
 - [ ] All CLI command behavior is exactly the same as today (no GUI dependency, no HTTP dependency)
-- [ ] The panel shows a "local/remote · model name" badge for every stage
+- [ ] The panel shows the model name for each stage that uses one
 - [ ] When Ollama is not installed / a model is missing / FFmpeg is missing, the panel gives clickable remediation guidance instead of a stack trace

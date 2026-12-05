@@ -79,6 +79,8 @@ plugins:
             Engineering: 工程文档
             Development: 开发文档
             Desktop Architecture: 桌面版架构
+            Capability Runtime: 能力运行时
+            Extensions and Distribution: 扩展与分发
             Localization: 多语言与本地化
             Roadmap: 路线图
             Glossary: 术语表
@@ -93,6 +95,8 @@ nav:
   - Engineering:
       - Development: DEVELOPMENT.md
       - Desktop Architecture: DESKTOP_ARCHITECTURE.md
+      - Capability Runtime: CAPABILITY_RUNTIME.md
+      - Extensions and Distribution: EXTENSIONS_AND_DISTRIBUTION.md
       - Localization: LOCALIZATION.md
       - Roadmap: ROADMAP.md
       - Glossary: GLOSSARY.md

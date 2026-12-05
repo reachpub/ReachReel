@@ -14,6 +14,8 @@
 
 ## 0. 当前状态
 
+**下一项架构里程碑（拟议）：** 保持并验证本地旁白制作流程，同时让 CLI 和 Studio 迁移到共享的 Python 能力运行时。迁移顺序和发布门槛见[能力运行时](CAPABILITY_RUNTIME.md)。新的制作流程在此里程碑之后开展；能力运行时不替换视频引擎。
+
 已经能稳定跑通：
 
 - 本地镜头检测 + 抽帧；
@@ -196,7 +198,7 @@ Windows/桌面端待做：
 - 多音字/专有名词发音词典；
 - 句尾停顿更自然；
 
-**目标**：中文自然度明显超过 Kokoro，接近商业解说。
+**目标**：中文自然度明显超过 Kokoro，达到可直接用于成片的自然度。
 
 ### P1-2 VLM 看片升级
 
@@ -270,7 +272,7 @@ Windows/桌面端待做：
 
 - Windows / Linux；
 - CUDA / ROCm / CPU 后端；
-- 非 Apple TTS：Piper、Kokoro ONNX、Edge-TTS（可选云）；
+- 非 Apple TTS：Piper、Kokoro ONNX；
 - 非 Apple VLM：Ollama 跨平台即可，但要测试。
 
 ### P2-2 图形界面
@@ -295,18 +297,13 @@ Windows/桌面端待做：
 - Docker（CPU/GPU）；
 - 模型下载管理器（Kokoro/Whisper/Ollama）。
 
-### P2-4 Provider 插件化
+### P2-4 扩展与可信分发
 
-- `providers/` 目录；
-- VLM / LLM / TTS / ASR / Renderer 接口；
-- entry points 插件；
-- 配置 schema 校验；
-- 第三方 provider 示例。
+见[扩展与分发](EXTENSIONS_AND_DISTRIBUTION.md)。先用本地制作流程验证有版本的分析扩展点。签名包可先在本机验证；远程目录和自动更新是后期里程碑，不是核心发布的前置条件。第三方可执行包与私密项目保护有独立的发布门槛。
 
-### P2-5 发布集成
+### P2-5 交付和剪辑交接
 
 - 导出到剪映/CapCut 草稿；
-- 直接发布到 YouTube/B站/抖音（需用户授权）；
 - 已完成。通过 `reachreel prepare-post` 或 `make --prepare-post` 生成备选标题和简介。
 - 生成标签，并用精选静帧制作图集。
 
@@ -321,7 +318,6 @@ Windows/桌面端待做：
 - 本地音乐生成模型（速度慢、质量不稳定，BGM 用 CC0 更稳）；
 - 口型同步 / 数字人；
 - 完整非线编辑时间线；
-- 云渲染/云 TTS（违背“本地优先”）；
 - 自研视频生成模型。
 
 ---

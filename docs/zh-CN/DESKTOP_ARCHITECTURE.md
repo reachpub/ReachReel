@@ -22,8 +22,7 @@ ReachReel 的重心在代码里已经很清楚：`workdir + manifest.json + 缓�
 |---|---|---|
 | 解说版时间线编辑器 | ❌ | 与剪映/CapCut/Descript 正面竞争，UI 投入无底洞 |
 | **本地批量解说工厂** | ✅ | 无人值守、可恢复、质量闸门、隐私不出机器 |
-| 云 SaaS | ❌ | 唯一优势是「画面不出机器」，上云即自毁 |
-| 本地节点 + 远程界面 | ✅（v3） | 保住本地算力与隐私，同时获得多端/多人 |
+| 本地渲染节点 + 局域网界面 | 拟议 | 桌面节点运行任务；开启访问后，同一网络中的另一台设备可以审片。 |
 
 **核心交互只有一件事：审文案 → 局部重跑。**
 
@@ -61,8 +60,8 @@ iPad / 笔记本浏览器（在沙发上审文案、改一句、点重跑）
 1. **服务端是唯一入口。** CLI 与面板共享同一套 `Pipeline` / `JobRunner` 调用层，不各写一套逻辑。
 2. **磁盘即真相。** 任务状态来自 `manifest.json` 与 `events.jsonl`，不是内存里的对象。进程重启后扫描 `output/` 重建任务列表。
 3. **单 worker 串行队列。** MLX/Ollama 吃满内存，任务级并发只会 OOM。并发只发生在任务内部（`vision_workers`）。
-4. **本地优先，引擎可插拔。** MLX 是「arm64 上的加速后端之一」，不是唯一实现；远程模型是可选兜底，不是主路径。
-5. **隐私边界靠近素材，交互边界远离机器。** 画面帧留在本机；只有文字摘要/旁白允许走远程。
+4. **本地引擎可替换。** MLX 是 arm64 上的一种加速后端；其他平台需要可兼容的本地后端。
+5. **制作留在桌面节点。** 未来的局域网审片须显式开启，只增加客户端连接，不改变推理或渲染位置。
 6. **阶段级动作必须一一对应。** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`。
 
 ---
@@ -326,99 +325,36 @@ TTS 已按文本增量合成（`tts/*.wav` 以文本哈希命名），所以「�
 
 ---
 
-## 8. 引擎抽象（跨平台 + 远程）
+## 8. 本地引擎抽象
 
 ### 8.1 现状与目标
 
 当前 `mlx-audio` / `mlx-whisper` 是 Apple Silicon 独占。但代码边界已经很好：
 
-- `vlm.py` 走 `POST {base_url}/v1/chat/completions` + Bearer → **已经是 OpenAI 兼容协议**，换 `base_url`/`api_key` 就能调远程。
+- `vlm.py` 调用本地 Ollama HTTP 接口。协议处理留在适配器内。
 - `tts.py:67`、`subtitles.py:297` 都是**函数内延迟导入**，天然可替换。
 - `misaki[zh]`（中文 G2P）是纯 Python，跨平台可用 → 换 TTS 只需换声码器推理后端。
 
-### 8.2 四个接口
+### 8.2 引擎接口
 
-```python
-# src/reachreel/engines/base.py
-class VisionLLM(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def describe(self, images: list[Path], prompt: str) -> str: ...
-
-class TextLLM(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def chat(self, messages: list[dict], **kw) -> str: ...
-
-class TTS(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def synthesize(self, text: str, voice: str, speed: float) -> tuple[bytes, int]: ...  # (PCM, sample_rate)
-
-class ASR(Protocol):
-    name: str; location: Literal["local", "remote"]; available: bool
-    def spans(self, wav: Path, language: str) -> list[Span]: ...   # 只要语音边界
-```
+将视觉、文本生成、配音和语音对齐分别置于适配器接口之后。桌面面板选择经过校验的本地预设并显示可用状态。拟议的适配器契约和本地 provider 试点以[扩展与分发](EXTENSIONS_AND_DISTRIBUTION.md)为准，面板不另定义一套接口。
 
 ### 8.3 引擎矩阵
 
-| 能力 | macOS arm64 | Windows / Linux | 远程 |
-|---|---|---|---|
-| VLM | Ollama `qwen3-vl`（现有） | Ollama / LM Studio / llama.cpp | 任意 OpenAI 兼容（Qwen-VL、Gemini、OpenAI） |
-| LLM | Ollama `qwen3`（现有） | 同上 | 任意 OpenAI 兼容 |
-| TTS | `kokoro-mlx`（现有） | `kokoro-onnx`（CPU 可跑，G2P 复用 misaki） | OpenAI `tts-1`、DashScope CosyVoice、MiniMax |
-| ASR | `mlx-whisper`（现有） | `faster-whisper`（CTranslate2 int8，CPU 够用） | OpenAI Whisper、Groq |
-| `say` | macOS only（保留为兜底） | — | — |
+| 能力 | macOS arm64 | Windows / Linux 候选 |
+|---|---|---|
+| VLM | Ollama `qwen3-vl`（现有） | 本地 Ollama 或 llama.cpp |
+| LLM | Ollama `qwen3`（现有） | 本地 Ollama 或 llama.cpp |
+| TTS | `kokoro-mlx`（现有）；`say` 兜底 | `kokoro-onnx` |
+| ASR | `mlx-whisper`（现有） | `faster-whisper` |
 
-**推荐兜底组合**（面板只给两个开关，别让用户配 4 个后端）：
+### 8.4 配置
 
-```text
-默认「全本地」   VLM 本地 · LLM 本地 · TTS 本地 · ASR 本地
-「轻量远程」     VLM 本地（画面不出机器） · LLM 远程 · TTS 本地/远程 · ASR 本地
-```
+沿用[配置参考](CONFIGURATION.md)中已发布的选项与优先级，包括 `ollama_url`、`vision_model`、`llm_model`、`tts_engine` 和 `subtitle_model`。不展示已安装引擎不支持的设置。缺少所需本地引擎时显示修复指引，不悄悄切换。
 
-> 只把「写文案」这一步放到远程，是隐私与算力的最优折中：上传的只有场景摘要文字，不是画面。
+### 8.5 缓存键
 
-### 8.4 配置分组
-
-```toml
-[vlm]
-provider = "ollama"          # ollama | openai
-base_url = "http://localhost:11434"
-model    = "qwen3-vl:8b-instruct"
-api_key_env = "REACHREEL_VLM_KEY"
-
-[llm]
-provider = "openai"
-base_url = "https://dashscope.aliyuncs.com/compatible-mode"
-model    = "qwen3-max"
-api_key_env = "DASHSCOPE_API_KEY"
-
-[tts]
-provider = "kokoro-mlx"      # kokoro-mlx | kokoro-onnx | openai | say
-voice    = "zf_xiaoxiao"
-
-[asr]
-provider = "mlx-whisper"     # mlx-whisper | faster-whisper | openai
-model    = "mlx-community/whisper-large-v3-turbo"
-```
-
-向后兼容：旧的扁平键（`ollama_url`、`vision_model`、`llm_model`、`tts_engine`、`subtitle_model`）继续有效，加载时映射到新分组，优先级不变（默认值 < toml < 环境变量 < CLI）。
-
-**密钥不进 toml**：macOS Keychain（`security add-generic-password`）、Windows DPAPI、Linux `secret-tool`；退路是 `api_key_env` 指向的环境变量。面板用掩码输入。
-
-### 8.5 缓存键必须带 provider
-
-`vlm.py` 现有键：
-
-```python
-settings_key = f"{model}|{PROMPT_VERSION}|{max_width}|{context}"
-```
-
-本地 `qwen3` 与远程 `qwen3-max` 会撞缓存。改为：
-
-```python
-settings_key = f"{provider}|{base_url_host}|{model}|{PROMPT_VERSION}|{max_width}|{context}"
-```
-
-TTS/ASR 的文本哈希键同理，加入 `provider` 与 `voice`/`model`。
+缓存标识由流水线负责，不由桌面面板管理。改变 provider 只让受影响阶段和其依赖阶段失效；影响输出的引擎、模型、音色或提示词版本纳入缓存标识。与 CLI 任务共用缓存规则。
 
 ### 8.6 doctor 输出
 
@@ -479,12 +415,12 @@ reachreel doctor --json
 | 依赖 | 按平台 extras：mac 用 MLX，Win/Linux 用 onnx + faster-whisper |
 | FFmpeg | 自带（三平台都要 libass），`FFMPEG_FULL` 指向 `<resources>/bin/ffmpeg` |
 | 字体 | 自带子集化中文字体（OFL），保证三平台字幕渲染一致 |
-| 更新 | Tauri updater；模型与 Ollama 不进安装包，首次运行下载 |
+| 更新 | 早期桌面构建用发布安装包升级。应用内更新器放在后期，须通过[扩展与分发](EXTENSIONS_AND_DISTRIBUTION.md)的发布和用户授权门槛。模型与 Ollama 独立安装。 |
 
 体积目标（剔除 torch 后）：macOS arm64 **450–600 MB**，Windows x64 **550–700 MB**，Linux x64 **550–700 MB**。
 不打包 CUDA；GPU 用户自行安装 `onnxruntime-gpu`。
 
-签名：macOS 用 Developer ID + `notarytool`（需要 `com.apple.security.cs.allow-jit`、`com.apple.security.cs.disable-library-validation` 权限）；Windows 用 Authenticode 或 Azure Trusted Signing；Linux 发布 AppImage + 校验和。
+签名：macOS 用 Developer ID + `notarytool`（需要 `com.apple.security.cs.allow-jit`、`com.apple.security.cs.disable-library-validation` 权限）；Windows 用 Authenticode；Linux 发布 AppImage + 校验和。
 **不上 App Store**（GPL FFmpeg、Ollama 外挂、运行时下载模型）。
 
 ---
@@ -505,7 +441,7 @@ reachreel doctor --json
 
 ### 不做
 
-时间线编辑、多轨音频、转场特效、素材云盘、账号体系、App Store、Windows GPU、多机分布式、Gradio/Streamlit 式单页表单。
+时间线编辑、多轨音频、转场特效、账号体系、App Store、Windows GPU、多机分布式、Gradio/Streamlit 式单页表单。
 
 **不要用 Gradio/Streamlit**：起得快，但会锁死在「单页表单」里，审校循环、队列、断线重连都做不了。
 
@@ -525,7 +461,7 @@ v3（约 3 个月）渲染节点模式：Mac mini 常驻，局域网多人访问
               项目经理审稿 + 剪辑只收成片；对外 HTTP API / Webhook
 ```
 
-v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素材留在本机，交互延伸到任意设备。
+未来的局域网审片界面只扩展操作入口，计算和项目存储仍保留在桌面节点。
 
 ---
 
@@ -533,8 +469,7 @@ v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素�
 
 | 事项 | 建议 | 状态 |
 |---|---|---|
-| Windows GPU（CUDA）是否进第一版 | 不进，先 CPU + 远程 | 待定 |
-| 远程默认 provider 文档用哪家 | 只写「任意 OpenAI 兼容 + 自定义 base_url」，不绑厂商 | 待定 |
+| Windows GPU（CUDA）是否进第一版 | 先验证本地 CPU 路径 | 待定 |
 | 面板功能是否 100% 对齐 CLI | 对齐（走同一 JSONL 协议） | 建议通过 |
 | 跨平台定义 | 「三平台体验一致」设计、「Win/Linux 能出片」验收 | 建议通过 |
 | v1 是否先手写一个极简 HTML 验证事件流 | 是，最多浪费两天，避免两周返工 | 建议通过 |
@@ -559,14 +494,14 @@ v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素�
 11. `src/reachreel/cli/main.py` 加 `studio`、`make --emit-events`
 12. 前端四页（先手写 200 行 HTML 验证，再上框架）
 
-**P2 · 引擎与远程（约 2 周）**
-13. `engines/` 四接口 + registry（MLX 搬过去当默认）
-14. 远程 provider + 密钥存储 + 缓存键加 provider
+**P2 · 本地引擎**
+13. 复用共享适配器接口，保留 MLX 作为现有默认实现
+14. 验证本地模型预设的 provider 选择和缓存标识
 15. `faster-whisper` ASR（收益最大：Win/Linux 立即可用）
 16. `kokoro-onnx` TTS
 
 **P3 · 打包（约 1 周）**
-17. Tauri 壳、三平台构建脚本、签名公证、更新通道
+17. Tauri 壳、平台构建脚本、签名公证；先验证发布安装包，再增加更新通道
 
 ---
 
@@ -579,5 +514,5 @@ v3 不是「上云」，而是「本地节点 + 远程界面」：算力与素�
 - [ ] 审校页改一段旁白 → 只重跑 `tts→render→qa`，耗时 < 1 分钟
 - [ ] 服务重启后，`interrupted` 任务可一键继续（复用缓存）
 - [ ] 所有 CLI 命令行为与今天完全一致（无 GUI 依赖、无 HTTP 依赖）
-- [ ] 面板每个阶段显示「本地/远程 · 模型名」徽标
+- [ ] 面板为使用模型的阶段显示模型名称
 - [ ] 未装 Ollama / 缺模型 / 缺 FFmpeg 时，面板给出可点击的修复指引，而不是栈回溯

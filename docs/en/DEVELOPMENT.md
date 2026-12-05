@@ -12,13 +12,32 @@ ReachReel is not "yet another do-everything video editor" but a **readable, modi
 
 - every stage has explicit input/output files;
 - intermediate artifacts are reusable, and editing the script only reruns the affected stages;
-- fully local by default, with no cloud API;
+- run the default production workflow locally, without an account or network access once provisioned;
 - first make "watch the footage → write the script → voiceover → subtitles → mix → final cut" work end to end, then add capabilities incrementally;
 - keep the codebase within a maintainable size, and do not pile on frameworks for features.
 
 ---
 
 ## 2. Overall architecture
+
+### Product architecture and ownership
+
+ReachReel is a desktop-first video production system, not a general timeline editor. The default product remains a working offline path from user footage to a reviewable script, a checked final video and editable delivery assets. The professional workflow adds control over evidence, revision and handoff, not a separate engine. Topic-led production and long-form recap can later add their own input and planning strategies while reusing production stages; neither is required for the core migration.
+
+| Boundary | Product responsibility |
+|---|---|
+| **Local experience** | CLI and Studio expose select → analyze → review/edit → produce → check → deliver. A desktop shell reuses Studio rather than introducing a second project store. |
+| **Application runtime** | Shared typed capabilities dispatch through the proposed Python `apcore` runtime. The job coordinator owns stage connections, source identity, job locks, input resolution, resume and artifact commit. The director proposes a typed plan; it does not execute it. |
+| **Production** | Analyzers propose evidence and cuts; provider adapters perform inference; executors realize approved stages. ReachReel owns evidence validation and QA. Built-ins must complete the core workflow without downloads beyond installation/model provisioning. |
+| **Durable state** | The work directory remains authoritative for each job. Installed extensions and their grants are machine state, not job state. A job records the exact extension versions and settings fingerprints it used; updates do not change historical provenance. |
+| **Distribution** | The application and extensions have independent, signed releases. Download and activation are separate from production jobs; neither needs access to project media. |
+| **Delivery** | Export the finished video, subtitles and editable assets for use in another editor. ReachReel does not manage publishing accounts or schedules. |
+
+This repository owns ReachReel's architecture and implementation contracts: [Capability runtime](CAPABILITY_RUNTIME.md) covers the CLI/Studio migration, [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md) defines the extension interfaces and installation flow, and [Desktop architecture](DESKTOP_ARCHITECTURE.md) covers the local panel and service. The [Roadmap](ROADMAP.md) records priorities. Put sprint checklists in issues or in a local work plan rather than duplicating architecture. Never commit credentials or signing keys.
+
+### Current production pipeline
+
+The following diagram describes the existing execution path, not the proposed extension system.
 
 ```mermaid
 flowchart LR
@@ -667,8 +686,8 @@ The VLM stage refreshes scene detection and frames when its prerequisites change
 
 ## 7. Extension points
 
-> The engine abstraction for cross-platform and remote models (the four `engines/` interfaces plus the registry) is designed in [DESKTOP_ARCHITECTURE.md §8](DESKTOP_ARCHITECTURE.md).
-> Sections 7.1 / 7.2 below are stopgaps in the current code; they will be consolidated into `engines/` after the migration.
+> The engine abstraction for cross-platform local models (the four `engines/` interfaces plus the registry) is designed in [DESKTOP_ARCHITECTURE.md §8](DESKTOP_ARCHITECTURE.md).
+> Sections 7.1 / 7.2 describe current built-in development, not a public SDK. The proposed versioned extension contracts and implementation tasks are in [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md).
 
 ### 7.1 Add a TTS engine
 

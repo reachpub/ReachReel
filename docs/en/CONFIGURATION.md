@@ -28,7 +28,7 @@ Media lives in a visible folder so you can browse the videos you made:
 
 Point `data_root` somewhere else — an external drive, for example — to move all of it. `--data-dir DIR` sets it during installation, and the installer asks for it. A settings file stays in the platform configuration directory because it is edited rarely; `reachreel --help` and `reachreel doctor` both print its path.
 
-`~/reach-workspace` is the container shared by every Reach product: each product owns one child folder named after its CLI, so ReachRelay reads `~/reach-workspace/reachrelay` while ReachReel reads `~/reach-workspace/reachreel`. The rule is recorded in the organisation planning repo (`reachpub-hq/organization/local-paths.md`).
+ReachReel uses `~/reach-workspace/reachreel` as its default data directory, not the parent `~/reach-workspace`. Use the ReachReel-specific directory when locating jobs and assets.
 
 Existing jobs continue to use the settings saved in their work directories. Use `--config FILE` to choose another file for a new job or to override settings for an existing job.
 
