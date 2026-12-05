@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from fractions import Fraction
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from reachreel.cli.main import build_parser, main
 from reachreel.core.config import Settings
@@ -501,16 +501,22 @@ class ImportAndTunePipelineTest(unittest.TestCase):
 
     def test_trim_black_previews_and_applies_only_source_edges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            _, workdir = _seed_workdir(Path(tmp))
+            video, workdir = _seed_workdir(Path(tmp))
             args = ["edit", str(workdir), "--trim-black-edges", "--json"]
-            with patch("reachreel.pipeline.orchestrator.detect_black_intervals", return_value=[
-                (0, 1.5), (8, 10), (18.75, 19.967),
-            ]) as detect:
+            with (
+                patch("reachreel.pipeline.orchestrator.detect_black_intervals", return_value=[
+                    (0, 1.5), (8, 10), (18.75, 19.967),
+                ]) as detect,
+                patch(
+                    "reachreel.pipeline.orchestrator.preserve_edge_fade",
+                    side_effect=lambda _path, boundary, _duration, *, leading: boundary,
+                ) as preserve,
+            ):
                 for preview, expected in ((True, True), (False, True), (False, False)):
                     stdout = io.StringIO()
                     with contextlib.redirect_stdout(stdout):
                         code = main([*args, "--dry-run"] if preview else args)
-                    self.assertEqual(code, 0)
+                    self.assertEqual(code, 0, stdout.getvalue())
                     result = json.loads(stdout.getvalue())
                     self.assertEqual(result["cut_suggestions"], [
                         {"start": 0.0, "end": 1.5, "reason": "leading_black"},
@@ -518,6 +524,10 @@ class ImportAndTunePipelineTest(unittest.TestCase):
                     ] if expected else [])
                     self.assertEqual((workdir / "cuts.json").exists(), not preview)
                 self.assertEqual(detect.call_count, 3)
+                self.assertEqual(preserve.call_args_list, [
+                    call(video.resolve(), 1.5, 20.0, leading=True),
+                    call(video.resolve(), 18.75, 20.0, leading=False),
+                ] * 3)
             self.assertEqual(read_json(workdir / "cuts.json")["clips"], [
                 {"id": 1, "start": 1.5, "end": 18.75},
             ])
