@@ -86,7 +86,13 @@ jobs:
         run: uv pip install --python .venv/bin/python --no-deps -e .
 
       - name: Install lightweight dependencies used by unit tests
-        run: uv pip install --python .venv/bin/python 'platformdirs>=4.0' numpy
+        # Mirrors the non-MLX subset of the runtime dependencies in
+        # pyproject.toml. OpenCV is a hard import in engines/vlm.py and in the
+        # frame fixtures the unit tests build, so it belongs here too; only the
+        # multi-gigabyte MLX/Kokoro/Whisper wheels are skipped.
+        run: >-
+          uv pip install --python .venv/bin/python
+          'platformdirs>=4.0' numpy 'opencv-python-headless>=4.10,<6'
 
       - name: Lint
         run: uvx ruff@0.17.6 check src/reachreel tests scripts

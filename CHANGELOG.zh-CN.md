@@ -20,6 +20,10 @@
 - 安装器的 `--workspace PATH` 改为 `--data-dir PATH`，用于设置 `data_root`。
 - `config.toml` 中的默认值和相对路径（`workspace`、`bgm_dir`、`bgm_file`、`tts_ref_audio`）改为按 `data_root` 解析，不再按配置文件所在目录解析。命令行参数和环境变量里的路径仍按当前目录解析。
 
+### 修复
+
+- `reachreel status` 和 `make --dry-run` 把“整片分析没有可用答案”的记录视为该阶段已完成：视觉模型不可用时，任务会从下一个真正待办的阶段继续，而不是卡在 `profile` 上。
+
 ### 破坏性变更
 
 - 移除 `work_root` 配置别名，只读取 `workspace`。

@@ -20,6 +20,10 @@
 - Rename the installer's `--workspace PATH` to `--data-dir PATH`, which sets `data_root`.
 - Defaults and relative values in `config.toml` — `workspace`, `bgm_dir`, `bgm_file`, `tts_ref_audio` — now resolve against `data_root` instead of the directory holding the config file. Paths given on the command line or in environment variables still resolve against the current directory.
 
+### Fixed
+
+- `reachreel status` and `make --dry-run` treat a saved whole-video analysis with no usable answer as a finished stage, so a job without a reachable vision model resumes at the next real step instead of looping on `profile`.
+
 ### Breaking
 
 - Remove the `work_root` config alias. Only `workspace` is read.

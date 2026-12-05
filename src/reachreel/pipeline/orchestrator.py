@@ -3324,7 +3324,10 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             if not artifact_path.is_file() and scenes_path.is_file():
                 artifact_path = scenes_path
         elif stage == "profile":
-            exists = bool(profile_data.get("profile"))
+            # A recorded "unavailable" answer still completes the stage: the
+            # script then writes from per-shot evidence alone, as it did before
+            # whole-video analysis existed.
+            exists = bool(profile_data.get("profile")) or profile_data.get("status") == "unavailable"
             if not exists:
                 status = "missing"
             elif stage_inputs.first_stale(manifest, ("profile",)) == "profile":

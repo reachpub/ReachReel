@@ -46,11 +46,12 @@ class CatalogHandoffTests(unittest.TestCase):
             return json.loads(stdout.getvalue())
 
         with (
+            patch("reachreel.pipeline.orchestrator.analyze_profile", autospec=True, return_value=None),
             patch("reachreel.pipeline.orchestrator.analyze_scenes", return_value=[]) as vision,
             patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]) as writer,
         ):
             draft = make(*original, "--review-script")
-            self.assertEqual(draft["stages_executed"], ["probe", "vlm", "script"])
+            self.assertEqual(draft["stages_executed"], ["probe", "profile", "vlm", "script"])
             delivered = make(draft["workdir"])
             self.assertEqual(delivered["workdir"], draft["workdir"])
             self.assertEqual(delivered["stages_executed"], ["tts", "subtitles", "mix", "render"])

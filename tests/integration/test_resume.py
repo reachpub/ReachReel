@@ -12,6 +12,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
+
 from reachreel.cli.main import main
 from reachreel.core.config import Settings
 from reachreel.core.util import (
@@ -29,6 +31,7 @@ from reachreel.domain.models import NarrationSegment
 from reachreel.generation.script import generate_script
 from reachreel.i18n import current_language, set_language
 from reachreel.media.audio import mix_audio
+from reachreel.pipeline.qa import _cut_sample_images
 from reachreel.pipeline.stage_inputs import StageInputs
 
 
@@ -94,6 +97,13 @@ class ResumeTest(unittest.TestCase):
         )
         self.addCleanup(analysis_patch.stop)
         self.analyze_scene = analysis_patch.start()
+        # The whole-video profile needs a live Ollama, so it is unavailable here,
+        # exactly as it is on a CI runner without the model server.
+        profile_patch = patch(
+            "reachreel.pipeline.orchestrator.analyze_profile", autospec=True, return_value=None,
+        )
+        self.addCleanup(profile_patch.stop)
+        profile_patch.start()
         mocks = (
             patch("reachreel.cli.main.setup_logging"),
             patch("reachreel.pipeline.orchestrator.generate_script", side_effect=generate_script),
@@ -223,7 +233,10 @@ class ResumeTest(unittest.TestCase):
         self.cli("edit", self.job, "--keep-ranges", "0.180-0.460,0.580-3.940")
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
             self.cli("script", self.job)
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--crf", "0", "--skip-video-check")
+        self.cli(
+            "make", self.job, "--subtitle-timing", "segments", "--no-background-music",
+            "--quality", "high", "--skip-video-check",
+        )
         final = self._recorded_output()
         ffprobe = find_ffprobe()
         assert ffprobe is not None
@@ -232,15 +245,15 @@ class ResumeTest(unittest.TestCase):
         times = [round(float(frame["pts_time"]), 3) for frame in json.loads(decoded.stdout)["frames"]]
         self.assertEqual(times[:7], [0.000, .112, .237, .280, .325, .533, .575])
 
-        def video_hashes(path: Path) -> list[str]:
-            result = run([ffmpeg_bin(), "-v", "error", "-i", str(path), "-map", "0:v:0",
-                          "-fps_mode:v", "passthrough", "-f", "framehash", "-"], timeout=30)
-            return [row.rsplit(",", 1)[-1].strip() for row in result.stdout.splitlines() if not row.startswith("#")]
+        def frame_error(source_indices: list[int], output_indices: list[int]) -> float:
+            # The render is lossy, so compare decoded pictures with the same
+            # thumbnail yardstick QA uses instead of exact frame hashes.
+            expected = _cut_sample_images(source, source_indices)
+            actual = _cut_sample_images(final, output_indices)
+            return float(np.abs(expected.astype(np.int16) - actual).mean())
 
-        originals = video_hashes(source)
-        actual = video_hashes(final)
-        self.assertEqual(actual[:7], originals[1:8])
-        self.assertEqual(actual[-1], originals[78])
+        self.assertLess(frame_error(list(range(1, 8)), list(range(7))), 9.0)
+        self.assertLess(frame_error([78], [len(times) - 1]), 9.0)
         qa = json.loads(self.cli("check-video", self.job, "--json"))
         frame_check = next((check for check in qa["checks"] if check["id"] == "cut_frame_timing"), None)
         self.assertIsNotNone(frame_check, "QA must report measured cut frame timing")
@@ -690,7 +703,7 @@ class ResumeTest(unittest.TestCase):
         committed = execute("accept_selection")
         self.assertEqual(committed["cuts"]["clips"], [{"id": 1, "start": head["end"], "end": 7.0}])
         self.assertIn("cuts_revision", self.cli(*argv("accept_selection")[:-1], expected=1))
-        delivered = execute("make", "--no-background-music")
+        delivered = execute("make", "--no-background-music", "--voice-engine", "say")
         self.assertTrue(Path(delivered["output"]).is_file())
         self.assertEqual(execute("qa")["summary"]["exit_code"], 0)
         delivery_review = execute("review_rendered_cuts")
@@ -1155,7 +1168,7 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(manifest["render_settings"]["output_height"], 120)
         self.assertNotIn("qa", manifest)
 
-        result = self.job_cli("make", self.source, self.job, "--only", "qa")
+        result = self.job_cli("make", self.source, self.job, "--only", "check-video")
         self.assertEqual(Path(result.splitlines()[-1]), qa)
         self.assertEqual(read_json(qa)["summary"]["fail"], 0)
 

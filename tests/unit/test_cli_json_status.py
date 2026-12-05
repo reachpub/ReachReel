@@ -155,6 +155,20 @@ class WorkdirStatusTests(unittest.TestCase):
             self.assertEqual(report["next_stage"], "tts")
             self.assertEqual(report["next_command"], f"reachreel voiceover {workdir.resolve()}")
 
+    def test_status_treats_an_unavailable_profile_as_a_finished_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, workdir = _seed_complete_workdir(Path(tmp))
+            profile = json.loads((workdir / "profile.json").read_text(encoding="utf-8"))
+            profile.pop("profile")
+            profile["status"] = "unavailable"
+            atomic_write_json(workdir / "profile.json", profile)
+
+            report = workdir_status(workdir)
+            by_stage = {entry["stage"]: entry["status"] for entry in report["stages"]}
+            self.assertEqual(by_stage["profile"], "ok")
+            self.assertTrue(report["complete"])
+            self.assertIsNone(report["next_stage"])
+
     def test_status_detects_stale_qa_when_manifest_qa_cleared(self):
         with tempfile.TemporaryDirectory() as tmp:
             _, workdir = _seed_complete_workdir(Path(tmp))
