@@ -215,6 +215,8 @@ The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md
 
 ### P1-3 Script quality
 
+**Next:** resolve and show a video-specific narration plan using existing analysis and style controls; then add reusable narrator profiles. See [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md) for the implementation sequence and side-by-side editorial acceptance tests.
+
 - Done. `--review-script` writes `script.md` with linked scene evidence and flags missing evidence before voiceover.
 - Done. Narration presets include `oral`, `casual`, `literary`, `documentary`, and `commentary`.
 - Done. `review.md` flags measured voiceover segments that exceed their linked scene budgets.
@@ -299,7 +301,7 @@ Do not use Gradio/Streamlit, and do not build a timeline editor.
 
 ### P2-4 Extensions and trusted distribution
 
-See [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md). Validate a versioned analyzer with the local production workflow first. Signed packs can be tested locally; remote catalogs and automatic updates are later milestones, not prerequisites for the core release. Executable third-party packages and private-project protection have separate release gates.
+See [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md). Validate a versioned analyzer with the local production workflow first. Signed packs can be tested locally; remote catalogs and automatic updates are later milestones, not prerequisites for the core release. Optional model endpoints and supported installed CLI adapters are a separate text-first pilot; they do not wait for the updater or extension catalog. Executable third-party packages and private-project protection have separate release gates.
 
 ### P2-5 Delivery and editing handoff
 

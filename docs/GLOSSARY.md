@@ -52,6 +52,8 @@
 | action candidate | 动作候选 | 模型提出、可按原片帧核对的动作描述 |
 | LLM | LLM | — |
 | narration | 旁白 | 不译「解说词」（本项目文案统一叫旁白） |
+| narration plan | 旁白方案 | How a particular video will be narrated / 决定这条片怎么讲、何时讲与何时留白 |
+| narrator profile | 叙述者人设 | Reusable writing habits, not a voice preset or an on-screen personality / 可复用的表达习惯，不是音色或出镜人物性格 |
 | script | 解说词 / 文案 | `script.json`；界面里可用「文案」 |
 | segment | 段落 / 段 | `NarrationSegment`；字幕语境下用「条目」 |
 | cue | 字幕条目 | SRT 的 cue |

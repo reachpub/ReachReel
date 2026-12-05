@@ -4,6 +4,36 @@
 
 ReachReel analyzes a source video locally, gives editors evidence they can check in the source, and applies approved cuts through the existing CLI pipeline. The proposed first target is a single real-world clip without spoken narration. The edit preserves source order, removes dispensable footage, and keeps complete actions and useful original sound.
 
+Related docs: [Development](DEVELOPMENT.md), [Capability runtime](CAPABILITY_RUNTIME.md), [Roadmap](ROADMAP.md).
+
+## Narration planning and narrator profiles
+
+**Proposed implementation.** The existing whole-video pass saves a `VideoProfile` in `profile.json`: genre, intent, viewer, tone, and a strategy such as describing actions, observing, telling a story, informing or staying silent. The writer already uses this profile but can still fall back to a fixed style preset and a duration-based text budget. Asking for fewer lines without reducing the budget can make each line longer. The first improvement is to turn the profile and verified scene evidence into a reviewable writing plan, not to add more presets or another vision pass.
+
+### Separate the video's needs from the narrator's voice
+
+| Input | What it controls | What it does not control |
+|---|---|---|
+| **This video:** whole-video profile, shot evidence, kept ranges, and the creator's brief | Who the draft is for, what is worth saying, where narration should start, and where the picture or known useful original sound should stand alone. | The creator's personality. A model guess about the audience or intent is a recommendation, not a fact. |
+| **Narrator profile:** chosen by the creator | Recurring writing habits: preferred sentence length, point of view, vocabulary, when humor is appropriate, a few user-provided example lines, and things not to say. Keep these habits across videos while adapting intensity and pacing to each one. | The identity, personality or feelings of anyone on screen, factual claims, action timing, or voice cloning. The TTS voice and speaking speed remain separate controls. |
+
+For example, a narrator who uses short, unforced sentences can point out a skateboard's return to the ground after it is verified, explain a useful step in a cooking clip, and barely speak over a shoreline recording. Do not distribute lines evenly across shots. Say something at the important moments, leave room elsewhere, and do not use unsupported claims to make a line more vivid. When rhythm or original sound is not known from the inputs, treat it as unknown. Do not infer a real person's temperament from their appearance or behavior. Use on-screen character information only if the creator supplies it for the task, and do not treat invented characterization as source evidence.
+
+### Resolve and review the plan before drafting
+
+1. **Resolve inside the current script stage.** Use saved analysis and the effective kept ranges to choose a narration strategy, delivery guidance, and a text budget that fits the available speaking time. The plan can select notable evidence windows and intentional gaps, not force a line into every window. For observational footage, reduce the overall budget as well as the number of lines. When the profile is unavailable or uncertain, use neutral, sparse, evidence-backed narration; abstain when nothing can be supported.
+2. **Keep two primary controls.** Let the creator choose how the video is narrated (automatic by default, with existing overrides such as `--narration-style` and `--narration-amount`) and optionally select a saved narrator profile. Honor explicit job overrides for their respective choices instead of silently replacing them with inferred defaults. The chosen profile supplies writing habits and prohibitions, not a competing genre or a mandate to fill silence. Source and timing checks still apply. Do not commit new CLI flag names before implementation.
+3. **Carry the plan through all writing passes.** A first draft, compression and spoken-language polish use the same resolved plan. A revision cannot move a factual assertion ahead of its evidence or turn a candidate into a confirmed result. Keep narrator examples separate from source facts and from the creator's video brief. Store a versioned proposal in `script.json` (proposed field: `narration_plan`) with the resolved strategy, budget, selected narrator reference and fingerprint, evidence windows, and the reason for the decision. `script.md` shows the reason and planned emphasis before voiceover. This is not a new required artifact or stage.
+4. **Preserve ownership of edits.** Changes to narration preferences or narrator profile invalidate generated-script inputs without re-running video analysis or replacing a manually edited script during ordinary resume. Regeneration is an explicit action. Include the resolved plan, selected profile content fingerprint and plan rules version in the script cache key. Read old jobs without a plan; the existing manifest and stage cache rules stay authoritative.
+
+### Implementation and acceptance
+
+First connect the existing profile and style controls to a resolved plan and show it in `script.md`. Land this writing behavior separately from the behavior-preserving capability-runtime migration. Next add optional, manually authored narrator profiles with habits, examples, and exclusions. Only then test finer changes in pace within a mixed clip; the first version does not need a new model, one persona per shot, voice cloning, or a second workflow. The script writer owns language generation; the host owns evidence, timing, caching and when changes take effect.
+
+- **Same clip, different narrator:** hold the selected facts and evidence intervals fixed. Change only the narrator profile; reviewers should recognize different wording habits without a change in what the draft claims.
+- **Same narrator, different clips:** compare independent action, demonstration and observational footage. Review whether the narrator still sounds consistent while the plan changes the emphasis, speaking density and intentional gaps. Check speaking-window fit, unsupported claims, time to an acceptable draft and human editing effort against the current preset-based baseline. Passing technical QA alone is not editorial acceptance.
+- **Controls and recovery:** use deterministic fixture tests for explicit overrides, missing or uncertain profiles, no-narration/unsupported footage, and existing manually edited workdirs. A narrator profile change must leave saved analysis untouched; the review output should show the resolved plan, and no approved draft is overwritten on resume. Keep real-model comparisons out of default CI.
+
 ## Key actions in the first release
 
 Identify the participants and visible events that matter to the brief and the draft. In a demonstration this can be a person moving a tool and the result they visibly produce. In sports or action footage it can be one athlete changing direction, taking off and landing, or crossing an observable marker. Record who acted, what is visible, and the source interval that makes the event reviewable. A score, completed maneuver, or impact needs its own visible evidence. Use camera travel, occlusion, glare, and apparent overlap as controls.

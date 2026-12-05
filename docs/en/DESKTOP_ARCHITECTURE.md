@@ -337,7 +337,7 @@ Currently `mlx-audio` / `mlx-whisper` are Apple Silicon exclusive. But the code 
 
 ### 8.2 Engine interfaces
 
-Keep vision, text generation, speech synthesis and speech alignment behind distinct adapter interfaces. The desktop panel selects validated local presets and displays availability. [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md) owns proposed adapter contracts and the local provider pilot; the panel does not define a separate adapter API.
+Keep vision, text generation, speech synthesis and speech alignment behind distinct adapter interfaces. The desktop panel defaults to validated local presets and displays availability. For a future optional model connection, show where inference runs and what data may leave the device; an installed CLI is not necessarily an on-device model. [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md) owns the adapter contracts and provider pilot; the panel does not define a separate adapter API.
 
 ### 8.3 Engine matrix
 
@@ -350,7 +350,7 @@ Keep vision, text generation, speech synthesis and speech alignment behind disti
 
 ### 8.4 Configuration
 
-Reuse the shipped settings and precedence in [Configuration](CONFIGURATION.md), including `ollama_url`, `vision_model`, `llm_model`, `tts_engine` and `subtitle_model`. Do not expose settings that the installed engine does not support. If a required local engine is unavailable, show remediation instead of silently switching.
+Reuse the shipped settings and precedence in [Configuration](CONFIGURATION.md), including `ollama_url`, `vision_model`, `llm_model`, `tts_engine` and `subtitle_model`. Do not expose settings that the installed engine does not support. If a required engine is unavailable, show remediation instead of silently switching. Optional external inference requires explicit selection and approval of the input scope.
 
 ### 8.5 Cache keys
 
