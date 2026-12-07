@@ -23,6 +23,7 @@
 ### Fixed
 
 - `reachreel status` and `make --dry-run` treat a saved whole-video analysis with no usable answer as a finished stage, so a job without a reachable vision model resumes at the next real step instead of looping on `profile`.
+- `mlx-whisper` subtitle alignment now adds ReachReel's resolved FFmpeg directory (such as keg-only Homebrew `ffmpeg-full`) to `PATH` while transcribing, so macOS runs without `ffmpeg` on the shell `PATH` no longer fall back to the TTS timeline.
 
 ### Breaking
 

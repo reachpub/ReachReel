@@ -23,6 +23,7 @@
 ### 修复
 
 - `reachreel status` 和 `make --dry-run` 把“整片分析没有可用答案”的记录视为该阶段已完成：视觉模型不可用时，任务会从下一个真正待办的阶段继续，而不是卡在 `profile` 上。
+- `mlx-whisper` 字幕对齐在转写期间会自动将 ReachReel 解析到的 FFmpeg 目录（例如 Homebrew keg-only 的 `ffmpeg-full`）加入 `PATH`，避免在 `PATH` 未包含 `ffmpeg` 的 macOS 环境下回退到 TTS 时间轴。
 
 ### 破坏性变更
 

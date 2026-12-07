@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import logging
+import os
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from ..core.config import Settings, normalize_subtitle_render
-from ..core.util import local_hf_model, srt_timestamp
+from ..core.util import find_ffmpeg, local_hf_model, srt_timestamp
 from ..domain.models import Cue, NarrationSegment, QualityFlag
 from ..languages import resolve_subtitle_language
 
@@ -468,6 +471,29 @@ def write_ass_from_srt(
     )
 
 
+@contextmanager
+def _ffmpeg_on_path() -> Iterator[None]:
+    """Ensure ReachReel's resolved FFmpeg directory is on PATH for mlx-whisper."""
+    binary = find_ffmpeg()
+    if not binary:
+        yield
+        return
+    ffmpeg_dir = str(Path(binary).parent)
+    previous = os.environ.get("PATH")
+    parts = previous.split(os.pathsep) if previous else []
+    if ffmpeg_dir in parts:
+        yield
+        return
+    os.environ["PATH"] = f"{ffmpeg_dir}{os.pathsep}{previous}" if previous else ffmpeg_dir
+    try:
+        yield
+    finally:
+        if previous is None:
+            os.environ.pop("PATH", None)
+        else:
+            os.environ["PATH"] = previous
+
+
 def transcribe_with_mlx_whisper(
     audio_path: Path,
     *,
@@ -484,28 +510,29 @@ def transcribe_with_mlx_whisper(
     resolved_model = local_hf_model(model)
     attempts = max(1, retries + 1)
     last_error: Exception | None = None
-    for attempt in range(1, attempts + 1):
-        try:
-            return mlx_whisper.transcribe(
-                str(audio_path),
-                path_or_hf_repo=resolved_model,
-                language=language,
-                word_timestamps=True,
-                condition_on_previous_text=False,
-                verbose=False,
-            )
-        except Exception as exc:  # noqa: BLE001 - mlx/ffmpeg failures vary
-            last_error = exc
-            if attempt < attempts:
-                wait = min(2**attempt, 5)
-                LOG.warning(
-                    "mlx-whisper attempt %d/%d failed; retrying in %ss: %s",
-                    attempt,
-                    attempts,
-                    wait,
-                    exc,
+    with _ffmpeg_on_path():
+        for attempt in range(1, attempts + 1):
+            try:
+                return mlx_whisper.transcribe(
+                    str(audio_path),
+                    path_or_hf_repo=resolved_model,
+                    language=language,
+                    word_timestamps=True,
+                    condition_on_previous_text=False,
+                    verbose=False,
                 )
-                time.sleep(wait)
+            except Exception as exc:  # noqa: BLE001 - mlx/ffmpeg failures vary
+                last_error = exc
+                if attempt < attempts:
+                    wait = min(2**attempt, 5)
+                    LOG.warning(
+                        "mlx-whisper attempt %d/%d failed; retrying in %ss: %s",
+                        attempt,
+                        attempts,
+                        wait,
+                        exc,
+                    )
+                    time.sleep(wait)
     LOG.warning(
         "mlx-whisper failed after %d attempts; falling back to the TTS timeline: %s",
         attempts,

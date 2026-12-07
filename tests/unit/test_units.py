@@ -1,6 +1,7 @@
 import hashlib
 import itertools
 import json
+import os
 import tempfile
 import unittest
 import wave
@@ -1318,6 +1319,37 @@ class UnitTests(unittest.TestCase):
             )
         self.assertTrue(cues)
         self.assertEqual([flag.code for flag in flags], ["asr.fallback"])
+
+    def test_mlx_whisper_exposes_resolved_ffmpeg_dir_on_path(self):
+        from types import SimpleNamespace
+
+        from reachreel.media.subtitles import transcribe_with_mlx_whisper
+
+        seen_paths: list[str] = []
+
+        def fake_transcribe(audio_path, **kwargs):
+            seen_paths.append(os.environ.get("PATH", ""))
+            return {"segments": []}
+
+        fake_module = SimpleNamespace(transcribe=fake_transcribe)
+        fake_ffmpeg = "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+        with (
+            patch.dict("sys.modules", {"mlx_whisper": fake_module}),
+            patch.dict("os.environ", {"PATH": "/usr/bin:/bin"}, clear=False),
+            patch("reachreel.media.subtitles.find_ffmpeg", return_value=fake_ffmpeg),
+            patch("reachreel.media.subtitles.local_hf_model", side_effect=lambda m: m),
+        ):
+            result = transcribe_with_mlx_whisper(
+                Path("/tmp/narration.wav"),
+                model="mlx-community/whisper-large-v3-turbo",
+                language="zh",
+            )
+            restored_path = os.environ.get("PATH", "")
+
+        self.assertEqual(result, {"segments": []})
+        self.assertEqual(len(seen_paths), 1)
+        self.assertEqual(seen_paths[0].split(os.pathsep)[0], "/opt/homebrew/opt/ffmpeg-full/bin")
+        self.assertEqual(restored_path, "/usr/bin:/bin")
 
     def test_style_presets_custom_override_and_oral_polish(self):
         self.assertEqual(Settings.load(overrides={"style_preset": "spoken"}).style_preset, "oral")
