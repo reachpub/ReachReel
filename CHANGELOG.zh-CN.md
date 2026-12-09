@@ -4,18 +4,27 @@
 
 ## [Unreleased]
 
+### 修复
+
+- `mlx-whisper` 字幕对齐在转写期间会自动将 ReachReel 解析到的 FFmpeg 目录（例如 Homebrew keg-only 的 `ffmpeg-full`）加入 `PATH`，避免在 `PATH` 未包含 `ffmpeg` 的 macOS 环境下回退到 TTS 时间轴。
+
+## [0.7.0] - 2026-12-04
+
 ### 新增
 
+- 用 `reachreel make` 把已保存的选片或素材文件夹逐条做成解说成片。保留入选的原片区间，可预览任务、重试失败或未完成的任务，并复用已完成的成片。
+- 制作前可在离线审片页勾选或排除入选片段。
 - 用 `reachreel config` 直接读写设置，不必打开文件：`path`、`list`、`get`、`set`、`unset`、`edit`、`init`。`set` 会校验名称和取值，保留注释与其他配置项，并打印真正生效的值。
-
 - 写稿前先看懂整条片子。`reachreel analyze` 会从全片抽帧，把类型、目标观众、语气和旁白做法写进 `profile.json`：动作解说、观察式旁白、讲故事、知识讲解，或者干脆不配旁白。每条旁白都按这份分析写，不再一个镜头接一个镜头地念。
 - `analyze` 和 `make --dry-run` 把整片分析作为独立阶段显示，`script.json` 在 `video_profile` 里记录本次依据的分析结果。
 
 ### 变更
 
+- 新建任务时自动读取安装时保存的设置，从其他文件夹调用 ReachReel 时也可以直接使用这些设置。
+- 对已有成片运行 `make` 时应用新指定的制作设置，包括环境变量覆盖。显式指定的配置文件不存在时直接提示。
+- 安装器提示选择数据目录，并给出可直接运行的入门命令。
 - 判定为观察式的素材只要求少量旁白，把时间留给画面；判定为无声的素材不写旁白，只保留原声。
 - 观察式和讲故事类旁白改为结构化核查（无依据的切割、拿放动作、与画面描述冲突的说法），不再逐句比对事实，自然的句子不会被打回成镜头描述。
-
 - 设置和素材不再放在代码仓库里。`config.toml` 移到系统配置目录（macOS 为 `~/Library/Application Support/reachreel/config.toml`，Linux 为 `~/.config/reachreel/config.toml`），背景音乐、任务目录和成片移到新的 `data_root`，默认是 `~/reach-workspace/reachreel`。`~/reach-workspace` 是 Reach 各产品共用的容器，每个产品只占一个与命令同名的子目录，这样按 workspace 枚举文件的工具不会扫到另一个产品的产物。`reachreel doctor` 会打印这两个路径。代码目录旁的 `config.toml` 不再读取。
 - 安装器的 `--workspace PATH` 改为 `--data-dir PATH`，用于设置 `data_root`。
 - `config.toml` 中的默认值和相对路径（`workspace`、`bgm_dir`、`bgm_file`、`tts_ref_audio`）改为按 `data_root` 解析，不再按配置文件所在目录解析。命令行参数和环境变量里的路径仍按当前目录解析。
@@ -23,35 +32,18 @@
 ### 修复
 
 - `reachreel status` 和 `make --dry-run` 把“整片分析没有可用答案”的记录视为该阶段已完成：视觉模型不可用时，任务会从下一个真正待办的阶段继续，而不是卡在 `profile` 上。
-- `mlx-whisper` 字幕对齐在转写期间会自动将 ReachReel 解析到的 FFmpeg 目录（例如 Homebrew keg-only 的 `ffmpeg-full`）加入 `PATH`，避免在 `PATH` 未包含 `ffmpeg` 的 macOS 环境下回退到 TTS 时间轴。
-
-### 破坏性变更
-
-- 移除 `work_root` 配置别名，只读取 `workspace`。
-- `--only` 每个阶段只接受一个面向用户的名字：`probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`、`all`。`analyze` 覆盖整个分析过程（新的整片分析加逐镜头分析）。别名 `vlm`、`subtitles`、`qa`、`scenes` 会直接报错，避免拼错后悄悄跳过步骤；内部阶段名只供内部调用使用。
-- 画面分析相关参数改名：`--vlm-model` 改为 `--vision-model`，`--vlm-workers` 改为 `--vision-workers`，`--vlm-frames` 改为 `--vision-frames`，`--vlm-dedup` 改为 `--vision-dedup`，`--scene-threshold` 改为 `--shot-sensitivity`。配置键同步调整：`vlm_model` 改为 `vision_model`，`vlm_workers` 改为 `vision_workers`，`vlm_frames_per_scene` 改为 `vision_frames_per_shot`，`vlm_frame_dedup` 改为 `vision_frame_dedup`，`vlm_max_width` 改为 `vision_max_width`，`scene_threshold` 改为 `shot_sensitivity`，环境变量 `REACHREEL_VLM_MODEL` 改为 `REACHREEL_VISION_MODEL`。
-- 其余行话改成大白话：`--crf` 改为 `--quality`（`high`、`balanced`、`small`），`--target-lufs` 改为 `--loudness`，`--whisper-model` 改为 `--subtitle-model`，`--asr-language` 改为 `--subtitle-language`。配置键同步调整：`crf` 改为 `quality`，`target_lufs` 改为 `loudness`，`true_peak` 改为 `peak_ceiling`，`two_pass_loudnorm` 改为 `accurate_loudness`，`whisper_model` 改为 `subtitle_model`，`asr_language` 改为 `subtitle_language`。已有 `config.toml` 请改成新键；无法识别的键会被忽略。
-- 继续旧的 task 目录时，需要先跑一次 `analyze` 生成 `profile.json`。改名后的设置键会退回默认值，所以升级后第一次运行会重新分析并重写脚本。
-
-## [0.7.0] - 2026-12-04
-
-### 新增
-
-- 用 `reachreel make` 把已保存的选片或素材文件夹逐条做成解说成片。保留入选的原片区间，可预览任务、重试失败或未完成的任务，并复用已完成的成片。
-- 安装时可选择默认工作区，制作前可在离线审片页勾选或排除入选片段。
-
-### 变更
-
-- 新建任务时自动读取安装时保存的设置，从其他文件夹调用 ReachReel 时也可以直接使用这些设置。
-- 对已有成片运行 `make` 时应用新指定的制作设置，包括环境变量覆盖。显式指定的配置文件不存在时直接提示。
-- 安装器正确显示工作区提示，并在结束时给出可直接运行的入门命令。
 
 ### 破坏性变更
 
 - 用 `make` 制作单个原片、素材文件夹或已保存的选片，也可继续已有任务。它替代 `batch`、`resume` 和原来处理单条视频的 `run`。新版 `run <source-video-folder>` 会一步完成扫描、挑片和制作。重新运行 `pick` 可更新已有审片页上的制作命令。
-- 命令行的 `--work-root` 改为 `--workspace`，配置项 `work_root` 改为 `workspace`。已有配置文件未设置 `workspace` 时，仍可使用 `work_root`。新任务的设置快照记录 `workspace`。
+- 命令行用 `--workspace` 取代 `--work-root`。配置和新任务快照使用 `workspace`。
 - `import --update-video` 的 JSON 响应中，`apply` 取代 `resume`，与 `edit --update-video` 一致。
 - `pick` 在终端打印审片页路径。脚本可用 `pick --json`，从 `output` 读取已保存的选片文件路径。
+- 移除 `work_root` 配置别名，只读取 `workspace`。
+- `--only` 每个阶段只接受一个面向用户的名字：`probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`、`all`。`analyze` 覆盖整个分析过程（新的整片分析加逐镜头分析）。别名 `vlm`、`subtitles`、`qa`、`scenes` 会直接报错，避免拼错后悄悄跳过步骤；内部阶段名只供内部调用使用。
+- 画面分析相关参数改名：`--vlm-model` 改为 `--vision-model`，`--vlm-workers` 改为 `--vision-workers`，`--vlm-frames` 改为 `--vision-frames`，`--vlm-dedup` 改为 `--vision-dedup`，`--scene-threshold` 改为 `--shot-sensitivity`。配置键同步调整：`vlm_model` 改为 `vision_model`，`vlm_workers` 改为 `vision_workers`，`vlm_frames_per_scene` 改为 `vision_frames_per_shot`，`vlm_frame_dedup` 改为 `vision_frame_dedup`，`vlm_max_width` 改为 `vision_max_width`，`scene_threshold` 改为 `shot_sensitivity`，环境变量 `REACHREEL_VLM_MODEL` 改为 `REACHREEL_VISION_MODEL`。
+- 其余行话改成大白话：`--crf` 改为 `--quality`（`high`、`balanced`、`small`），`--target-lufs` 改为 `--loudness`，`--whisper-model` 改为 `--subtitle-model`，`--asr-language` 改为 `--subtitle-language`。配置键同步调整：`crf` 改为 `quality`，`target_lufs` 改为 `loudness`，`true_peak` 改为 `peak_ceiling`，`two_pass_loudnorm` 改为 `accurate_loudness`，`whisper_model` 改为 `subtitle_model`，`asr_language` 改为 `subtitle_language`。已有 `config.toml` 请改成新键；无法识别的键会被忽略。
+- 从使用仓库内配置的早期源码安装升级时，先备份配置和任务，再按[配置迁移表](docs/zh-CN/CONFIGURATION.md#migrate-legacy-config)转换配置副本。
 
 ## [0.6.0] - 2026-12-03
 

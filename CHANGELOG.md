@@ -4,18 +4,27 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `mlx-whisper` subtitle alignment now adds ReachReel's resolved FFmpeg directory (such as keg-only Homebrew `ffmpeg-full`) to `PATH` while transcribing, so macOS runs without `ffmpeg` on the shell `PATH` no longer fall back to the TTS timeline.
+
+## [0.7.0] - 2026-12-04
+
 ### Added
 
+- Use `reachreel make` to produce a narrated video for each clip in a saved selection or footage folder. Preserve selected source ranges, preview jobs, and retry failed or incomplete jobs while reusing finished videos.
+- Keep or exclude clips on the offline review page before starting production.
 - Use `reachreel config` to read and change settings without opening the file: `path`, `list`, `get`, `set`, `unset`, `edit`, and `init`. `set` validates the name and the value, keeps comments and other keys, and prints the value in effect.
-
 - Understand the whole video before writing a word. `reachreel analyze` samples frames from across the source and saves `profile.json` with the genre, the intended viewer, the tone, and the narration approach: step-by-step action, observation, story, explanation, or no narration. Every narration line now follows that profile instead of describing one shot after another.
 - `analyze` and `make --dry-run` report the whole-video pass as its own stage, and `script.json` records the profile it followed under `video_profile`.
 
 ### Changed
 
+- Load the settings saved by the installer automatically for new jobs, including when ReachReel is launched from another folder.
+- Apply changed production settings when continuing a finished job with `make`, including environment overrides. Report a missing explicit settings file before starting.
+- The installer prompts for a data directory and prints a runnable first command.
 - Footage judged observational asks for fewer narration lines and leaves room for the picture; footage judged silent writes no narration and keeps only the original sound.
 - Observation and story narration are checked against the footage structurally (unsupported cuts, handling changes, contradicting scene claims) instead of clause by clause, so a natural line is no longer rewritten back into a scene description.
-
 - Settings and media no longer live in the code checkout. `config.toml` moves to the platform configuration directory (`~/Library/Application Support/reachreel/config.toml` on macOS, `~/.config/reachreel/config.toml` on Linux) and background music, job directories and finished videos move to the new `data_root`, which defaults to `~/reach-workspace/reachreel`. `~/reach-workspace` is the container shared by every Reach product; each product owns one child folder named after its CLI, so a tool that enumerates its own workspace never sees another product's output. `reachreel doctor` prints both paths. A `config.toml` next to the checkout is no longer read.
 - Rename the installer's `--workspace PATH` to `--data-dir PATH`, which sets `data_root`.
 - Defaults and relative values in `config.toml` — `workspace`, `bgm_dir`, `bgm_file`, `tts_ref_audio` — now resolve against `data_root` instead of the directory holding the config file. Paths given on the command line or in environment variables still resolve against the current directory.
@@ -23,35 +32,18 @@
 ### Fixed
 
 - `reachreel status` and `make --dry-run` treat a saved whole-video analysis with no usable answer as a finished stage, so a job without a reachable vision model resumes at the next real step instead of looping on `profile`.
-- `mlx-whisper` subtitle alignment now adds ReachReel's resolved FFmpeg directory (such as keg-only Homebrew `ffmpeg-full`) to `PATH` while transcribing, so macOS runs without `ffmpeg` on the shell `PATH` no longer fall back to the TTS timeline.
-
-### Breaking
-
-- Remove the `work_root` config alias. Only `workspace` is read.
-- `--only` accepts one user-facing name per stage: `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, `check-video`, `all`. `analyze` covers the whole analysis (the new whole-video pass plus the per-shot pass). The aliases `vlm`, `subtitles`, `qa`, and `scenes` are rejected so a typo cannot silently skip work; internal stage ids stay available to internal callers only.
-- Rename the frame-analysis options: `--vlm-model` to `--vision-model`, `--vlm-workers` to `--vision-workers`, `--vlm-frames` to `--vision-frames`, `--vlm-dedup` to `--vision-dedup`, and `--scene-threshold` to `--shot-sensitivity`. The config keys follow: `vlm_model` to `vision_model`, `vlm_workers` to `vision_workers`, `vlm_frames_per_scene` to `vision_frames_per_shot`, `vlm_frame_dedup` to `vision_frame_dedup`, `vlm_max_width` to `vision_max_width`, `scene_threshold` to `shot_sensitivity`, and `REACHREEL_VLM_MODEL` to `REACHREEL_VISION_MODEL`.
-- Rename the remaining jargon to plain wording: `--crf` to `--quality` (`high`, `balanced`, or `small`), `--target-lufs` to `--loudness`, `--whisper-model` to `--subtitle-model`, and `--asr-language` to `--subtitle-language`. The config keys follow: `crf` to `quality`, `target_lufs` to `loudness`, `true_peak` to `peak_ceiling`, `two_pass_loudnorm` to `accurate_loudness`, `whisper_model` to `subtitle_model`, and `asr_language` to `subtitle_language`. Rename these keys in an existing `config.toml`; unknown keys are ignored.
-- Continuing an older work directory runs `analyze` once to create `profile.json`. Renamed setting keys fall back to their defaults, so the first run after upgrading re-analyzes and rewrites the script.
-
-## [0.7.0] - 2026-12-04
-
-### Added
-
-- Use `reachreel make` to produce a narrated video for each clip in a saved selection or footage folder. Preserve selected source ranges, preview jobs, and retry failed or incomplete jobs while reusing finished videos.
-- Choose a workspace during installation and keep or exclude clips on the offline review page before starting production.
-
-### Changed
-
-- Load the settings saved by the installer automatically for new jobs, including when ReachReel is launched from another folder.
-- Apply changed production settings when continuing a finished job with `make`, including environment overrides. Report a missing explicit settings file before starting.
-- Show the selected workspace prompt and a runnable first command in the installer.
 
 ### Breaking
 
 - Use `make` for a source video, a folder of videos to produce, a saved selection, or an existing job. It replaces `batch`, `resume`, and the single-video form of `run`. Use `run <source-video-folder>` for automatic scanning, selection, and production. Run `pick` again to refresh saved review pages with the new command.
-- Replace `--work-root` with `--workspace` in CLI commands and rename the `work_root` config key to `workspace`. Existing config files still accept `work_root` when `workspace` is absent. New job snapshots record `workspace`.
+- Use `--workspace` in place of the `--work-root` CLI option. Configuration and new job snapshots use `workspace`.
 - Read `apply` in the JSON response from `import --update-video`, replacing `resume`. The field matches `edit --update-video`.
 - `pick` prints the review page path for terminal users. Scripts can use `pick --json` and read `output` for the saved selection path.
+- Remove the `work_root` config alias. Only `workspace` is read.
+- `--only` accepts one user-facing name per stage: `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, `check-video`, `all`. `analyze` covers the whole analysis (the new whole-video pass plus the per-shot pass). The aliases `vlm`, `subtitles`, `qa`, and `scenes` are rejected so a typo cannot silently skip work; internal stage ids stay available to internal callers only.
+- Rename the frame-analysis options: `--vlm-model` to `--vision-model`, `--vlm-workers` to `--vision-workers`, `--vlm-frames` to `--vision-frames`, `--vlm-dedup` to `--vision-dedup`, and `--scene-threshold` to `--shot-sensitivity`. The config keys follow: `vlm_model` to `vision_model`, `vlm_workers` to `vision_workers`, `vlm_frames_per_scene` to `vision_frames_per_shot`, `vlm_frame_dedup` to `vision_frame_dedup`, `vlm_max_width` to `vision_max_width`, `scene_threshold` to `shot_sensitivity`, and `REACHREEL_VLM_MODEL` to `REACHREEL_VISION_MODEL`.
+- Rename the remaining jargon to plain wording: `--crf` to `--quality` (`high`, `balanced`, or `small`), `--target-lufs` to `--loudness`, `--whisper-model` to `--subtitle-model`, and `--asr-language` to `--subtitle-language`. The config keys follow: `crf` to `quality`, `target_lufs` to `loudness`, `true_peak` to `peak_ceiling`, `two_pass_loudnorm` to `accurate_loudness`, `whisper_model` to `subtitle_model`, and `asr_language` to `subtitle_language`. Rename these keys in an existing `config.toml`; unknown keys are ignored.
+- When upgrading an early source installation with checkout-local settings, back up settings and jobs and convert a settings copy using the [migration table](docs/en/CONFIGURATION.md#migrate-legacy-config).
 
 ## [0.6.0] - 2026-12-03
 
