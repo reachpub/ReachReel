@@ -1,6 +1,7 @@
 """Exercise stage handoffs with generated media and deterministic model responses."""
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -1210,6 +1211,111 @@ class ResumeTest(unittest.TestCase):
         self.cli("make", self.job, "--config", override, "--skip-video-check")
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
         self.cli("make", self.job, "--no-background-music", "--skip-video-check")
+        self.assertIsNone(read_json(manifest_path)["bgm_source"])
+
+    def test_resume_with_only_saved_bgm_source_preserves_track_and_overrides(self) -> None:
+        outside = self.job.parent / "outside repository"
+        outside.mkdir()
+        default_music = outside / "default data" / "inputs" / "bgm"
+        self.enterContext(patch(
+            "reachreel.core.config.default_data_root", return_value=default_music.parents[1],
+        ))
+        self.job = self.job.with_name("\u65e7 \u4f5c\u4e1a")
+        music = self.job.parent / "\u81ea\u9009 \u97f3\u4e50"
+        music.mkdir()
+        track = music / "\u9a8c\u6536 \u914d\u4e50.wav"
+        shutil.copy2(self.voice, track)
+        self.start_script("--review-script", "--background-music", track)
+        script_path = self.job / "script.json"
+        script = read_json(script_path)
+        script["segments"][0]["text"] = "Manually revised narration."
+        atomic_write_json(script_path, script)
+        self.cli(
+            "make", self.job, "--background-music", track, "--subtitle-timing", "segments",
+            "--subtitle-mode", "selectable", "--skip-video-check",
+        )
+
+        manifest_path = self.job / "manifest.json"
+        manifest = read_json(manifest_path)
+        self.assertEqual(manifest["bgm_source"], str(track))
+        for key in ("bgm_dir", "bgm_file"):
+            manifest["settings_snapshot"].pop(key, None)
+        atomic_write_json(manifest_path, manifest)
+        mix = self.job / "mix.wav"
+        mix.unlink()
+        before = {
+            path.relative_to(self.job): (path.stat().st_mtime_ns, sha1_file(path))
+            for path in self.job.rglob("*") if path.is_file()
+        }
+        self.analyze_scene.reset_mock()
+        self.synthesize.reset_mock()
+
+        with contextlib.chdir(outside):
+            preview = json.loads(self.cli("make", self.job, "--dry-run", "--json", "--skip-video-check"))
+            after = {
+                path.relative_to(self.job): (path.stat().st_mtime_ns, sha1_file(path))
+                for path in self.job.rglob("*") if path.is_file()
+            }
+            self.assertEqual(after, before)
+            self.assertFalse(default_music.exists())
+            result = json.loads(self.cli("make", self.job, "--json", "--skip-video-check"))
+
+        self.assertEqual(preview["bgm"]["file"], str(track))
+        self.assertEqual(result["stages_executed"], ["mix", "render"])
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(track))
+        self.assertEqual(sha1_file(script_path), before[Path("script.json")][1])
+        self.analyze_scene.assert_not_called()
+        self.synthesize.assert_not_called()
+
+        override_music = outside / "override music"
+        override_music.mkdir()
+        replacement = override_music / "fallback.wav"
+        shutil.copy2(self.revised_voice, replacement)
+        self.cli("make", self.job, "--background-music-dir", override_music, "--skip-video-check")
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
+
+        self.cli("import", self.job, "--background-music", track)
+        imported = Path(read_json(manifest_path)["bgm_source"])
+        self.assertEqual(imported.parent, self.job / "imports")
+        self.assertEqual(sha1_file(imported), sha1_file(track))
+        imported_preview = json.loads(self.cli("make", self.job, "--dry-run", "--json", "--skip-video-check"))
+        self.assertEqual(imported_preview["bgm"]["file"], str(imported))
+        imported_result = json.loads(self.cli("make", self.job, "--json", "--skip-video-check"))
+        self.assertEqual(imported_result["stages_executed"], ["mix", "render"])
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(imported))
+
+        override = outside / "replacement.toml"
+        override.write_text(f'bgm_file = "{replacement}"\n', encoding="utf-8")
+        config_preview = json.loads(self.cli(
+            "make", self.job, "--config", override, "--dry-run", "--json", "--skip-video-check",
+        ))
+        self.assertEqual(config_preview["bgm"]["file"], str(replacement))
+        self.cli("make", self.job, "--config", override, "--skip-video-check")
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
+
+        self.cli("import", self.job, "--background-music", track)
+        override.write_text(f'bgm_dir = "{override_music}"\n', encoding="utf-8")
+        self.cli("make", self.job, "--config", override, "--skip-video-check")
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
+
+        track.unlink()
+        manifest = read_json(manifest_path)
+        manifest["bgm_source"] = str(track)
+        manifest["settings_snapshot"]["bgm_file"] = str(track)
+        atomic_write_json(manifest_path, manifest)
+        mix.unlink()
+        self.cli("make", self.job, "--skip-video-check")
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
+
+        manifest = read_json(manifest_path)
+        manifest.pop("bgm_source")
+        manifest.pop("bgm_metadata", None)
+        manifest["settings"].pop("bgm", None)
+        manifest["settings_snapshot"].pop("bgm_dir", None)
+        manifest["settings_snapshot"].pop("bgm_file", None)
+        atomic_write_json(manifest_path, manifest)
+        mix.unlink()
+        self.cli("make", self.job, "--skip-video-check")
         self.assertIsNone(read_json(manifest_path)["bgm_source"])
 
     def test_mix_reselects_after_bgm_directory_changes(self) -> None:
