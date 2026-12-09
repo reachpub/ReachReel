@@ -1116,6 +1116,51 @@ class ResumeTest(unittest.TestCase):
         self.assertFalse((self.job / "edit").exists())
         self.assertIn("reachreel analyze", self.cli("voiceover", self.job, expected=1))
 
+    def test_make_reuses_custom_bgm_when_rebuilding_mix(self) -> None:
+        self.enterContext(patch(
+            "reachreel.core.config.default_data_root", return_value=self.job.parent / "default data",
+        ))
+        music = self.job.parent / "custom music"
+        music.mkdir()
+        track = music / "chosen track.wav"
+        shutil.copy2(self.voice, track)
+        replacement = music / "replacement.wav"
+        shutil.copy2(self.revised_voice, replacement)
+        self.say_config.write_text(
+            f'tts_engine = "say"\nbgm_dir = "{music}"\nbgm_file = "{track}"\n',
+            encoding="utf-8",
+        )
+        self.start_script(
+            "--config", self.say_config, "--subtitle-timing", "segments", "--subtitle-mode", "selectable",
+            "--skip-video-check",
+        )
+        manifest_path = self.job / "manifest.json"
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(track))
+        (self.job / "mix.wav").unlink()
+        manifest_before = manifest_path.read_bytes()
+        script_before = (self.job / "script.json").read_bytes()
+        self.analyze_scene.reset_mock()
+        self.synthesize.reset_mock()
+
+        preview = json.loads(self.cli("make", self.job, "--dry-run", "--json", "--skip-video-check"))
+        self.assertEqual(preview["bgm"]["file"], str(track))
+        self.assertEqual(manifest_path.read_bytes(), manifest_before)
+        self.assertFalse((self.job / "mix.wav").exists())
+        result = json.loads(self.cli("make", self.job, "--json", "--skip-video-check"))
+
+        self.assertEqual(result["stages_executed"], ["mix", "render"])
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(track))
+        self.assertEqual((self.job / "script.json").read_bytes(), script_before)
+        self.analyze_scene.assert_not_called()
+        self.synthesize.assert_not_called()
+
+        override = self.job.parent / "override.toml"
+        override.write_text(f'bgm_file = "{replacement}"\n', encoding="utf-8")
+        self.cli("make", self.job, "--config", override, "--skip-video-check")
+        self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
+        self.cli("make", self.job, "--no-background-music", "--skip-video-check")
+        self.assertIsNone(read_json(manifest_path)["bgm_source"])
+
     def test_mix_reselects_after_bgm_directory_changes(self) -> None:
         self.start_script("--only", "analyze,script")
         self.cli("voiceover", self.job)

@@ -122,6 +122,24 @@ reachreel doctor
 
 全部 `OK` 即可开始。BGM 目录为空只会显示 `--`，不影响运行。
 
+<a name="upgrade-legacy-installation"></a>
+
+### 3.5 备份并继续旧任务
+
+正式发布的 0.7.0 已使用系统配置目录和 `data_root`。如果已在使用正式版，保留现有设置，直接从下面的备份和预览步骤开始。
+
+1. 保留原来的安装环境。复制配置文件、整个任务目录、原片和自定义背景音乐，再保存一份升级前的备份。将工作副本放在其他位置。任务内保存的原片路径可能是绝对路径。预览时核对该路径，确保原片仍可读取，并确认任务和输出都指向工作副本。
+2. 如果是从 `b4a071f` 等仍使用源码目录内 `config.toml` 的安装升级，按[配置迁移表](CONFIGURATION.md#migrate-legacy-config)转换配置副本，用 `config list` 和 `doctor` 核对路径和制作设置。
+3. 对工作副本运行 `status` 和预览。没有 `profile.json` 的任务会补跑全片分析，预览会显示后续待执行阶段。继续前另存手工编辑过的 `script.json`。如果预览显示路径、配乐或阶段与预期不符，或者续跑后人工稿有变化，先停下来保留两个副本。
+
+```bash
+reachreel status "/path/to/job-copy" --json
+reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --dry-run --json
+reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --json
+```
+
+从早期源码安装升级，或已移动原有配乐时，请显式传入核对过的配置副本。如果任务已保存仍可读取的配乐绝对路径，直接运行 `reachreel make` 即可续跑。请在预览中确认将使用的配乐。成片后核对配乐、人工稿和输出位置，再检查 `qa.json`。如需恢复，使用原来的安装环境和升级前备份，确认备份所用的原片和音乐仍可读取，再显式传入备份配置，从备份的副本继续。
+
 ---
 
 ## 4. 素材准备
@@ -167,7 +185,7 @@ ReachReel 的设置和素材都不放在代码目录里：
 | 音乐、任务、成片 | `~/reach-workspace/reachreel/` |
 | 设置文件 | `~/Library/Application Support/reachreel/config.toml`（Linux 为 `~/.config/reachreel/config.toml`） |
 
-素材目录是一个普通可见目录：`~/reach-workspace/reachreel/inputs/bgm/` 放音乐，`~/reach-workspace/reachreel/output/` 放任务目录和成片，Finder 里能直接打开。`~/reach-workspace` 是 Reach 各产品共用的容器，每个产品只占一个子目录，所以工具之间不会互相扫到对方的文件。`reachreel doctor` 会打印这两个路径，`reachreel --help` 会打印设置文件路径。想把素材放到移动硬盘，就改设置文件里的 `data_root`。
+素材目录是一个普通可见目录：`~/reach-workspace/reachreel/inputs/bgm/` 放音乐，`~/reach-workspace/reachreel/output/` 放任务目录和成片，Finder 里能直接打开。`~/reach-workspace` 是 Reach 各产品共用的容器，每个产品只占一个子目录，所以工具之间不会互相扫到对方的文件。`reachreel doctor` 会打印这两个路径，`reachreel --help` 会打印设置文件路径。想在移动硬盘查找配乐和保存新任务，就改设置文件里的 `data_root`。已有素材可按需手动复制。
 
 把音乐放进 `~/reach-workspace/reachreel/inputs/bgm/`：
 
@@ -188,7 +206,7 @@ ReachReel 的设置和素材都不放在代码目录里：
 指定某一首：
 
 ```bash
-reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music "$HOME/reach-workspace/reachreel/inputs/bgm/calm-morning.mp3"
 ```
 
 不加背景音乐时，运行下面的命令。
@@ -213,7 +231,7 @@ reachreel make video.mp4 --no-background-music
 reachreel make "$HOME/Movies/Trip.mp4"
 ```
 
-完成后，终端会打印成片路径。例如 `output/Trip_12ab34cd56ef7890/Trip_narrated.mp4`。如果想补充背景或调整旁白口吻，再按需要加参数。
+完成后，终端会打印成片路径。例如 `~/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890/Trip_narrated.mp4`。如果想补充背景或调整旁白口吻，再按需要加参数。
 
 ```bash
 reachreel make "$HOME/Movies/Trip.mp4" \

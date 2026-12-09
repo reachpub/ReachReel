@@ -24,7 +24,8 @@ from ..prompts import text as prompt_text
 from .paths import data_root as default_data_root
 
 # Path settings whose relative values are anchored on the data root.
-_PATH_SETTINGS = ("workspace", "bgm_dir", "bgm_file", "tts_ref_audio")
+_BGM_PATH_SETTINGS = ("bgm_dir", "bgm_file")
+_PATH_SETTINGS = ("workspace", *_BGM_PATH_SETTINGS, "tts_ref_audio")
 
 DEFAULT_QWEN3_CUSTOM_VOICE_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit"
 DEFAULT_QWEN3_BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
@@ -230,10 +231,13 @@ class Settings:
         for key, value in (inherited or {}).items():
             if key == "ollama_url":
                 value = public_ollama_url(value)
-            # Where music and renders live is an environment fact, not a
-            # production choice: a saved job keeps its settings but follows the
-            # current configuration for these paths.
-            if key in valid and key not in _PATH_SETTINGS and value is not None:
+            if key not in valid or value is None:
+                continue
+            # Saved music paths are production inputs. Older relative values lack
+            # the original working directory, so only inherit absolute paths.
+            if key not in _PATH_SETTINGS or (
+                key in _BGM_PATH_SETTINGS and Path(str(value)).is_absolute()
+            ):
                 setattr(settings, key, value)
         settings.content_language = normalize_content_language(settings.content_language)
         cli = {
@@ -303,10 +307,11 @@ class Settings:
         called_out = set(overrides) | set(Settings.environment_values())
         for key in _PATH_SETTINGS:
             value = str(getattr(settings, key) or "").strip()
-            if not value or key in called_out:
+            if not value or (key in called_out and key not in _BGM_PATH_SETTINGS):
                 continue
             path = Path(value).expanduser()
-            setattr(settings, key, str(path if path.is_absolute() else root / path))
+            base = Path.cwd() if key in called_out else root
+            setattr(settings, key, str(path if path.is_absolute() else base / path))
 
     @staticmethod
     def environment_values() -> dict[str, Any]:

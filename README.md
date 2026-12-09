@@ -19,27 +19,36 @@ cd ReachReel
 ./install.sh
 ```
 
-The installer asks which language to use for your videos and where to save projects and finished videos. Press Enter at the workspace prompt to use `output` inside `ReachReel`. To set up the dependencies yourself, follow the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation).
+Choose the video language and data directory during installation. Press Enter to use `~/reach-workspace/reachreel`. The installer saves settings to `~/Library/Application Support/reachreel/config.toml`. Put background music in `inputs/bgm/` under the data directory.
+
+Use `./install.sh --data-dir DIR` to set the data directory during installation. Use `make --workspace DIR` to choose where to put the new job directory. See the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation) or the [early source installation upgrade guide](docs/en/USER_GUIDE.md#upgrade-legacy-installation).
 
 ## 2. Make your first video
 
-Stay in the `ReachReel` folder from the previous step. Replace the example path with the path to your video. Keep the quotes if the path includes spaces. ReachReel automatically loads the settings you picked during installation.
+Run these commands from the `ReachReel` folder where you installed it. They save the absolute command path, switch to your home folder, and then check the setup and make the video. Replace the example video path with yours and keep the quotes.
 
 ```bash
-.venv/bin/reachreel make "$HOME/Movies/Trip.mp4"
+REACHREEL_BIN="$PWD/.venv/bin/reachreel"
+cd "$HOME"
+"$REACHREEL_BIN" doctor
+"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4"
 ```
 
 This command writes the narration, generates voiceover and subtitles, and combines them with the original footage. If asked to confirm the paths, check the input and output locations and enter `y`.
 
 ## 3. Find the finished video
 
-The command prints the path to the finished video. For an input named `Trip.mp4`, the result goes under the project's `output` directory by default.
+The command prints the path to the finished video. For a video named `Trip.mp4`, the default path looks like this.
 
 ```text
-output/Trip_12ab34cd56ef7890/Trip_narrated.mp4
+$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890/Trip_narrated.mp4
 ```
 
-Use the exact job directory printed in Terminal. In that directory, `subtitles.srt` is the separate subtitle file, `script.json` holds the narration, and `qa.json` holds the video check results.
+Use the exact job directory printed in Terminal. That directory holds `subtitles.srt` for the separate subtitles and `script.json` for the narration. Run the following check to save the results in `qa.json` and get a nonzero exit code for any warning.
+
+```bash
+"$REACHREEL_BIN" check-video "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890" --fail-on-warning --json
+```
 
 ## Common next steps
 
@@ -48,7 +57,7 @@ Use the exact job directory printed in Terminal. In that directory, `subtitles.s
 Use `--language en` for English or `--language zh` for Chinese. This sets the interface, narration, subtitles, and voiceover together. To make an English video, select the English voiceover pack during installation.
 
 ```bash
-.venv/bin/reachreel make "$HOME/Movies/Trip.mp4" --language en
+"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4" --language en
 ```
 
 For a Chinese interface with an English video, add `--ui-language zh`. The [language guide](docs/en/USER_GUIDE.md#choose-languages) shows how to check your English voiceover setup and choose an accent.
@@ -56,13 +65,13 @@ For a Chinese interface with an English video, add `--ui-language zh`. The [lang
 ### Read the narration before making the video
 
 ```bash
-.venv/bin/reachreel make "$HOME/Movies/Trip.mp4" --review-script
+"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4" --review-script
 ```
 
 Open `script.md` in the job directory to read the narration. To change a line, edit its `text` in `script.json`. Then replace the path below with the new job directory to generate the voiceover and finish the video.
 
 ```bash
-.venv/bin/reachreel make "output/Trip_12ab34cd56ef7890"
+"$REACHREEL_BIN" make "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890"
 ```
 
 ### Let viewers turn subtitles on or off
@@ -70,7 +79,7 @@ Open `script.md` in the job directory to read the narration. To change a line, e
 Render the existing job again. Replace the example directory with your job directory.
 
 ```bash
-.venv/bin/reachreel render "output/Trip_12ab34cd56ef7890" --subtitle-mode selectable
+"$REACHREEL_BIN" render "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890" --subtitle-mode selectable
 ```
 
 ## Find a guide

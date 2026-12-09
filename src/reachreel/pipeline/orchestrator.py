@@ -766,6 +766,17 @@ class Pipeline:
             settings=self.settings,
         )
 
+    def _reusable_bgm(self) -> Path | None:
+        saved = self.bgm_source
+        if saved is None or not saved.is_absolute() or not saved.is_file():
+            return None
+        resolved = saved.resolve()
+        if resolved.is_relative_to(self.workdir):
+            return saved
+        if not self.settings.bgm_file and resolved.parent == self.settings.resolved_bgm_dir().resolve():
+            return saved
+        return None
+
     def make_mix(self, *, bgm_file: Path | None, no_bgm: bool) -> None:
         assert self._segments is not None
         info = self.load_video()
@@ -773,15 +784,6 @@ class Pipeline:
         duration = cuts.edited_duration if cuts is not None else info.duration
         bgm_wav = None
         directory = self.settings.resolved_bgm_dir()
-        saved = self.bgm_source
-        if saved is not None and (
-            not saved.is_file()
-            or (
-                not saved.resolve().is_relative_to(self.workdir)
-                and saved.absolute().parent.resolve() != directory.resolve()
-            )
-        ):
-            saved = None
         chosen = None
         if not no_bgm:
             if bgm_file is not None:
@@ -790,9 +792,9 @@ class Pipeline:
                 candidate = bgm_file.expanduser()
                 if not candidate.is_file():
                     raise ValueError(f"Background music not found: {candidate}")
-                chosen = candidate
+                chosen = candidate.absolute()
             else:
-                chosen = saved or pick_bgm(self.settings)
+                chosen = self._reusable_bgm() or pick_bgm(self.settings)
         self.bgm_disabled = chosen is None
         self.bgm_source = chosen
         self.bgm_metadata = bgm_metadata(chosen) if chosen else None
@@ -2492,7 +2494,7 @@ class Pipeline:
             },
             "bgm": {
                 "enabled": not self._resolve_no_bgm(no_bgm, bgm_file),
-                "file": str(bgm_file) if bgm_file else (settings.bgm_file or None),
+                "file": str(bgm_file or self._reusable_bgm() or settings.bgm_file) or None,
                 "dir": str(settings.resolved_bgm_dir()),
             },
             "cache": {
