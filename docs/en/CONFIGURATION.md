@@ -30,7 +30,7 @@ Set `data_root` to choose where ReachReel looks for music and saves new jobs. To
 
 ReachReel uses `~/reach-workspace/reachreel` as its default data directory, not the parent `~/reach-workspace`. Use the ReachReel-specific directory when locating jobs and assets.
 
-Existing jobs reuse the production settings saved in their work directories. When continuing a job with custom background music, pass the settings file with its music directory and filename via `--config FILE` so a rebuilt mix uses the intended track. You can also use this option to choose a different settings file for a new job.
+Existing jobs reuse the production settings saved in their work directories, including absolute background music paths. Use `--config FILE` to point an existing job at a different music folder or track, or to choose settings for a new job.
 
 ```bash
 reachreel make video.mp4 --config alternate.toml

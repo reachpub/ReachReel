@@ -138,7 +138,7 @@ reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --dry-run 
 reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --json
 ```
 
-Pass the checked settings copy explicitly when continuing a job with custom music, including jobs from the official release. Otherwise, rebuilding the mix can look in the default music directory and omit your selected track. After the run, check the music, edited script, output location, and `qa.json`. To roll back, use the old installation with a copy of the pre-upgrade backup. Check that it can still read the source and music and pass the backed-up settings explicitly when continuing.
+Use the checked settings copy for early source installations or when the saved music has moved. A job with a valid saved absolute music path can continue with plain `reachreel make`. Check the preview to confirm which track will be used. After the run, check the music, edited script, output location, and `qa.json`. To roll back, use the old installation with a copy of the pre-upgrade backup. Check that it can still read the source and music and pass the backed-up settings explicitly when continuing.
 
 ---
 

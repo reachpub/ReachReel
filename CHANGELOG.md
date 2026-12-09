@@ -8,6 +8,8 @@
 
 - `mlx-whisper` subtitle alignment now adds ReachReel's resolved FFmpeg directory (such as keg-only Homebrew `ffmpeg-full`) to `PATH` while transcribing, so macOS runs without `ffmpeg` on the shell `PATH` no longer fall back to the TTS timeline.
 
+- Retain a job's saved custom background music when `make` rebuilds the mix. The preview shows the retained track, and explicit music settings can still select a different one.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
