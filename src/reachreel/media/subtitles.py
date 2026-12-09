@@ -410,7 +410,8 @@ def write_ass(
     """Write an ASS overlay whose PlayRes matches the output pixel resolution.
 
     `subtitle_size` and the margins are therefore real pixels: libass does not
-    apply its default 384x288 scaling.
+    apply its default 384x288 scaling. Let libass wrap overwide lines while
+    preserving the explicit line breaks and cue timings.
     """
     width = max(2, int(width))
     height = max(2, int(height))
@@ -424,7 +425,7 @@ def write_ass(
         "ScriptType: v4.00+",
         f"PlayResX: {width}",
         f"PlayResY: {height}",
-        "WrapStyle: 2",
+        "WrapStyle: 0",
         "ScaledBorderAndShadow: yes",
         "",
         "[V4+ Styles]",

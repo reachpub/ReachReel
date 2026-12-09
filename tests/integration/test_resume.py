@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import tempfile
 import unittest
@@ -19,6 +20,7 @@ from reachreel.core.config import Settings
 from reachreel.core.util import (
     atomic_write_json,
     ffmpeg_bin,
+    ffmpeg_full,
     ffprobe_duration,
     ffprobe_json,
     find_ffmpeg,
@@ -31,7 +33,13 @@ from reachreel.domain.models import NarrationSegment
 from reachreel.generation.script import generate_script
 from reachreel.i18n import current_language, set_language
 from reachreel.media.audio import mix_audio
-from reachreel.pipeline.qa import _cut_sample_images
+from reachreel.media.render import render
+from reachreel.pipeline.qa import (
+    QAThresholds,
+    _cut_sample_images,
+    subtitle_margin_status,
+    subtitle_pixel_bounds,
+)
 from reachreel.pipeline.stage_inputs import StageInputs
 
 
@@ -166,6 +174,49 @@ class ResumeTest(unittest.TestCase):
         self.cli("mix", self.job, "--no-background-music")
         self.cli("render", self.job, "--subtitle-mode", "selectable")
         return self._recorded_output()
+
+    def test_hard_subtitles_fit_inside_narrow_portrait_margins(self) -> None:
+        if not ffmpeg_full():
+            self.skipTest("FFmpeg with libass is required")
+        self.job.mkdir()
+        source = self.job / "portrait.mp4"
+        run(
+            [ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=black:s=432x768:r=24:d=3", source],
+            timeout=30,
+        )
+        subtitles = self.job / "subtitles.srt"
+        for language, line in (
+            ("zh", "溪流中石头上的青苔随水流晃动。"),
+            ("en", "Water flows around the stones on the riverbed."),
+        ):
+            with self.subTest(language=language):
+                content = f"1\n00:00:00,250 --> 00:00:02,750\n{line}\n"
+                subtitles.write_text(content, encoding="utf-8")
+                output = self.job / f"portrait-{language}.mp4"
+                self.assertTrue(render(
+                    video=source, audio=self.voice, subtitles=subtitles, out=output,
+                    settings=Settings(content_language=language, preset="ultrafast"),
+                ))
+                frame = run([
+                    ffmpeg_bin(), "-hide_banner", "-ss", "1", "-i", output,
+                    "-vf", "bbox=min_val=20,metadata=print", "-frames:v", "1", "-f", "null", "-",
+                ], timeout=30)
+                actual = {
+                    axis: int(pixel)
+                    for axis, pixel in re.findall(r"lavfi\.bbox\.(x[12]|y[12])=(\d+)", frame.stderr)
+                }
+                measured = subtitle_pixel_bounds(
+                    subtitles, width=432, height=768, duration=3, settings={},
+                    ass_path=subtitles.with_suffix(".ass"),
+                )
+                self.assertIsNotNone(measured)
+                status, _ = subtitle_margin_status(
+                    measured, width=432, height=768, settings={}, thresholds=QAThresholds(),
+                )
+                self.assertEqual(status, "pass", measured)
+                self.assertGreaterEqual(actual["x1"], 44)
+                self.assertGreaterEqual(431 - actual["x2"], 44)
+                self.assertEqual(subtitles.read_text(encoding="utf-8"), content)
 
     def test_applying_an_edit_with_no_enabled_narration_renders_without_subtitles(self) -> None:
         self.start_script("--only", "analyze,script", "--no-background-music")

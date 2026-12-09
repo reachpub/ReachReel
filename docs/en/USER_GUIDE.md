@@ -1332,7 +1332,7 @@ reachreel render output/my-job --subtitle-margin-bottom 220 --subtitle-margin-le
 
 If the job already uses a preset, it takes priority over explicit margins. [Subtitle settings](CONFIGURATION.md#subtitle-look)
 
-QA's `subtitle_overflow_pixels` renders the actual `subtitles.ass` used by hard subtitles (falling back to the SRT for old work directories) and measures the left/right/bottom margins with pixel bounding boxes. When it reports overflow, first reduce the font size or characters per line, or adjust the safe margins.
+QA's `subtitle_overflow_pixels` renders the actual `subtitles.ass` used by hard subtitles (falling back to the SRT for old work directories) and measures the left/right/bottom margins with pixel bounding boxes. For a narrow video rendered before automatic wrapping, run `reachreel render "/path/to/job"` and then run `check-video` again. If the new render still reports overflow, reduce the font size or characters per line, or adjust the safe margins.
 
 ### 12.7 Subtitles contain typos
 

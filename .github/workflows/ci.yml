@@ -106,6 +106,12 @@ jobs:
           if ! command -v ffmpeg > /dev/null || ! command -v ffprobe > /dev/null; then
             brew install ffmpeg
           fi
+          if ! brew list --versions ffmpeg-full > /dev/null; then
+            brew install ffmpeg-full
+          fi
+          ffmpeg_full="$(brew --prefix ffmpeg-full)/bin/ffmpeg"
+          "$ffmpeg_full" -hide_banner -h filter=subtitles | grep -F wrap_unicode
+          echo "FFMPEG_FULL=$ffmpeg_full" >> "$GITHUB_ENV"
           ffmpeg -version
           ffprobe -version
 

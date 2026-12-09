@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,6 +19,21 @@ def _escape_filter_path(path: Path) -> str:
     text = str(path.resolve()).replace("\\", "/")
     text = text.replace(":", "\\:").replace("'", "\\'")
     return text
+
+
+@lru_cache(maxsize=4)
+def _supports_unicode_wrap(ffmpeg: str) -> bool:
+    result = run([ffmpeg, "-hide_banner", "-h", "filter=subtitles"], check=False, timeout=10)
+    return result.returncode == 0 and any(
+        line.lstrip().startswith("wrap_unicode ") for line in result.stdout.splitlines()
+    )
+
+
+def generated_subtitle_filter(path: Path, ffmpeg: str) -> str:
+    """Use Unicode break opportunities for generated ASS when FFmpeg supports them."""
+    expression = f"subtitles=filename='{_escape_filter_path(path)}'"
+    # FFmpeg enables Unicode wrapping by default for SRT, but not for native ASS.
+    return f"{expression}:wrap_unicode=1" if _supports_unicode_wrap(ffmpeg) else expression
 
 
 def output_dimensions(width: int, height: int, settings: Settings) -> tuple[int, int]:
@@ -204,15 +220,17 @@ def _render(
                 settings=settings,
             )
             ass_path = generated_ass
+            subtitle_filter = generated_subtitle_filter(ass_path, ffmpeg)
         else:
             ass_path = subtitles
+            subtitle_filter = f"subtitles=filename='{_escape_filter_path(ass_path)}'"
         LOG.info("Hard subtitle layout: %s (%dx%d)", ass_path.name, out_width, out_height)
         vf_parts: list[str] = []
         if settings.output_height:
             vf_parts.append(f"scale=-2:{settings.output_height}:flags=lanczos")
         if settings.output_fps:
             vf_parts.append(f"fps={settings.output_fps:g}")
-        vf_parts.append(f"subtitles=filename='{_escape_filter_path(ass_path)}'")
+        vf_parts.append(subtitle_filter)
         if cuts is not None and cuts.clips:
             filter_args = ["-filter_complex", video_cut_filter_graph(cuts, vf_parts)]
             video_map = "[vout]"

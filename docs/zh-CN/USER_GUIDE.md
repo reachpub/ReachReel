@@ -1335,7 +1335,7 @@ reachreel render output/my-job --subtitle-margin-bottom 220 --subtitle-margin-le
 
 任务已启用平台预设时，优先使用预设的边距。[字幕设置](CONFIGURATION.md#subtitle-look)
 
-QA 的 `subtitle_overflow_pixels` 会直接渲染硬字幕使用的 `subtitles.ass`（旧工作目录回退 SRT），用像素包围盒测量左右/底部边距；报超框时优先减小字号/每行字数，或调整安全边距。
+QA 的 `subtitle_overflow_pixels` 会直接渲染硬字幕使用的 `subtitles.ass`（旧工作目录回退 SRT），用像素包围盒测量左右/底部边距；如果窄幅成片是在自动换行功能加入前导出的，请运行 `reachreel render "/path/to/job"` 重新渲染，再运行 `check-video` 复查。如果仍报超框，可减小字号或每行字数，或调整安全边距。
 
 ### 12.7 字幕有错字
 

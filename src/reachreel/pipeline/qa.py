@@ -374,7 +374,9 @@ def subtitle_pixel_bounds(
     if not ffmpeg or "subtitles" not in ffmpeg_filters(ffmpeg):
         return None
     if ass_path is not None and ass_path.exists():
-        subtitle_filter = f"subtitles=filename='{_escape_filter_path(ass_path)}'"
+        from ..media.render import generated_subtitle_filter
+
+        subtitle_filter = generated_subtitle_filter(ass_path, ffmpeg)
     else:
         style = _subtitle_style(settings).replace("'", "\\'")
         subtitle_filter = (

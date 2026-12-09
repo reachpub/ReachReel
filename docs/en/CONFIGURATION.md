@@ -332,7 +332,7 @@ Sampling options such as `--tts-temperature`, `--tts-top-p`, `--tts-top-k`, `--t
 
 `--subtitle-timing` chooses how subtitles are timed for the current command.
 
-Hard subtitles generate `subtitles.ass`, where `PlayResX/Y` equals the output resolution. The font size and margins above are therefore real pixels in the final video and are no longer affected by libass's default 384×288 scaling. Soft subtitles still use `subtitles.srt`.
+Hard subtitles generate `subtitles.ass`, where `PlayResX/Y` equals the output resolution. The font size and margins above are therefore real pixels in the final video and are no longer affected by libass's default 384×288 scaling. On narrow frames, FFmpeg wraps long hard-subtitle lines at the side margins. Chinese wrapping in the generated ASS requires a build with libass Unicode line breaking, such as current Homebrew `ffmpeg-full`. The separate `subtitles.srt` and cue times stay the same.
 
 Platform presets set the three margins and take precedence over `subtitle_margin_*`:
 

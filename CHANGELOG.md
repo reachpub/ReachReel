@@ -10,6 +10,8 @@
 
 - Retain a job's saved custom background music when `make` rebuilds the mix. The preview shows the retained track, and explicit music settings can still select a different one.
 
+- Wrap hard subtitles within the horizontal safe area on narrow videos, including Chinese text, without changing the separate subtitle file or its timing.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added
