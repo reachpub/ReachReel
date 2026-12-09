@@ -26,11 +26,11 @@
 | 背景音乐 | `~/reach-workspace/reachreel/inputs/bgm/` |
 | 任务目录与成片 | `~/reach-workspace/reachreel/output/` |
 
-用 `data_root` 指定查找背景音乐和保存新任务的位置。要把已有素材放到新目录，请手动复制。安装时可在提示中选择目录，也可用 `--data-dir DIR` 指定。设置文件放在系统配置目录（很少改），`reachreel --help` 和 `reachreel doctor` 都会打印它的路径。
+把 `data_root` 指到别处（例如移动硬盘）就能整体搬走；安装时会询问，也可用 `--data-dir DIR` 指定。设置文件放在系统配置目录（很少改），`reachreel --help` 和 `reachreel doctor` 都会打印它的路径。
 
 ReachReel 的默认数据目录是 `~/reach-workspace/reachreel`，不是上一级的 `~/reach-workspace`。查找任务和素材时，请使用 ReachReel 专用目录。
 
-已有任务沿用工作目录里保存的制作设置，包括背景音乐的绝对路径。用 `--config FILE` 可为已有任务指定其他音乐目录或曲目，也可为新任务选用配置文件。
+已有任务沿用工作目录里保存的设置。用 `--config FILE` 可为新任务选用另一份配置，或覆盖已有任务的设置。
 
 ```bash
 reachreel make video.mp4 --config alternate.toml
@@ -75,48 +75,6 @@ reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh
 - `config.toml` 里的 `data_root` 如果是相对路径，相对于当前工作目录解析。
 
 对于 `make`、`analyze`、`scan` 和 `run`，已读取的配置文件中的 `workspace` 会指定输出父目录，并跳过默认路径确认。`--workspace DIR` 可在本次调用中覆盖该设置。
-
-<a name="migrate-legacy-config"></a>
-
-### 转换早期源码安装的配置
-
-如果当前安装从源码目录读取 `config.toml`，例如修订版 `b4a071f`，请按下表转换。正式发布的 0.7.0 wheel 已使用当前的参数名和系统配置目录。完整流程见[备份并继续旧任务](USER_GUIDE.md#upgrade-legacy-installation)。
-
-1. 把旧的 `config.toml` 复制为 `converted.toml`，只编辑副本。为 ReachReel 素材设置绝对路径 `data_root`。旧配置中的相对路径 `workspace`、`bgm_dir`、`bgm_file`、`tts_ref_audio` 都以旧配置文件所在目录为基准。先换算成绝对路径，再按需要指向验收用的备份副本。新配置中的相对值以 `data_root` 为基准。
-2. 按下表改名，并从副本中删除旧键。如果旧文件同时设置了 `workspace` 和 `work_root`，保留实际生效的 `workspace`。也检查调用脚本和已导出的环境变量。
-3. 从两个源码目录之外运行下面的命令，并使用配置副本的绝对路径。将解析后的路径、模型、语言、音频和画质设置与旧任务及预期映射逐项核对。配置文件可以成功加载，同时忽略未知键。
-
-```bash
-reachreel config list --config "/path/to/converted.toml" --json
-reachreel doctor --config "/path/to/converted.toml" --json
-```
-
-| 用途 | 旧名称 | 当前名称 |
-|---|---|---|
-| 安装器 | `--workspace DIR` | `--data-dir DIR` |
-| 制作命令 | `--workspace DIR` | `--workspace DIR` |
-| 配置 | `work_root` | `workspace` |
-| 配置 | `vlm_model` | `vision_model` |
-| 配置 | `vlm_workers` | `vision_workers` |
-| 配置 | `vlm_frames_per_scene` | `vision_frames_per_shot` |
-| 配置 | `vlm_frame_dedup` | `vision_frame_dedup` |
-| 配置 | `vlm_max_width` | `vision_max_width` |
-| 配置 | `scene_threshold` | `shot_sensitivity` |
-| 配置 | `crf` | `quality` |
-| 配置 | `target_lufs` | `loudness` |
-| 配置 | `true_peak` | `peak_ceiling` |
-| 配置 | `two_pass_loudnorm` | `accurate_loudness` |
-| 配置 | `whisper_model` | `subtitle_model` |
-| 配置 | `asr_language` | `subtitle_language` |
-| 环境变量 | `REACHREEL_VLM_MODEL` | `REACHREEL_VISION_MODEL` |
-| 命令行 | `--vlm-model` / `--vlm-workers` / `--vlm-frames` / `--vlm-dedup` | `--vision-model` / `--vision-workers` / `--vision-frames` / `--vision-dedup` |
-| 命令行 | `--scene-threshold` | `--shot-sensitivity` |
-| 命令行 | `--crf` / `--target-lufs` | `--quality` / `--loudness` |
-| 命令行 | `--whisper-model` / `--asr-language` | `--subtitle-model` / `--subtitle-language` |
-| 命令行 | `--only vlm` / `--only scenes` | `--only analyze` |
-| 命令行 | `--only subtitles` / `--only qa` | `--only subtitle` / `--only check-video` |
-
-`quality` 只接受三个档位。旧 CRF 为 18、23、28 时，分别选择 `high`、`balanced`、`small`。其他数字没有等值档位，请选定一个档位后检查成片。旧命令行选项和旧 `--only` 别名会报错。
 
 ---
 

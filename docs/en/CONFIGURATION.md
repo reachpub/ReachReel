@@ -26,11 +26,11 @@ Media lives in a visible folder so you can browse the videos you made:
 | music | `~/reach-workspace/reachreel/inputs/bgm/` |
 | job directories and finished videos | `~/reach-workspace/reachreel/output/` |
 
-Set `data_root` to choose where ReachReel looks for music and saves new jobs. To put existing media there too, copy it yourself. Use the installer prompt or `--data-dir DIR` to set the directory during installation. A settings file stays in the platform configuration directory because it is edited rarely; `reachreel --help` and `reachreel doctor` both print its path.
+Point `data_root` somewhere else — an external drive, for example — to move all of it. `--data-dir DIR` sets it during installation, and the installer asks for it. A settings file stays in the platform configuration directory because it is edited rarely; `reachreel --help` and `reachreel doctor` both print its path.
 
 ReachReel uses `~/reach-workspace/reachreel` as its default data directory, not the parent `~/reach-workspace`. Use the ReachReel-specific directory when locating jobs and assets.
 
-Existing jobs reuse the production settings saved in their work directories, including absolute background music paths. Use `--config FILE` to point an existing job at a different music folder or track, or to choose settings for a new job.
+Existing jobs continue to use the settings saved in their work directories. Use `--config FILE` to choose another file for a new job or to override settings for an existing job.
 
 ```bash
 reachreel make video.mp4 --config alternate.toml
@@ -73,48 +73,6 @@ The work directory snapshot saves the Ollama host, port, and proxy path. URL use
 - A relative `data_root` in `config.toml` resolves relative to the current working directory.
 
 For `make`, `analyze`, `scan`, and `run`, setting `workspace` in the loaded configuration selects the output parent and skips the default output confirmation. Override it for one invocation with `--workspace DIR`.
-
-<a name="migrate-legacy-config"></a>
-
-### Convert settings from an early source installation
-
-Use this table if your installation reads `config.toml` from the checkout, as revision `b4a071f` did. The official 0.7.0 wheel already uses the current names and platform configuration directory. See [Back up and continue an older job](USER_GUIDE.md#upgrade-legacy-installation) for the full procedure.
-
-1. Copy the old `config.toml` to `converted.toml` and edit the copy. Set an absolute `data_root` for ReachReel media. In the old file, a relative `workspace`, `bgm_dir`, `bgm_file`, or `tts_ref_audio` was resolved against the old config file's directory. Convert each to an absolute path first, then point it at the backed-up test copy where appropriate. A new relative value resolves against `data_root`.
-2. Apply the mappings below. Remove the old keys from the copy. If the old file sets both `workspace` and `work_root`, preserve the effective `workspace`. Check any launch scripts and exported environment variables for the old names too.
-3. Run the following commands from a directory outside both checkouts. Use absolute paths to your copies. Compare the resolved paths and model, language, audio, and quality settings with the old job and your intended mappings. Loading a file can succeed while ignoring unknown keys.
-
-```bash
-reachreel config list --config "/path/to/converted.toml" --json
-reachreel doctor --config "/path/to/converted.toml" --json
-```
-
-| Where | Old name | Current name |
-|---|---|---|
-| Installer | `--workspace DIR` | `--data-dir DIR` |
-| Production | `--workspace DIR` | `--workspace DIR` |
-| Config | `work_root` | `workspace` |
-| Config | `vlm_model` | `vision_model` |
-| Config | `vlm_workers` | `vision_workers` |
-| Config | `vlm_frames_per_scene` | `vision_frames_per_shot` |
-| Config | `vlm_frame_dedup` | `vision_frame_dedup` |
-| Config | `vlm_max_width` | `vision_max_width` |
-| Config | `scene_threshold` | `shot_sensitivity` |
-| Config | `crf` | `quality` |
-| Config | `target_lufs` | `loudness` |
-| Config | `true_peak` | `peak_ceiling` |
-| Config | `two_pass_loudnorm` | `accurate_loudness` |
-| Config | `whisper_model` | `subtitle_model` |
-| Config | `asr_language` | `subtitle_language` |
-| Environment | `REACHREEL_VLM_MODEL` | `REACHREEL_VISION_MODEL` |
-| CLI | `--vlm-model` / `--vlm-workers` / `--vlm-frames` / `--vlm-dedup` | `--vision-model` / `--vision-workers` / `--vision-frames` / `--vision-dedup` |
-| CLI | `--scene-threshold` | `--shot-sensitivity` |
-| CLI | `--crf` / `--target-lufs` | `--quality` / `--loudness` |
-| CLI | `--whisper-model` / `--asr-language` | `--subtitle-model` / `--subtitle-language` |
-| CLI | `--only vlm` / `--only scenes` | `--only analyze` |
-| CLI | `--only subtitles` / `--only qa` | `--only subtitle` / `--only check-video` |
-
-`quality` accepts three presets. For old CRFs of 18, 23, and 28, choose `high`, `balanced`, and `small`, respectively. Other numbers have no exact preset. Choose a preset and inspect the new render. Old CLI options and old `--only` aliases are rejected.
 
 ---
 

@@ -122,24 +122,6 @@ reachreel doctor
 
 Once everything shows `OK`, you are ready to start. An empty BGM directory only shows `--` and does not affect the run.
 
-<a name="upgrade-legacy-installation"></a>
-
-### 3.5 Back up and continue an older job
-
-The official 0.7.0 release already uses the platform settings file and `data_root`. If you installed that release, keep the current settings and start with the backup and preview below.
-
-1. Keep the old installation available. Copy the configuration, the entire job directory, the source video, and any custom music. Keep a pre-upgrade backup and put your working copies elsewhere. The job may store an absolute source path. Check that this path is readable and that the job and output paths point into your working copy.
-2. If you are upgrading a checkout with a local `config.toml`, such as `b4a071f`, follow the [configuration mapping table](CONFIGURATION.md#migrate-legacy-config). Check paths and production settings using `config list` and `doctor`.
-3. Run `status` and preview the working copy. A job without `profile.json` needs whole-video analysis, and the preview lists subsequent pending stages. Save a separate copy of any hand-edited `script.json` before continuing. Stop and keep both copies if the paths, music, or planned stages differ from your expectations, or if the edited script changes during the run.
-
-```bash
-reachreel status "/path/to/job-copy" --json
-reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --dry-run --json
-reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --json
-```
-
-Use the checked settings copy for early source installations or when the saved music has moved. A job with a valid saved absolute music path can continue with plain `reachreel make`. Check the preview to confirm which track will be used. After the run, check the music, edited script, output location, and `qa.json`. To roll back, use the old installation with a copy of the pre-upgrade backup. Check that it can still read the source and music and pass the backed-up settings explicitly when continuing.
-
 ---
 
 ## 4. Preparing your media
@@ -185,7 +167,7 @@ ReachReel keeps settings and media outside the code folder:
 | Music, jobs, videos | `~/reach-workspace/reachreel/` |
 | Settings file | `~/Library/Application Support/reachreel/config.toml` (Linux: `~/.config/reachreel/config.toml`) |
 
-The media folder is a normal visible folder: `~/reach-workspace/reachreel/inputs/bgm/` holds music and `~/reach-workspace/reachreel/output/` holds job directories and finished videos. `~/reach-workspace` is the shared container for every Reach product; each product owns one child folder, so tools never look at each other's files. `reachreel doctor` prints both paths, and `reachreel --help` prints the settings path. Set `data_root` in the settings file to use another volume for music and new jobs. Copy existing media there yourself if needed.
+The media folder is a normal visible folder: `~/reach-workspace/reachreel/inputs/bgm/` holds music and `~/reach-workspace/reachreel/output/` holds job directories and finished videos. `~/reach-workspace` is the shared container for every Reach product; each product owns one child folder, so tools never look at each other's files. `reachreel doctor` prints both paths, and `reachreel --help` prints the settings path. Point `data_root` in the settings file at another volume to move all media there.
 
 Put music in `~/reach-workspace/reachreel/inputs/bgm/`:
 
@@ -231,7 +213,7 @@ Replace the example path with the path to your video. ReachReel automatically lo
 reachreel make "$HOME/Movies/Trip.mp4"
 ```
 
-The command prints the path to the finished video, for example `~/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890/Trip_narrated.mp4`. Add options when you want to supply background or change how the narration sounds.
+The command prints the path to the finished video, for example `output/Trip_12ab34cd56ef7890/Trip_narrated.mp4`. Add options when you want to supply background or change how the narration sounds.
 
 ```bash
 reachreel make "$HOME/Movies/Trip.mp4" \
