@@ -185,7 +185,7 @@ ReachReel 的设置和素材都不放在代码目录里：
 | 音乐、任务、成片 | `~/reach-workspace/reachreel/` |
 | 设置文件 | `~/Library/Application Support/reachreel/config.toml`（Linux 为 `~/.config/reachreel/config.toml`） |
 
-素材目录是一个普通可见目录：`~/reach-workspace/reachreel/inputs/bgm/` 放音乐，`~/reach-workspace/reachreel/output/` 放任务目录和成片，Finder 里能直接打开。`~/reach-workspace` 是 Reach 各产品共用的容器，每个产品只占一个子目录，所以工具之间不会互相扫到对方的文件。`reachreel doctor` 会打印这两个路径，`reachreel --help` 会打印设置文件路径。想把素材放到移动硬盘，就改设置文件里的 `data_root`。
+素材目录是一个普通可见目录：`~/reach-workspace/reachreel/inputs/bgm/` 放音乐，`~/reach-workspace/reachreel/output/` 放任务目录和成片，Finder 里能直接打开。`~/reach-workspace` 是 Reach 各产品共用的容器，每个产品只占一个子目录，所以工具之间不会互相扫到对方的文件。`reachreel doctor` 会打印这两个路径，`reachreel --help` 会打印设置文件路径。想在移动硬盘查找配乐和保存新任务，就改设置文件里的 `data_root`。已有素材可按需手动复制。
 
 把音乐放进 `~/reach-workspace/reachreel/inputs/bgm/`：
 
@@ -206,7 +206,7 @@ ReachReel 的设置和素材都不放在代码目录里：
 指定某一首：
 
 ```bash
-reachreel make video.mp4 --background-music inputs/bgm/calm-morning.mp3
+reachreel make video.mp4 --background-music "$HOME/reach-workspace/reachreel/inputs/bgm/calm-morning.mp3"
 ```
 
 不加背景音乐时，运行下面的命令。

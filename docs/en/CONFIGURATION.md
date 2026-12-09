@@ -26,7 +26,7 @@ Media lives in a visible folder so you can browse the videos you made:
 | music | `~/reach-workspace/reachreel/inputs/bgm/` |
 | job directories and finished videos | `~/reach-workspace/reachreel/output/` |
 
-Point `data_root` somewhere else — an external drive, for example — to move all of it. `--data-dir DIR` sets it during installation, and the installer asks for it. A settings file stays in the platform configuration directory because it is edited rarely; `reachreel --help` and `reachreel doctor` both print its path.
+Set `data_root` to choose where ReachReel looks for music and saves new jobs. To put existing media there too, copy it yourself. Use the installer prompt or `--data-dir DIR` to set the directory during installation. A settings file stays in the platform configuration directory because it is edited rarely; `reachreel --help` and `reachreel doctor` both print its path.
 
 ReachReel uses `~/reach-workspace/reachreel` as its default data directory, not the parent `~/reach-workspace`. Use the ReachReel-specific directory when locating jobs and assets.
 

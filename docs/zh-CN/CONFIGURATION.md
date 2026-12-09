@@ -26,7 +26,7 @@
 | 背景音乐 | `~/reach-workspace/reachreel/inputs/bgm/` |
 | 任务目录与成片 | `~/reach-workspace/reachreel/output/` |
 
-把 `data_root` 指到别处（例如移动硬盘）就能整体搬走；安装时会询问，也可用 `--data-dir DIR` 指定。设置文件放在系统配置目录（很少改），`reachreel --help` 和 `reachreel doctor` 都会打印它的路径。
+用 `data_root` 指定查找背景音乐和保存新任务的位置。要把已有素材放到新目录，请手动复制。安装时可在提示中选择目录，也可用 `--data-dir DIR` 指定。设置文件放在系统配置目录（很少改），`reachreel --help` 和 `reachreel doctor` 都会打印它的路径。
 
 ReachReel 的默认数据目录是 `~/reach-workspace/reachreel`，不是上一级的 `~/reach-workspace`。查找任务和素材时，请使用 ReachReel 专用目录。
 

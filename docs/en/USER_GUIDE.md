@@ -185,7 +185,7 @@ ReachReel keeps settings and media outside the code folder:
 | Music, jobs, videos | `~/reach-workspace/reachreel/` |
 | Settings file | `~/Library/Application Support/reachreel/config.toml` (Linux: `~/.config/reachreel/config.toml`) |
 
-The media folder is a normal visible folder: `~/reach-workspace/reachreel/inputs/bgm/` holds music and `~/reach-workspace/reachreel/output/` holds job directories and finished videos. `~/reach-workspace` is the shared container for every Reach product; each product owns one child folder, so tools never look at each other's files. `reachreel doctor` prints both paths, and `reachreel --help` prints the settings path. Point `data_root` in the settings file at another volume to move all media there.
+The media folder is a normal visible folder: `~/reach-workspace/reachreel/inputs/bgm/` holds music and `~/reach-workspace/reachreel/output/` holds job directories and finished videos. `~/reach-workspace` is the shared container for every Reach product; each product owns one child folder, so tools never look at each other's files. `reachreel doctor` prints both paths, and `reachreel --help` prints the settings path. Set `data_root` in the settings file to use another volume for music and new jobs. Copy existing media there yourself if needed.
 
 Put music in `~/reach-workspace/reachreel/inputs/bgm/`:
 
