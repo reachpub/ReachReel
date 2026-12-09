@@ -21,7 +21,7 @@ cd ReachReel
 
 Choose the video language and data directory during installation. Press Enter to use `~/reach-workspace/reachreel`. The installer saves settings to `~/Library/Application Support/reachreel/config.toml`. Put background music in `inputs/bgm/` under the data directory.
 
-Use `./install.sh --data-dir DIR` to set the data directory during installation. Use `make --workspace DIR` to choose the output directory for one new job. See the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation) or the [early source installation upgrade guide](docs/en/USER_GUIDE.md#upgrade-legacy-installation).
+Use `./install.sh --data-dir DIR` to set the data directory during installation. Use `make --workspace DIR` to choose where to put the new job directory. See the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation) or the [early source installation upgrade guide](docs/en/USER_GUIDE.md#upgrade-legacy-installation).
 
 ## 2. Make your first video
 

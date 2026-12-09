@@ -21,7 +21,7 @@ cd ReachReel
 
 安装时选择成片语言和数据目录。直接回车会用 `~/reach-workspace/reachreel`。设置保存在 `~/Library/Application Support/reachreel/config.toml`，背景音乐默认放在数据目录的 `inputs/bgm/`。
 
-安装时用 `./install.sh --data-dir DIR` 设定整个数据目录。制作时用 `make --workspace DIR` 指定本次新任务的输出目录。可参阅[手动安装指南](docs/zh-CN/USER_GUIDE.md#manual-installation)或[早期源码安装迁移说明](docs/zh-CN/USER_GUIDE.md#upgrade-legacy-installation)。
+安装时用 `./install.sh --data-dir DIR` 设定整个数据目录。制作时用 `make --workspace DIR` 指定本次新任务目录存放的位置。可参阅[手动安装指南](docs/zh-CN/USER_GUIDE.md#manual-installation)或[早期源码安装迁移说明](docs/zh-CN/USER_GUIDE.md#upgrade-legacy-installation)。
 
 ## 2. 做出第一条视频
 

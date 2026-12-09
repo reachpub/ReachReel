@@ -30,7 +30,7 @@
 
 ReachReel 的默认数据目录是 `~/reach-workspace/reachreel`，不是上一级的 `~/reach-workspace`。查找任务和素材时，请使用 ReachReel 专用目录。
 
-已有任务沿用工作目录里保存的设置。用 `--config FILE` 可为新任务选用另一份配置，或覆盖已有任务的设置。
+已有任务沿用工作目录里保存的制作设置。继续使用自定义背景音乐的任务时，用 `--config FILE` 显式传入含有原音乐目录和文件的配置，供重做混音时使用。新任务也可以用该参数选用其他配置文件。
 
 ```bash
 reachreel make video.mp4 --config alternate.toml
