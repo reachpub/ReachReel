@@ -23,6 +23,7 @@ Only `inputs/bgm/` is consumed today. `fonts/` and `models/` are reserved conven
 - `--background-music FILE` selects a specific track. `--background-music-dir DIR` selects a folder to choose from.
 - `--no-background-music` leaves background music out of the video.
 - The directory is created automatically on first run.
+- When you continue a job and rebuild its mix, ReachReel reuses the saved track if it is still available. If the file is gone, ReachReel looks in the music folder and continues without music if the folder is empty.
 
 ## Supported formats
 

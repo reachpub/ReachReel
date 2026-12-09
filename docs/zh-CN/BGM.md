@@ -23,6 +23,7 @@
 - `--background-music FILE` 指定某一首。用 `--background-music-dir DIR` 指定选曲目录。
 - `--no-background-music` 让成片不加背景音乐。
 - 目录会在首次运行时自动创建。
+- 续跑任务并重做混音时，如果已保存的曲目仍可使用，ReachReel 会沿用该曲目。如果文件已丢失，ReachReel 会在音乐目录中重新选曲。目录为空时，会继续制作不含背景音乐的视频。
 
 ## 支持格式
 

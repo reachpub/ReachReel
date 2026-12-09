@@ -8,7 +8,7 @@
 
 - `mlx-whisper` subtitle alignment now adds ReachReel's resolved FFmpeg directory (such as keg-only Homebrew `ffmpeg-full`) to `PATH` while transcribing, so macOS runs without `ffmpeg` on the shell `PATH` no longer fall back to the TTS timeline.
 
-- Retain a job's saved custom background music when `make` rebuilds the mix. The preview shows the retained track, and explicit music settings can still select a different one.
+- Retain a job's saved custom background music when `make` rebuilds the mix. The preview shows the retained track, and explicit music settings can still select a different one. Older jobs that saved only the chosen track can reuse it too.
 
 - Wrap hard subtitles within the horizontal safe area on narrow videos, including Chinese text, without changing the separate subtitle file or its timing.
 

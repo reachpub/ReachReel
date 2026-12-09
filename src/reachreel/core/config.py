@@ -174,6 +174,7 @@ class Settings:
     workspace: str = "output"
     workspace_configured: bool = field(default=False, init=False, repr=False)
     bgm_root_resolved: Path | None = field(default=None, repr=False)
+    bgm_selection_overridden: bool = field(default=False, init=False, repr=False)
 
     @classmethod
     def load(
@@ -189,7 +190,7 @@ class Settings:
             with path.open("rb") as fh:
                 data = tomllib.load(fh)
         settings = cls()
-        valid = {f.name for f in fields(cls) if f.name != "workspace_configured"}
+        valid = {f.name for f in fields(cls) if f.init}
         configured: dict[str, Any] = {}
         tts_aliases = {
             "engine": "tts_engine",
@@ -255,6 +256,8 @@ class Settings:
                 settings.voice = ""
             if "style_preset" in layer and "style" not in layer:
                 settings.style = ""
+            if layer.keys() & _BGM_PATH_SETTINGS:
+                settings.bgm_selection_overridden = True
             if "bgm_dir" in layer and "bgm_file" not in layer:
                 settings.bgm_file = ""
             for key, value in layer.items():
@@ -510,6 +513,7 @@ def settings_to_dict(settings: Settings) -> dict[str, Any]:
     """JSON-serializable snapshot used by manifest.json and stage commands."""
     data = asdict(settings)
     data.pop("bgm_root_resolved", None)
+    data.pop("bgm_selection_overridden", None)
     data.pop("workspace_configured", None)
     endpoint = public_ollama_url(settings.ollama_url)
     if endpoint is None:
@@ -552,7 +556,7 @@ def settings_fields() -> dict[str, Any]:
     return {
         item.name: item.default
         for item in fields(Settings)
-        if item.name not in {"workspace_configured", "bgm_root_resolved"}
+        if item.name not in {"workspace_configured", "bgm_root_resolved", "bgm_selection_overridden"}
     }
 
 

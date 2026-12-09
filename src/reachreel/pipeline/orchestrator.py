@@ -771,9 +771,19 @@ class Pipeline:
         if saved is None or not saved.is_absolute() or not saved.is_file():
             return None
         resolved = saved.resolve()
-        if resolved.is_relative_to(self.workdir):
+        if not self.settings.bgm_selection_overridden and resolved.is_relative_to(self.workdir):
             return saved
-        if not self.settings.bgm_file and resolved.parent == self.settings.resolved_bgm_dir().resolve():
+        if self.settings.bgm_file:
+            return None
+        if resolved.parent == self.settings.resolved_bgm_dir().resolve():
+            return saved
+        if self.settings.bgm_selection_overridden:
+            return None
+        # Some older jobs recorded the chosen track without saving a music folder.
+        # Only reuse the original source here, since settings.bgm can name a mix
+        # artifact from another copy of the job.
+        if (resolved.parent == saved.parent.resolve()
+                and _read_dict_json(self.manifest_path).get("bgm_source") == str(saved)):
             return saved
         return None
 
