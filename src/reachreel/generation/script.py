@@ -632,16 +632,15 @@ def _clauses(*values: str) -> set[str]:
 def _deduplicate_narration(
     segments: list[NarrationSegment], client: OllamaClient, language: str,
 ) -> list[NarrationSegment]:
-    """Remove repeated openings while retaining distinct observations and timed lines."""
+    """Remove reviewed background openings while keeping complete and timed lines."""
     earlier: list[tuple[int, str]] = []
     candidates: dict[int, tuple[int, str, str]] = {}
-    approved: set[int] = set()
     payload = []
     for index, segment in enumerate(segments, start=1):
         opening, *tail = _CLAUSE_BOUNDARY.split(segment.text, maxsplit=1)
         remainder = tail[0].strip() if tail else ""
         claim = opening.strip(". \t").casefold()
-        if not segment.action_evidence and claim:
+        if not segment.action_evidence and claim and remainder:
             matches = (
                 (SequenceMatcher(None, claim, quote).ratio(), source, quote)
                 for source, quote in earlier if claim == quote or min(len(claim), len(quote)) >= 10
@@ -649,35 +648,30 @@ def _deduplicate_narration(
             similarity, source, quote = max(matches, key=lambda match: (match[0], -match[1]), default=(0., 0, ""))
             if similarity >= .8:
                 candidates[index] = source, quote, remainder
-                if similarity == 1 and not remainder:
-                    approved.add(index)
-                else:
-                    payload.append({
-                        "id": index, "earlier_clause": quote, "opening": opening,
-                        "remaining_text": remainder,
-                    })
+                payload.append({
+                    "id": index, "earlier_clause": quote, "earlier_scenes": segments[source - 1].scene_ids,
+                    "opening": opening, "scenes": segment.scene_ids, "remaining_text": remainder,
+                })
         earlier.extend((index, clause) for clause in _clause_texts(segment.text))
-    if payload:
-        prompt = text(language, "script.deduplicate_instruction") + json.dumps(payload, ensure_ascii=False)
-        try:
-            raw = client.chat([{"role": "user", "content": prompt}], temperature=0., max_tokens=700)
-        except OllamaError:
-            LOG.warning("Narration stage=dedup reason=review_unavailable")
-        else:
-            offered = {row["id"] for row in payload}
-            approved.update(row["id"] for row in _extract_json_array(raw)
-                            if type(row.get("id")) is int and row["id"] in offered)
+    if not payload:
+        return segments
+    prompt = text(language, "script.deduplicate_instruction") + json.dumps(payload, ensure_ascii=False)
+    try:
+        raw = client.chat([{"role": "user", "content": prompt}], temperature=0., max_tokens=700)
+    except OllamaError:
+        LOG.warning("Narration stage=dedup reason=review_unavailable")
+        return segments
+    approved = {row["id"] for row in _extract_json_array(raw)
+                if row.get("kind") == "repeated_context" and type(row.get("id")) is int
+                and row["id"] in candidates}
 
     retained = {}
     for index, segment in enumerate(segments, start=1):
         if index in approved:
             source, quote, remainder = candidates[index]
             if source in retained and quote in _clauses(retained[source].text):
-                if remainder:
-                    retained[index] = replace(segment, text=_clean_text(remainder, language))
-                LOG.info("Narration stage=dedup segment_id=%d result=%s",
-                         index, "trimmed_repeated_opening" if remainder else "removed_repeat")
-                continue
+                segment = replace(segment, text=_clean_text(remainder, language))
+                LOG.info("Narration stage=dedup segment_id=%d result=trimmed_repeated_opening", index)
         retained[index] = segment
     return list(retained.values())
 

@@ -8,7 +8,7 @@
 
 - Let narration drafting select whole scene facts by evidence ID.
 
-- Remove repeated narration while preserving distinct observations and timed action lines.
+- Trim repeated background from narration openings while preserving complete lines and recurring actions.
 
 ### Fixed
 
