@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import replace
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from reachreel.domain.models import NarrationSegment, Scene
+from reachreel.domain.profile import VideoProfile
 from reachreel.engines.vlm import OllamaClient
 from reachreel.generation.script import _grounded_segments, generate_script
 
@@ -96,3 +99,86 @@ class NarrationCompressionTests(unittest.TestCase):
         self.assertIn("segment_id=3 scene_ids=2 reason=missing_cut_evidence", logs)
         self.assertIn("segment_id=4 scene_ids=2 reason=uncovered_clause", logs)
         self.assertNotIn("cuts through", chat.call_args.args[0][0]["content"])
+
+
+    def test_captured_welding_script_recovers_the_unquoted_exact_fact(self):
+        fixture = Path(__file__).parents[1] / "fixtures" / "welding_missing_citation.json"
+        data = json.loads(fixture.read_text(encoding="utf-8"))
+        scenes = [Scene(**scene) for scene in data["scenes"]]
+        profile = VideoProfile(narration_strategy="describe_action")
+        client = OllamaClient("http://localhost", "fake")
+        with (
+            patch.object(client, "chat", side_effect=data["replies"]) as chat,
+            self.assertLogs("reachreel.generation.script", "INFO") as logged,
+        ):
+            lines = generate_script(scenes, duration=scenes[-1].end, client=client, profile=profile, style="")
+        fact = scenes[2].frame_facts[0]
+        self.assertEqual([line.text for line in lines], [fact["text"] + "。"])
+        line, = lines
+        self.assertEqual(line.text, fact["text"] + "。")
+        self.assertEqual(line.scene_ids, [2, 3])
+        self.assertEqual(line.action_evidence["witnesses"], [{
+            "claim": fact["text"], "scene_id": 3, "fact": fact["text"],
+            "start": 8.9, "end": 11.1, "kind": "frame_fact",
+        }])
+        self.assertEqual(chat.call_count, 5)
+        logs = "\n".join(logged.output)
+        self.assertIn("stage=compression_review segment_id=2 scene_ids=2,3 result=local_exact_citations", logs)
+        self.assertNotIn("stage=fallback", logs)
+
+    def test_local_evidence_respects_full_text_scene_window_and_review(self):
+        fact = {"text": "The worker leans forward.", "start": 3., "end": 7.,
+                "middle": 5., "kind": "key_pose"}
+        exact = Scene(2, 0, 10, summary="A torch is visible.", frame_facts=[fact])
+        withheld = {
+            "text": fact["text"], "start": 3., "end": 4., "from_frame": 1, "to_frame": 2,
+            "phase_evidence": {"before": 2.5, "active": 3., "after": 4., "context_end": 5.,
+                               "observations": ["Before", "Active", "After"], "identity": "Same worker",
+                               "wording_status": "withheld"},
+        }
+        cases = [
+            ("substring", exact, "The worker leans.", [2], ["A torch is visible."]),
+            ("longer_fact", replace(exact, frame_facts=[dict(fact, text=fact["text"] + " A torch is visible.")]),
+             fact["text"], [2], ["A torch is visible."]),
+            ("different_scene", exact, fact["text"], [1], []),
+            ("zero_window", replace(exact, frame_facts=[dict(fact, end=3.)]), fact["text"], [2], []),
+            ("outside_scene", replace(exact, frame_facts=[dict(fact, end=12.)]), fact["text"], [2], []),
+            ("trimmed_window", replace(exact, kept_source_spans=[(0., 6.)]), fact["text"], [2], []),
+            ("withheld", replace(exact, frame_facts=[], timed_actions=[withheld]), fact["text"], [2], []),
+            ("unsupported_mixed", exact, fact["text"] + " The worker drinks water.", [2], []),
+            ("invented_quote", exact, fact["text"], [2], ["A fabricated quote."]),
+        ]
+        client = OllamaClient("http://localhost", "fake")
+        for label, scene, content, ids, quotes in cases:
+            with self.subTest(label=label), patch.object(client, "chat", return_value=json.dumps([
+                {"id": 1, "evidence": quotes},
+            ])) as chat:
+                result = _grounded_segments(client, [NarrationSegment(1, ids, content)],
+                                            {1: Scene(1, 0, 10), 2: scene}, "", "en")
+                self.assertEqual(result, [])
+                self.assertEqual(chat.call_count, 1)
+
+    def test_local_exact_clause_still_requires_verification_for_a_mixed_paraphrase(self):
+        fact = "The orange knife blade is set down and comes to rest."
+        claim = "The orange blade is put down and stays still."
+        exact = "The torch is visible."
+        scene = Scene(2, 0, 10, frame_facts=[
+            {"text": exact, "start": 1., "end": 6., "middle": 3., "kind": "key_pose"},
+        ], timed_actions=[
+            {"text": fact, "start": 2., "end": 3., "from_frame": 1, "to_frame": 2,
+             "placement_evidence": {"support": "board", "rest_confirmed_at": 3.4}},
+        ])
+        client = OllamaClient("http://localhost", "fake")
+        for confirmed in (False, True):
+            with self.subTest(confirmed=confirmed), patch.object(client, "chat", side_effect=[
+                json.dumps([{"id": 1, "paraphrases": [{"claim": claim, "fact": fact}]}]),
+                json.dumps([{"id": 1, "supported": confirmed}]),
+            ]) as chat:
+                draft = NarrationSegment(1, [2], f"{exact} {claim}")
+                result = _grounded_segments(client, [draft], {2: scene}, "", "en")
+                self.assertEqual(chat.call_count, 2)
+                self.assertEqual(bool(result), confirmed)
+                if confirmed:
+                    self.assertEqual([(item["fact"], item.get("relation"))
+                                      for item in draft.action_evidence["witnesses"]],
+                                     [(exact, None), (fact, "paraphrase")])

@@ -612,9 +612,10 @@ def cut_claim_witnesses(segment: NarrationSegment, scenes: dict[int, Scene]) -> 
 def _record_action_evidence(
     segment: NarrationSegment, scenes: dict[int, Scene], quotes: set[str], *,
     paraphrases: set[tuple[str, str]] | None = None,
+    local_witnesses: Iterable[NarrationActionWitness] = (),
 ) -> None:
     claims = _clauses(segment.text)
-    witnesses: list[NarrationActionWitness] = []
+    witnesses = list(local_witnesses)
     for scene_id in segment.scene_ids:
         scene = scenes[scene_id]
         for action in scene.confirmed_actions:
@@ -648,6 +649,44 @@ def _record_action_evidence(
                         witnesses.append(witness)
     if witnesses:
         segment.action_evidence = {"narration": segment.text, "witnesses": witnesses}
+
+
+def _local_exact_witnesses(
+    segment: NarrationSegment, scenes: dict[int, Scene], uncovered: set[str],
+) -> list[NarrationActionWitness]:
+    """Recover omitted whole facts with their own retained source occurrences."""
+    if not uncovered:
+        return []
+    witnesses: list[NarrationActionWitness] = []
+    for scene_id in segment.scene_ids:
+        scene = scenes[scene_id]
+        windows = scene.kept_source_spans if scene.kept_source_spans is not None else scene.shot_spans
+        occurrences: list[tuple[str, float, float, str | None]] = [
+            (action["text"], *action_source_range(action), None)
+            for action in scene.confirmed_actions
+            if action.get("phase_evidence", {}).get("wording_status") != "withheld"
+        ]
+        occurrences.extend(
+            (fact["text"], fact["start"], fact["end"], "frame_fact")
+            for fact in scene.retained_frame_facts
+            if not asserts_cut(fact["text"]) and not any(check(fact["text"]) for check, _ in SUPPORT_EVIDENCE)
+        )
+        eligible = {
+            (fact, start, end, kind) for fact, start, end, kind in occurrences
+            if len(clauses := _split_clauses(fact)) == 1 and clauses[0].casefold() in uncovered
+            and any(0 <= left <= start < end < right for left, right in windows)
+            and _narratable(scene, fact)
+        }
+        if not eligible:
+            continue
+        candidate = replace(segment, scene_ids=[scene_id], action_evidence=None)
+        _record_action_evidence(candidate, scenes, {fact for fact, _, _, _ in eligible})
+        if candidate.action_evidence:
+            witnesses.extend(
+                row for row in candidate.action_evidence["witnesses"]
+                if (row["fact"], row["start"], row["end"], row.get("kind")) in eligible
+            )
+    return witnesses
 
 
 def narration_action_witnesses(
@@ -895,7 +934,7 @@ def _grounded_segments(
         for index in evidence:
             _rejected(stage, "request_failed", segments[index - 1])
         return []
-    proposals: dict[int, tuple[set[str], set[tuple[str, str]]]] = {}
+    proposals: dict[int, tuple[set[str], set[tuple[str, str]], list[NarrationActionWitness]]] = {}
     rejections = dict.fromkeys(evidence, "missing_review")
     for row in _extract_json_array(raw, stage=stage, finish_reason=getattr(client, "last_finish_reason", None)):
         index, quotes, suggested = row.get("id"), row.get("evidence", []), row.get("paraphrases", [])
@@ -921,6 +960,8 @@ def _grounded_segments(
         for check, proof in SUPPORT_EVIDENCE:
             supported_quotes = _clauses(*(set(quotes) & support_facts[index][proof]))
             uncovered.update(claim for claim in original_clauses if check(claim) and claim not in supported_quotes)
+        local_witnesses = _local_exact_witnesses(segment, scenes, uncovered)
+        uncovered.difference_update(row["claim"] for row in local_witnesses)
         pairs = set()
         for item in suggested:
             if not isinstance(item, dict):
@@ -939,21 +980,25 @@ def _grounded_segments(
             if clause in uncovered and fact in candidates:
                 pairs.add((original_clauses[clause], fact))
         if uncovered <= {claim.casefold() for claim, _ in pairs}:
-            proposals[index] = set(quotes), pairs
+            proposals[index] = set(quotes), pairs, local_witnesses
         else:
             rejections[index] = "uncovered_clause"
 
     verified = _verify_fact_pairs(
-        client, {pair for _, pairs in proposals.values() for pair in pairs}, language,
+        client, {pair for _, pairs, _ in proposals.values() for pair in pairs}, language,
         instruction="script.paraphrase_check",
     )
     accepted = set()
-    for index, (quotes, pairs) in proposals.items():
+    for index, (quotes, pairs, local_witnesses) in proposals.items():
         segment = segments[index - 1]
         supported = pairs & verified
         if {claim for claim, _ in pairs} <= {claim for claim, _ in supported}:
             _record_action_evidence(segment, scenes, quotes,
-                                    paraphrases={(claim.casefold(), fact) for claim, fact in supported})
+                                    paraphrases={(claim.casefold(), fact) for claim, fact in supported},
+                                    local_witnesses=local_witnesses)
+            if local_witnesses:
+                LOG.info("Narration stage=%s segment_id=%d scene_ids=%s result=local_exact_citations",
+                         stage, segment.id, ",".join(map(str, segment.scene_ids)))
             accepted.add(index)
         else:
             rejections[index] = "verification_rejected"
