@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
+### 变更
+
+- 从 PyPI 将已发布的最新版 ReachReel 安装到独立环境。安装器和命令可在任意目录运行。再次安装时保留已有设置和命令链接。
+
 ### 修复
 
 - `mlx-whisper` 字幕对齐在转写期间会自动将 ReachReel 解析到的 FFmpeg 目录（例如 Homebrew keg-only 的 `ffmpeg-full`）加入 `PATH`，避免在 `PATH` 未包含 `ffmpeg` 的 macOS 环境下回退到 TTS 时间轴。

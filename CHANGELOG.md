@@ -4,6 +4,12 @@
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-10
+
+### Changed
+
+- Install the latest published ReachReel from PyPI in a dedicated environment. Run the installer and the CLI from any folder. Reruns preserve existing settings and existing command links.
+
 ### Fixed
 
 - `mlx-whisper` subtitle alignment now adds ReachReel's resolved FFmpeg directory (such as keg-only Homebrew `ffmpeg-full`) to `PATH` while transcribing, so macOS runs without `ffmpeg` on the shell `PATH` no longer fall back to the TTS timeline.

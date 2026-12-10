@@ -16,7 +16,7 @@ Settings live in the platform configuration directory, never in the code checkou
 |---|---|---|
 | `config.toml` | `~/Library/Application Support/reachreel/config.toml` | `~/.config/reachreel/config.toml` |
 
-`./install.sh` creates that file. New jobs load it automatically, even when you invoke ReachReel from another folder. `reachreel doctor` prints the exact path on your machine. `uv tool install` and other wheel installs use built-in defaults until the file exists or you pass `--config FILE`.
+The installer creates that file. New jobs load it automatically, even when you invoke ReachReel from another folder. `reachreel doctor` prints the exact path on your machine. `uv tool install` and other wheel installs use built-in defaults until the file exists or you pass `--config FILE`.
 
 Media lives in a visible folder so you can browse the videos you made:
 

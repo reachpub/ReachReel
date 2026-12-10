@@ -6,8 +6,7 @@
 
 set -euo pipefail
 
-REPO_URL="${REACHREEL_REPO_URL:-https://github.com/reachpub/ReachReel.git}"
-INSTALL_DIR=""
+INSTALL_DIR="$HOME/.local/share/reachreel"
 WORKSPACE=""
 UI_LANG=""
 CONTENT_LANG=""
@@ -249,11 +248,12 @@ ReachReel Installer
 
 Usage:
   ./install.sh [options]
+  curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash -s -- [options]
 
 Options:
   --ui-language zh|en        Installer & default CLI language (auto-detected)
-  --content-language zh|en   Default narration & subtitle language (default: zh)
-  --dir PATH                 Install directory when running outside a git checkout (default: ~/ReachReel)
+  --content-language zh|en   Default narration & subtitle language (defaults to the installer language)
+  --dir PATH                 Install directory (default: ~/.local/share/reachreel)
   --data-dir PATH            Where to keep background music, jobs, and finished videos
                              (default: ~/reach-workspace/reachreel, visible in Finder)
   --models standard|light|skip
@@ -291,7 +291,8 @@ parse_args() {
         ;;
       --dir)
         shift
-        INSTALL_DIR="${1:-}"
+        [[ -n "${1:-}" && "$1" != --* ]] || fail "Missing path for --dir."
+        INSTALL_DIR="$1"
         ;;
       --data-dir)
         shift
@@ -375,10 +376,8 @@ main() {
   ok "$(msg "Detected: ${chip_name}, ${ram_gb} GB RAM (macOS arm64)" "检测到：${chip_name}，${ram_gb} GB 内存（macOS arm64）")"
 
   local rec_profile="standard"
-  local rec_workers=2
   if (( ram_gb > 0 && ram_gb < 28 )); then
     rec_profile="light"
-    rec_workers=1
     info "$(msg \
       "Recommended for ${ram_gb} GB RAM: light model pack (qwen3-vl:4b-instruct + qwen3.5:9b, vision_workers=1)" \
       "针对 ${ram_gb} GB 内存推荐：轻量模型档（qwen3-vl:4b-instruct + qwen3.5:9b，vlm_workers=1）")"
@@ -456,7 +455,9 @@ main() {
   fi
 
   local vlm_model llm_model
+  local vision_workers=2
   if [[ "$MODEL_PROFILE" == "light" ]]; then
+    vision_workers=1
     vlm_model="qwen3-vl:4b-instruct"
     llm_model="qwen3.5:9b"
   else
@@ -467,29 +468,41 @@ main() {
     "Plan: ui=${UI_LANG}, content=${CONTENT_LANG}, models=${MODEL_PROFILE} (${vlm_model} / ${llm_model}), tts-en=${INSTALL_TTS_EN}" \
     "配置确认：界面=${UI_LANG}，成片=${CONTENT_LANG}，模型=${MODEL_PROFILE}（${vlm_model} / ${llm_model}），英文配音=${INSTALL_TTS_EN}")"
 
-  # ---- Step 3: Locate or clone repository ----
+  # ---- Step 3: Choose the package environment ----
   step_header "Locating the ReachReel installation" "准备 ReachReel 安装目录"
 
-  local repo_dir=""
-  if [[ -f "./pyproject.toml" && -d "./src/reachreel" ]]; then
-    repo_dir="$(pwd)"
-    ok "$(msg "Using current repository: ${repo_dir}" "使用当前仓库目录：${repo_dir}")"
-  else
-    repo_dir="${INSTALL_DIR:-${HOME}/ReachReel}"
-    if [[ -d "${repo_dir}/.git" ]]; then
-      ok "$(msg "Found existing checkout: ${repo_dir}" "发现已有目录：${repo_dir}")"
-    else
-      command -v git >/dev/null 2>&1 || fail "$(msg 'git is required. Run: xcode-select --install' '缺少 git，请先运行：xcode-select --install')"
-      run_with_spinner "$(msg "Cloning ReachReel into ${repo_dir}" "正在克隆 ReachReel 到 ${repo_dir}")" \
-        git clone --depth 1 "${REPO_URL}" "${repo_dir}"
+  if [[ "$INSTALL_DIR" != /* ]]; then
+    INSTALL_DIR="$(pwd -P)/${INSTALL_DIR}"
+  fi
+  if [[ -d "$INSTALL_DIR" ]]; then
+    INSTALL_DIR="$(cd -- "$INSTALL_DIR" && pwd -P)"
+  fi
+  local venv="${INSTALL_DIR}/.venv"
+  local venv_python="${venv}/bin/python"
+  local reachreel_bin="${venv}/bin/reachreel"
+  local managed_marker="${venv}/.reachreel-pypi"
+  if [[ -L "$venv" || -e "$venv" ]]; then
+    if [[ -L "$venv" || ! -x "$venv_python" || ! -f "$managed_marker" ]]; then
+      fail "$(msg "Existing environment at ${venv} is not managed by this installer. Choose a different --dir." "现有环境 ${venv} 并非由此安装器管理。请使用 --dir 选择其他目录。")"
+    fi
+    if (( ! DRY_RUN )); then
+      # A user may have installed a checkout into the managed environment since setup.
+      if ! "$venv_python" -I -c '
+from importlib.metadata import PackageNotFoundError, distribution
+
+try:
+    package = distribution("reachreel")
+except PackageNotFoundError:
+    pass
+else:
+    if package.read_text("direct_url.json") is not None:
+        raise SystemExit(1)
+'; then
+        fail "$(msg "Existing ReachReel at ${venv} cannot be reused as a PyPI installation. Choose a different --dir." "无法将 ${venv} 中现有的 ReachReel 用作 PyPI 安装。请使用 --dir 选择其他目录。")"
+      fi
     fi
   fi
-  if (( ! DRY_RUN )); then
-    cd -- "${repo_dir}"
-    repo_dir="$(pwd -P)"
-  elif [[ "$repo_dir" != /* ]]; then
-    repo_dir="$(pwd -P)/${repo_dir}"
-  fi
+  ok "$(msg "Package environment: ${venv}" "软件虚拟环境：${venv}")"
 
   # ---- Step 4: Homebrew & ffmpeg-full ----
   step_header "Checking Homebrew & FFmpeg (with libass)" "检查 Homebrew 与 FFmpeg（含 libass 字幕引擎）"
@@ -497,12 +510,16 @@ main() {
   if [[ -x "/opt/homebrew/bin/brew" ]] && ! command -v brew >/dev/null 2>&1; then
     eval "$(/opt/homebrew/bin/brew shellenv)"
   fi
-  if ! command -v brew >/dev/null 2>&1; then
+  if ! command -v brew >/dev/null 2>&1 && (( ! DRY_RUN )); then
     fail "$(msg \
-      'Homebrew is required. Install it from https://brew.sh and re-run ./install.sh' \
-      '未检测到 Homebrew。请先访问 https://brew.sh 安装 Homebrew，再重新运行 ./install.sh')"
+      'Homebrew is required. Install it from https://brew.sh and run the ReachReel installer again' \
+      '未检测到 Homebrew。请先访问 https://brew.sh 安装 Homebrew，再运行 ReachReel 安装器')"
   fi
-  ok "$(msg "Homebrew found: $(command -v brew)" "已检测到 Homebrew：$(command -v brew)")"
+  if command -v brew >/dev/null 2>&1; then
+    ok "$(msg "Homebrew found: $(command -v brew)" "已检测到 Homebrew：$(command -v brew)")"
+  else
+    info "[dry-run] Homebrew required: https://brew.sh"
+  fi
 
   local ffmpeg_full_bin="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
   local ffmpeg_filters=""
@@ -539,38 +556,43 @@ main() {
     ok "$(msg "Python found: ${py_bin}" "已检测到 Python：${py_bin}")"
   fi
 
-  if (( use_uv )); then
-    if [[ ! -d ".venv" ]]; then
-      run_with_spinner "$(msg 'Creating .venv (Python 3.12) with uv' '正在使用 uv 创建 Python 3.12 虚拟环境 (.venv)')" \
-        uv venv --python 3.12 .venv
+  if [[ ! -d "$venv" ]]; then
+    if (( use_uv )); then
+      run_with_spinner "$(msg 'Creating a Python 3.12 virtual environment with uv' '正在使用 uv 创建 Python 3.12 虚拟环境')" \
+        uv venv --python 3.12 "$venv"
     else
-      ok "$(msg 'Reusing existing .venv' '复用已有 .venv 虚拟环境')"
+      run_with_spinner "$(msg 'Creating a Python virtual environment' '正在创建 Python 虚拟环境')" \
+        "$py_bin" -m venv "$venv"
     fi
-    local pkg_spec="."
-    [[ "$INSTALL_TTS_EN" == "yes" ]] && pkg_spec=".[tts-en]"
-    run_with_spinner "$(msg "Installing ReachReel (${pkg_spec})" "正在安装 ReachReel（${pkg_spec}）")" \
-      uv pip install --python .venv/bin/python -e "${pkg_spec}"
+    if (( ! DRY_RUN )); then
+      touch "$managed_marker"
+    fi
   else
-    if [[ ! -d ".venv" ]]; then
-      run_with_spinner "$(msg 'Creating .venv virtual environment' '正在创建 .venv 虚拟环境')" \
-        "$py_bin" -m venv .venv
-    else
-      ok "$(msg 'Reusing existing .venv' '复用已有 .venv 虚拟环境')"
+    ok "$(msg 'Reusing the managed ReachReel environment' '复用由安装器管理的 ReachReel 虚拟环境')"
+  fi
+
+  local pkg_spec="reachreel"
+  [[ "$INSTALL_TTS_EN" == "yes" ]] && pkg_spec="reachreel[tts-en]"
+  local install_label
+  install_label="$(msg "Installing ${pkg_spec} from PyPI" "正在从 PyPI 安装 ${pkg_spec}")"
+  if (( use_uv )); then
+    run_with_spinner "$install_label" \
+      uv --no-config pip install --python "$venv_python" --index-url https://pypi.org/simple --upgrade-package reachreel "$pkg_spec"
+  else
+    # uv creates environments without pip. Bootstrap it when switching to pip.
+    if (( DRY_RUN )) || ! "$venv_python" -I -m pip --version >/dev/null 2>&1; then
+      run_with_spinner "$(msg 'Preparing pip' '正在准备 pip')" "$venv_python" -I -m ensurepip --upgrade
     fi
-    run_with_spinner "$(msg 'Upgrading pip' '正在升级 pip')" \
-      .venv/bin/python -m pip install --upgrade pip
-    local pkg_spec="."
-    [[ "$INSTALL_TTS_EN" == "yes" ]] && pkg_spec=".[tts-en]"
-    run_with_spinner "$(msg "Installing ReachReel (${pkg_spec})" "正在安装 ReachReel（${pkg_spec}）")" \
-      .venv/bin/python -m pip install -e "${pkg_spec}"
+    run_with_spinner "$install_label" \
+      "$venv_python" -I -m pip --isolated install --index-url https://pypi.org/simple --upgrade "$pkg_spec"
   fi
 
   if [[ "$INSTALL_TTS_EN" == "yes" ]]; then
-    if (( ! DRY_RUN )) && .venv/bin/python -c "import spacy; spacy.load('en_core_web_sm')" 2>/dev/null; then
+    if (( ! DRY_RUN )) && "$venv_python" -I -c "import spacy; spacy.load('en_core_web_sm')" 2>/dev/null; then
       ok "$(msg 'spaCy model en_core_web_sm already installed' 'spaCy 英文模型 en_core_web_sm 已安装')"
     else
       run_with_spinner "$(msg 'Downloading spaCy English tagger (en_core_web_sm)' '正在下载 spaCy 英文词性模型（en_core_web_sm）')" \
-        .venv/bin/python -m spacy download en_core_web_sm
+        "$venv_python" -I -m spacy download en_core_web_sm
     fi
   fi
 
@@ -591,8 +613,8 @@ main() {
       ok "$(msg "Ollama found: $(command -v ollama)" "已检测到 Ollama：$(command -v ollama)")"
     fi
 
-    if command -v ollama >/dev/null 2>&1; then
-      if ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+    if (( DRY_RUN )) || command -v ollama >/dev/null 2>&1; then
+      if (( DRY_RUN )) || ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
         if (( DRY_RUN )); then
           info "[dry-run] Starting Ollama service (ollama serve)"
         else
@@ -635,78 +657,98 @@ main() {
   # ---- Step 7: Initialize workspace & run doctor ----
   step_header "Initializing config, folders & running doctor" "初始化配置文件、素材目录并执行环境自检"
 
-  # Settings live in the platform config directory; media lives in a visible
-  # workspace folder. The checkout holds code only.
   local config_file data_dir
-  config_file="$(.venv/bin/python -c 'from reachreel.core.paths import config_path; print(config_path())')"
-  data_dir="$(.venv/bin/python -c 'from reachreel.core.paths import data_root; print(data_root())')"
-
-  if [[ -n "$WORKSPACE" ]]; then
-    data_dir="$WORKSPACE"
-  elif (( ! NON_INTERACTIVE )) && [[ ! -f "$config_file" ]]; then
-    local workspace_prompt default_data_dir
-    default_data_dir="$data_dir"
-    workspace_prompt="$(msg \
-      "Folder for background music, jobs and finished videos [${default_data_dir}]" \
-      "存放背景音乐、任务和成片的目录 [${default_data_dir}]")"
-    WORKSPACE="$(prompt_choice "$workspace_prompt" "$default_data_dir")"
-    data_dir="$WORKSPACE"
+  if (( DRY_RUN )); then
+    # The installer only runs on macOS. Preview without importing an uninstalled package.
+    config_file="$HOME/Library/Application Support/reachreel/config.toml"
+    data_dir="$HOME/reach-workspace/reachreel"
+  else
+    config_file="$("$venv_python" -I -c 'from reachreel.core.paths import config_path; print(config_path())')"
+    data_dir="$("$venv_python" -I -c 'from reachreel.core.paths import data_root; print(data_root())')"
   fi
 
-  if (( DRY_RUN )); then
-    info "[dry-run] Write ${config_file} (if absent)"
-    info "[dry-run] Create ${data_dir}/inputs/bgm and ${data_dir}/output"
-    info "[dry-run] .venv/bin/reachreel --ui-language ${UI_LANG} doctor"
+  if [[ -e "$config_file" || -L "$config_file" ]]; then
+    info "$(msg "Keeping existing ${config_file} untouched." "检测到已有 ${config_file}，已保留原配置未覆盖。")"
+    if [[ -n "$WORKSPACE" ]]; then
+      warn "$(msg 'To change an existing data directory, use reachreel config set data_root DIR.' '要更改现有数据目录，请使用 reachreel config set data_root DIR。')"
+    fi
   else
-    mkdir -p "$(dirname "$config_file")" "${data_dir}/inputs/bgm" "${data_dir}/output"
-    ok "$(msg "Media folder ready: ${data_dir}/ (BGM in inputs/bgm/, finished videos in output/)" "素材目录已就绪：${data_dir}/（BGM 放 inputs/bgm/，成片在 output/）")"
-
-    if [[ -f "$config_file" ]]; then
-      info "$(msg "Keeping existing ${config_file} untouched." "检测到已有 ${config_file}，已保留原配置未覆盖。")"
+    if [[ -n "$WORKSPACE" ]]; then
+      data_dir="$WORKSPACE"
+    elif can_prompt; then
+      data_dir="$(prompt_choice "$(msg 'Folder for background music, jobs and finished videos' '存放背景音乐、任务和成片的目录')" "$data_dir")"
+    fi
+    if (( DRY_RUN )); then
+      info "[dry-run] Write ${config_file} (if absent)"
+      info "[dry-run] Create ${data_dir}/inputs/bgm and ${data_dir}/output"
     else
-      # One source of truth for the starter file: `reachreel config init`.
-      RR_STARTER_DATA_ROOT="$data_dir" \
-      RR_STARTER_UI="$UI_LANG" \
-      RR_STARTER_CONTENT="$CONTENT_LANG" \
-      RR_STARTER_VISION="$vlm_model" \
-      RR_STARTER_LLM="$llm_model" \
-      RR_STARTER_WORKERS="$rec_workers" \
-      .venv/bin/python -c '
-import os
+      # Use the same settings template as config init, with the choices made above.
+      "$venv_python" -I - "$data_dir" "$UI_LANG" "$CONTENT_LANG" "$vlm_model" "$llm_model" "$vision_workers" <<'PYTHON'
+from os import link
+from pathlib import Path
+from sys import argv
+from tempfile import NamedTemporaryFile
+
 from reachreel.core.config import starter_config
-print(starter_config(
-    data_root=os.environ["RR_STARTER_DATA_ROOT"],
-    ui_language=os.environ["RR_STARTER_UI"],
-    content_language=os.environ["RR_STARTER_CONTENT"],
-    vision_model=os.environ["RR_STARTER_VISION"],
-    llm_model=os.environ["RR_STARTER_LLM"],
-    vision_workers=int(os.environ["RR_STARTER_WORKERS"]),
-), end="")
-' > "$config_file"
-      ok "$(msg "Created ${config_file}" "已生成配置文件：${config_file}")"
+from reachreel.core.paths import config_path
+
+root, ui, content, vision, llm, workers = argv[1:]
+root = Path(root).expanduser().resolve()
+config = config_path()
+config.parent.mkdir(parents=True, exist_ok=True)
+with NamedTemporaryFile(mode="w", encoding="utf-8", dir=config.parent) as temp:
+    temp.write(starter_config(
+        data_root=str(root),
+        ui_language=ui,
+        content_language=content,
+        vision_model=vision,
+        llm_model=llm,
+        vision_workers=int(workers),
+    ))
+    temp.flush()
+    try:
+        link(temp.name, config)
+    except FileExistsError:
+        pass
+PYTHON
+    fi
+  fi
+
+  local global_bin="$HOME/.local/bin/reachreel"
+  if [[ "$LINK_GLOBAL" == "yes" ]]; then
+    if [[ -L "$global_bin" && "$global_bin" -ef "$reachreel_bin" ]]; then
+      ok "$(msg "Command already linked: ${global_bin}" "命令链接已存在：${global_bin}")"
+    elif [[ -e "$global_bin" || -L "$global_bin" ]]; then
+      warn "$(msg "Keeping the existing command at ${global_bin}. Use ${reachreel_bin} for this installation." "已保留 ${global_bin} 中的现有命令。本次安装请使用 ${reachreel_bin}。")"
+    else
+      run_with_spinner "$(msg 'Preparing ~/.local/bin' '正在准备 ~/.local/bin')" mkdir -p "${global_bin%/*}"
+      run_with_spinner "$(msg 'Linking the reachreel command' '正在链接 reachreel 命令')" ln -s "$reachreel_bin" "$global_bin"
+    fi
+  fi
+
+  local cmd_prefix
+  printf -v cmd_prefix '%q' "$reachreel_bin"
+  if (( DRY_RUN )); then
+    info "[dry-run] ${cmd_prefix} --ui-language ${UI_LANG} doctor"
+  else
+    data_dir="$("$venv_python" -I -c 'from reachreel.core.config import Settings; from reachreel.core.paths import config_path; print(Settings.load(config_path()).data_root)')"
+    mkdir -p "${data_dir}/inputs/bgm" "${data_dir}/output"
+    ok "$(msg "Settings: ${config_file}" "配置文件：${config_file}")"
+    ok "$(msg "Media folder ready: ${data_dir} (BGM in inputs/bgm/, finished videos in output/)" "素材目录已就绪：${data_dir}（BGM 放 inputs/bgm/，成片在 output/）")"
+
+    printf "\n"
+    if "$venv_python" -I "$reachreel_bin" --ui-language "$UI_LANG" doctor; then
+      ok "$(msg 'All checks passed! ReachReel is ready.' '全部环境自检通过！ReachReel 已准备就绪。')"
+    else
+      warn "$(msg 'Doctor reported items needing attention above.' '环境自检仍有需要处理的项，请参考上方提示。')"
+    fi
+
+    if [[ "$(command -v reachreel 2>/dev/null || true)" == "$global_bin" && -L "$global_bin" && "$global_bin" -ef "$reachreel_bin" ]]; then
+      cmd_prefix="reachreel"
     fi
   fi
 
   printf "\n"
-  if .venv/bin/reachreel --ui-language "${UI_LANG}" doctor; then
-    printf "\n"
-    ok "$(msg 'All checks passed! ReachReel is ready.' '全部环境自检通过！ReachReel 已准备就绪。')"
-  else
-    printf "\n"
-    warn "$(msg 'Doctor reported items needing attention above.' '环境自检仍有需要处理的项，请参考上方提示。')"
-  fi
-
-  # ---- Final summary ----
-  printf "\n%s%s══════════════════════════════════════════════════════════%s\n" "${C_BOLD}" "${C_GREEN}" "${C_RESET}"
-  printf "  %s%s%s\n" "${C_BOLD}" "$(msg 'ReachReel installation complete!' 'ReachReel 安装与初始化完成！')" "${C_RESET}"
-  printf "%s%s══════════════════════════════════════════════════════════%s\n\n" "${C_BOLD}" "${C_GREEN}" "${C_RESET}"
-
-  local cmd_prefix
-  if [[ "$(command -v reachreel 2>/dev/null || true)" == "${HOME}/.local/bin/reachreel" && "$LINK_GLOBAL" == "yes" ]]; then
-    cmd_prefix="reachreel"
-  else
-    printf -v cmd_prefix '%q' "${repo_dir}/.venv/bin/reachreel"
-  fi
   printf "  %s%s%s\n" "${C_BOLD}" "$(msg 'Next steps:' '快速上手：')" "${C_RESET}"
   printf "    1. %s\n" "$(msg 'Make your first video. Replace the example path with your own.' '制作第一条视频。把命令里的示例路径换成你的原片路径。')"
   printf '       %s%s make "$HOME/Movies/Trip.mp4"%s\n' "${C_CYAN}" "${cmd_prefix}" "${C_RESET}"

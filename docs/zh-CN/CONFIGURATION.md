@@ -16,7 +16,7 @@
 |---|---|---|
 | `config.toml` | `~/Library/Application Support/reachreel/config.toml` | `~/.config/reachreel/config.toml` |
 
-`./install.sh` 会生成这个文件。新任务会自动读取它，在其他目录调用 ReachReel 时也一样。`reachreel doctor` 会打印本机的确切路径。通过 wheel 安装（包括 `uv tool install`）时，文件存在前使用内置默认值，也可用 `--config FILE` 指定配置文件。
+安装器会生成这个文件。新任务会自动读取它，在其他目录调用 ReachReel 时也一样。`reachreel doctor` 会打印本机的确切路径。通过 wheel 安装（包括 `uv tool install`）时，文件存在前使用内置默认值，也可用 `--config FILE` 指定配置文件。
 
 素材放在一个可见的目录里，方便你自己翻看成片：
 

@@ -3723,7 +3723,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
             else t("doctor.g2p", tag=profile.tag)
         )
         g2p_hint = (
-            "pip install -e '.[tts-en]' && python -m spacy download en_core_web_sm"
+            "pip install 'reachreel[tts-en]' && python -m spacy download en_core_web_sm"
             if settings.tts_engine == "kokoro" and profile.primary == "en"
             else "pip install 'misaki[zh]'"
             if settings.tts_engine == "kokoro"

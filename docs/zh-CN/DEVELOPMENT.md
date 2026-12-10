@@ -778,8 +778,11 @@ _add(
 
 ## 8. 开发环境
 
+先克隆仓库，再使用可编辑安装运行检出的代码。若要安装已发布的软件包，请参阅[用户安装指南](USER_GUIDE.md#manual-installation)。
+
 ```bash
-cd /path/to/reachreel
+git clone https://github.com/reachpub/ReachReel.git
+cd ReachReel
 uv sync --python 3.12
 source .venv/bin/activate
 
@@ -788,7 +791,7 @@ uv run ruff check src/reachreel tests scripts
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-`uv sync` 通过默认的 `dev` 依赖组安装 pytest 和 Ruff。上面的测试命令与 CI 一致。
+`uv sync` 会以可编辑模式安装 ReachReel，并通过默认的 `dev` 依赖组安装 pytest 和 Ruff。上面的测试命令与 CI 一致。
 
 开发环境必须是 Apple Silicon 上的 macOS。`reachreel doctor` 在 Intel macOS、Linux、Windows 上会让 `平台` 这项失败，因为 MLX 没有 x86_64 macOS 构建。
 

@@ -11,25 +11,22 @@ Turn a raw clip into a finished video with voiceover and subtitles. ReachReel an
 
 ## 1. Install
 
-You need a Mac with Apple silicon. The first installation downloads the tools and models over the internet. Open Terminal and run these three lines.
+You need a Mac with Apple silicon and [Homebrew](https://brew.sh/). Open Terminal and run:
 
 ```bash
-git clone https://github.com/reachpub/ReachReel.git
-cd ReachReel
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
 ```
 
-Choose the video language and data directory during installation. Press Enter to use `~/reach-workspace/reachreel`. The installer saves settings to `~/Library/Application Support/reachreel/config.toml`. Put background music in `inputs/bgm/` under the data directory.
+The installer downloads ReachReel from PyPI and sets up FFmpeg and Ollama. Choose the video language, model pack, and data directory. For English narration, select the English voice pack. ReachReel is installed at `~/.local/share/reachreel/.venv/bin/reachreel` and can run from any folder.
 
-Use `./install.sh --data-dir DIR` to set the data directory during installation. Use `make --workspace DIR` to choose where to put the new job directory. See the [manual installation guide](docs/en/USER_GUIDE.md#manual-installation) or the [early source installation upgrade guide](docs/en/USER_GUIDE.md#upgrade-legacy-installation).
+Settings live in `~/Library/Application Support/reachreel/config.toml`. The default data directory is `~/reach-workspace/reachreel`. Put background music in its `inputs/bgm/` folder and look for your finished videos under `output/`. See the [installation options and manual setup](docs/en/USER_GUIDE.md#manual-installation) or [continue jobs from an older installation](docs/en/USER_GUIDE.md#upgrade-legacy-installation).
 
 ## 2. Make your first video
 
-Run these commands from the `ReachReel` folder where you installed it. They save the absolute command path, switch to your home folder, and then check the setup and make the video. Replace the example video path with yours and keep the quotes.
+Run these commands from any folder. Replace the example video path with yours and keep the quotes. If `~/.local/bin` is on your `PATH` and you accepted the command link, you can also run `reachreel` directly.
 
 ```bash
-REACHREEL_BIN="$PWD/.venv/bin/reachreel"
-cd "$HOME"
+REACHREEL_BIN="$HOME/.local/share/reachreel/.venv/bin/reachreel"
 "$REACHREEL_BIN" doctor
 "$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4"
 ```

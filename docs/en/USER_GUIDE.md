@@ -53,10 +53,22 @@ Intel Macs are **not supported**. `mlx-audio` / `mlx-whisper` publish no x86_64 
 
 ## 3. Installation
 
+On a Mac with Apple silicon and Homebrew, run the installer from any folder.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
+```
+
+The installer uses PyPI and creates a dedicated environment under `~/.local/share/reachreel`. Run `~/.local/share/reachreel/.venv/bin/reachreel` from any folder. If you accept the link and have `~/.local/bin` on your `PATH`, you can run `reachreel` directly, as shown below. The installer preserves any existing command at that link path.
+
+Replace the final `bash` with `bash -s -- --help` to list the options. Use `--dry-run` to preview, `--tts-en` to add English voices, and `--models standard|light|skip` to choose the Ollama download tier. Use `--data-dir DIR` to set the initial data directory. During production, `make --workspace DIR` selects the workspace for new jobs. Run the installer again to update ReachReel in the managed environment and keep your existing settings. To carry over settings from an early source installation, follow the [migration steps below](#upgrade-legacy-installation).
+
+To install and configure the dependencies yourself, follow the manual steps below.
+
 ### 3.1 Install the system tools
 
 ```bash
-brew install ffmpeg ffmpeg-full
+brew install ffmpeg ffmpeg-full ollama
 ```
 
 Check:
@@ -73,23 +85,32 @@ The second command should list `subtitles`. If it does not, `ffmpeg-full` is not
 
 ### 3.2 Create the Python environment
 
-In the project directory:
+Choose either method to create and activate an isolated Python environment.
 
 ```bash
-cd /path/to/reachreel
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e .
+python3.12 -m venv "$HOME/.local/share/reachreel-manual"
+source "$HOME/.local/share/reachreel-manual/bin/activate"
+python -m pip install reachreel
 ```
 
 If you use `uv`:
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e .
-source .venv/bin/activate
+uv venv --python 3.12 "$HOME/.local/share/reachreel-manual"
+source "$HOME/.local/share/reachreel-manual/bin/activate"
+uv pip install --python "$VIRTUAL_ENV/bin/python" reachreel
 ```
+
+For English Kokoro voices, install the `tts-en` extra in the active environment and download the spaCy English tagger.
+
+```bash
+python -m pip install 'reachreel[tts-en]'
+python -m spacy download en_core_web_sm
+```
+
+With a uv environment, use `uv pip install 'reachreel[tts-en]'` for the package installation.
+
+Run `reachreel config init` to create a settings file, or add `--data-dir DIR` to choose a data directory. See [Configuration](CONFIGURATION.md#config-loading) for the settings and media locations.
 
 ### 3.3 Prepare the Ollama models
 
@@ -225,7 +246,7 @@ Recommended sources: Pixabay Music, Free Music Archive (CC0), YouTube Audio Libr
 
 ## 6. Your first full run
 
-Replace the example path with the path to your video. ReachReel automatically loads settings saved by `./install.sh`. For wheel installations or a different settings file, see the [configuration reference](CONFIGURATION.md#config-loading).
+Replace the example path with the path to your video. ReachReel automatically loads settings saved by the installer. To use a different settings file, see the [configuration reference](CONFIGURATION.md#config-loading).
 
 ```bash
 reachreel make "$HOME/Movies/Trip.mp4"
@@ -757,30 +778,30 @@ Human `user_curation` takes priority over the model recommendation, and a human 
 
 ### 7.12 Batch production
 
-If you followed the installation instructions on the home page, open Terminal in the `ReachReel` folder. Choose the example that matches what you have on hand, a folder of videos or a selection saved by `pick`.
+From any folder, choose the example that matches what you have on hand, a folder of videos or a selection saved by `pick`.
 
 #### Your videos are in one folder
 
-Create a folder called `videos` inside `ReachReel` and put the original videos there. Run this command in the `ReachReel` folder.
+Replace `$HOME/Movies/videos` with the folder that holds your original videos.
 
 ```bash
-.venv/bin/reachreel make videos
+reachreel make "$HOME/Movies/videos"
 ```
 
-If your originals are already in another folder, type `.venv/bin/reachreel make` in Terminal, press Space once, and drag that folder from Finder into Terminal. ReachReel automatically uses the settings saved during installation. Add `--dry-run` to preview which videos will be processed.
+If your originals are already in another folder, type `reachreel make` in Terminal, press Space once, and drag that folder from Finder into Terminal. ReachReel automatically uses the settings saved during installation. Add `--dry-run` to preview which videos will be processed.
 
 #### Pick, review, then produce
 
 For a `videos` folder and the default workspace, scan the footage and pick one take from each group of duplicates.
 
 ```bash
-.venv/bin/reachreel scan videos --basic
-.venv/bin/reachreel pick output/catalogs/videos --best-per-group
+reachreel scan "$HOME/Movies/videos" --basic
+reachreel pick "$HOME/reach-workspace/reachreel/output/catalogs/videos" --best-per-group
 ```
 
 If you chose a different workspace, pass the catalog folder inside that workspace to `pick`. Open the `review.html` path it prints. Uncheck any clips you want to leave out, click **Copy production command**, and run the command in Terminal. ReachReel processes the checked clips in selection order and keeps each selected range.
 
-The production command carries your choices. The original videos and saved selection stay on disk. If ReachReel cannot find the original for a checked clip, it reports that clip as failed and continues with the others. To review exported copies in Finder, use `pick --copy-to shortlist`, move unwanted copies out of `shortlist`, then run `.venv/bin/reachreel make shortlist`. Use the browser review to keep ranges selected from a longer original.
+The production command carries your choices. The original videos and saved selection stay on disk. If ReachReel cannot find the original for a checked clip, it reports that clip as failed and continues with the others. To review exported copies in Finder, use `pick --copy-to shortlist`, move unwanted copies out of `shortlist`, then run `reachreel make shortlist`. Use the browser review to keep ranges selected from a longer original.
 
 #### Find your finished videos
 
@@ -789,7 +810,7 @@ Each clip gets its own narrated MP4. The command prints the video paths and the 
 #### Other options and rework
 
 - When you pass a folder, ReachReel also searches its subfolders and skips symbolic links and existing ReachReel job folders. If the drive for a saved selection moved, add `--source-root /Volumes/TravelSSD/Trip` to relink the originals by fingerprint.
-- Use `--config FILE` to choose another settings file, or set options for the whole batch with flags such as `--language en`, `--voice`, `--subtitle-mode selectable`, and `--no-background-music`. Run `.venv/bin/reachreel make --help` for all options. Use `--workspace DIR` to choose the workspace for this run.
+- Use `--config FILE` to choose another settings file, or set options for the whole batch with flags such as `--language en`, `--voice`, `--subtitle-mode selectable`, and `--no-background-music`. Run `reachreel make --help` for all options. Use `--workspace DIR` to choose the workspace for this run.
 - Production options such as `--video-context` or `--background-music FILE` apply to every clip in the batch. Single-job workflow flags (`--only`, `--review-script`, `--prepare-post`, `--rebuild`, and `--redo-scenes-and-script`) cannot be used on a folder or saved selection; to review the script or rerun stages for one clip, run `reachreel make` on its individual job directory under `<batch_dir>/jobs/`.
 - The batch report lists each job's `workdir`, finished MP4 path in `output`, quality-check summary, and any error. If the automatic evidence check leaves a clip without a narration, the report marks it `no_grounded_narration`. The MP4s are stored in their separate job folders under `jobs/`. You can open them together with `reachreel studio --workspace <batch_dir>/jobs --open`.
 - If a clip fails, the batch continues with the other clips and returns exit code 1. Use the report to locate the job and fix its input or settings, then rerun the same batch command. Current results are reused and missing or outdated stages are picked up from each job. Changing shared production settings creates separate jobs and keeps the earlier results on disk. Use `--fail-on-warning` to treat quality warnings as failures, or `--json` for the report on stdout.
@@ -805,7 +826,7 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 ```
 
 ```bash
-.venv/bin/reachreel run videos
+reachreel run "$HOME/Movies/videos"
 ```
 
 `run` accepts a source video folder only; use `reachreel make` for a single video or an existing job folder. To keep the one-step command focused, `run` exposes picking options (`--basic`, `--theme`, `--preset`, `--top`) alongside language, workspace, cache, and video-check flags. To customize voiceover, subtitles, background music, vision analysis, or video output settings, pass `--config FILE` or follow [Pick, review, then produce](#batch-production) (`scan` -> `pick` -> `make`). Use `--dry-run` to preview the steps and catalog location.

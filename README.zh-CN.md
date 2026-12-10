@@ -11,25 +11,22 @@
 
 ## 1. 安装
 
-需要配备 Apple 芯片的 Mac。首次安装需要联网下载工具和模型。打开「终端」，运行下面三行命令。
+需要配备 Apple 芯片的 Mac，并已安装 [Homebrew](https://brew.sh/)。打开「终端」，运行：
 
 ```bash
-git clone https://github.com/reachpub/ReachReel.git
-cd ReachReel
-./install.sh
+curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
 ```
 
-安装时选择成片语言和数据目录。直接回车会用 `~/reach-workspace/reachreel`。设置保存在 `~/Library/Application Support/reachreel/config.toml`，背景音乐默认放在数据目录的 `inputs/bgm/`。
+安装器从 PyPI 下载 ReachReel，并设置 FFmpeg 和 Ollama。安装时选择成片语言、模型档位和数据目录。要做英文成片，请选装英文配音包。ReachReel 安装在 `~/.local/share/reachreel/.venv/bin/reachreel`，在任意目录都可以运行。
 
-安装时用 `./install.sh --data-dir DIR` 设定整个数据目录。制作时用 `make --workspace DIR` 指定本次新任务目录存放的位置。可参阅[手动安装指南](docs/zh-CN/USER_GUIDE.md#manual-installation)或[早期源码安装迁移说明](docs/zh-CN/USER_GUIDE.md#upgrade-legacy-installation)。
+设置保存在 `~/Library/Application Support/reachreel/config.toml`。默认数据目录是 `~/reach-workspace/reachreel`，背景音乐放入其中的 `inputs/bgm/`，成片在 `output/`。详见[安装选项和手动安装](docs/zh-CN/USER_GUIDE.md#manual-installation)，或参阅[继续旧版本的任务](docs/zh-CN/USER_GUIDE.md#upgrade-legacy-installation)。
 
 ## 2. 做出第一条视频
 
-从刚才安装的 `ReachReel` 目录执行下面的命令。它保存命令的绝对路径，切换到主目录后运行自检和制作。把示例视频路径换成你的原片路径，并保留双引号。
+在任意目录运行下面的命令。把示例视频路径换成你的原片路径，并保留双引号。如果 `~/.local/bin` 已加入 `PATH`，且安装时选择创建命令链接，也可以直接运行 `reachreel`。
 
 ```bash
-REACHREEL_BIN="$PWD/.venv/bin/reachreel"
-cd "$HOME"
+REACHREEL_BIN="$HOME/.local/share/reachreel/.venv/bin/reachreel"
 "$REACHREEL_BIN" doctor
 "$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4"
 ```

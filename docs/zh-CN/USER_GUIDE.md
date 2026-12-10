@@ -53,10 +53,22 @@
 
 ## 3. 安装
 
+在装有 Homebrew 的 Apple 芯片 Mac 上，从任意目录运行安装器。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
+```
+
+安装器从 PyPI 安装 ReachReel，并在 `~/.local/share/reachreel` 下创建独立环境。在任意目录运行 `~/.local/share/reachreel/.venv/bin/reachreel`。如果安装时选择创建命令链接，且 `~/.local/bin` 已加入 `PATH`，即可像下方示例一样直接运行 `reachreel`。链接路径上已有的命令会保留。
+
+把命令末尾的 `bash` 换成 `bash -s -- --help` 即可查看选项。用 `--dry-run` 预览安装，用 `--tts-en` 安装英文配音包，用 `--models standard|light|skip` 选择 Ollama 模型下载档位。用 `--data-dir DIR` 设置首次安装的数据目录。制作时用 `make --workspace DIR` 指定新任务的工作区。再次运行安装器可以更新独立环境中的 ReachReel，并保留已有设置。如需迁移早期源码安装的设置，请参阅[下方迁移流程](#upgrade-legacy-installation)。
+
+如果希望自行安装和配置依赖，可按以下步骤手动操作。
+
 ### 3.1 安装系统工具
 
 ```bash
-brew install ffmpeg ffmpeg-full
+brew install ffmpeg ffmpeg-full ollama
 ```
 
 检查：
@@ -73,23 +85,32 @@ ffmpeg -version
 
 ### 3.2 创建 Python 环境
 
-在项目目录：
+任选下方一种方式创建并激活独立的 Python 环境。
 
 ```bash
-cd /path/to/reachreel
-python3.12 -m venv .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e .
+python3.12 -m venv "$HOME/.local/share/reachreel-manual"
+source "$HOME/.local/share/reachreel-manual/bin/activate"
+python -m pip install reachreel
 ```
 
 如果你用 `uv`：
 
 ```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e .
-source .venv/bin/activate
+uv venv --python 3.12 "$HOME/.local/share/reachreel-manual"
+source "$HOME/.local/share/reachreel-manual/bin/activate"
+uv pip install --python "$VIRTUAL_ENV/bin/python" reachreel
 ```
+
+如需使用 Kokoro 英文配音，请在已激活的环境中安装 `tts-en` 扩展，并下载 spaCy 英文词性模型。
+
+```bash
+python -m pip install 'reachreel[tts-en]'
+python -m spacy download en_core_web_sm
+```
+
+如果使用 uv 环境，套件安装改用 `uv pip install 'reachreel[tts-en]'`。
+
+运行 `reachreel config init` 创建设置文件，也可加 `--data-dir DIR` 选择数据目录。设置文件和素材的位置见[配置参考](CONFIGURATION.md#config-loading)。
 
 ### 3.3 准备 Ollama 模型
 
@@ -225,7 +246,7 @@ reachreel make video.mp4 --no-background-music
 
 ## 6. 第一次完整运行
 
-用你的视频路径替换示例。ReachReel 会自动读取 `./install.sh` 保存的设置。若通过 wheel 安装或需要更换配置文件，见[配置参考](CONFIGURATION.md#config-loading)。
+用你的视频路径替换示例。ReachReel 会自动读取安装器保存的设置。如需更换配置文件，见[配置参考](CONFIGURATION.md#config-loading)。
 
 ```bash
 reachreel make "$HOME/Movies/Trip.mp4"
@@ -760,30 +781,30 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 
 ### 7.12 批量制作
 
-如果按首页步骤安装，请在终端回到 `ReachReel` 文件夹。下面两种用法选一种，取决于你手头是装有视频的文件夹，还是 `pick` 保存的选片文件。
+在任意目录均可运行下方命令。根据你手头的视频文件夹或 `pick` 保存的选片文件选择用法。
 
 #### 视频已放进同一个文件夹
 
-在 `ReachReel` 文件夹里新建一个叫 `videos` 的文件夹，把想处理的原片放进去。然后在 `ReachReel` 文件夹里运行。
+把 `$HOME/Movies/videos` 换成存放原片的文件夹。
 
 ```bash
-.venv/bin/reachreel make videos
+reachreel make "$HOME/Movies/videos"
 ```
 
-如果原片已经放在别的文件夹，在终端输入 `.venv/bin/reachreel make`，按一次空格，再从访达把那个文件夹拖进终端。ReachReel 会自动读取安装时保存的设置。加上 `--dry-run` 可以先预览会处理哪些视频。
+如果原片已经放在别的文件夹，在终端输入 `reachreel make`，按一次空格，再从访达把那个文件夹拖进终端。ReachReel 会自动读取安装时保存的设置。加上 `--dry-run` 可以先预览会处理哪些视频。
 
 #### 先挑片，再审片和制作
 
 以 `videos` 文件夹和默认工作区为例。先扫描素材，再从每组重复镜头中挑一条。
 
 ```bash
-.venv/bin/reachreel scan videos --basic
-.venv/bin/reachreel pick output/catalogs/videos --best-per-group
+reachreel scan "$HOME/Movies/videos" --basic
+reachreel pick "$HOME/reach-workspace/reachreel/output/catalogs/videos" --best-per-group
 ```
 
 如果你选了别的工作区，把该工作区下的索引目录传给 `pick`。打开终端打印的 `review.html`，取消勾选不想制作的片段，点 **复制制作命令**，再粘贴到终端运行。ReachReel 会按入选顺序制作勾选的片段，并保留各自的原片区间。
 
-复制的命令包含这次勾选结果，原片和原选片文件继续保留。勾选的原片找不到时，ReachReel 会报告这条失败，并继续处理其他条目。如果想在访达里审片，可以用 `pick --copy-to shortlist` 复制入选原片，把不合适的副本移出 `shortlist`，再运行 `.venv/bin/reachreel make shortlist`。要保留长视频中的入选区间，请使用网页审片。
+复制的命令包含这次勾选结果，原片和原选片文件继续保留。勾选的原片找不到时，ReachReel 会报告这条失败，并继续处理其他条目。如果想在访达里审片，可以用 `pick --copy-to shortlist` 复制入选原片，把不合适的副本移出 `shortlist`，再运行 `reachreel make shortlist`。要保留长视频中的入选区间，请使用网页审片。
 
 #### 找到成片
 
@@ -792,7 +813,7 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 #### 其他选项和返工
 
 - 传入文件夹时，ReachReel 也会查找子文件夹里的视频，并跳过软链接和已有的 ReachReel 任务目录。选片所用的素材盘换了挂载位置时，加 `--source-root /Volumes/TravelSSD/Trip`，按内容指纹重新定位原片。
-- 用 `--config FILE` 指定另一份配置，也可用 `--language en`、`--voice`、`--subtitle-mode selectable` 或 `--no-background-music` 调整整批设置。用 `.venv/bin/reachreel make --help` 查看全部选项，用 `--workspace DIR` 选择本次的工作区。
+- 用 `--config FILE` 指定另一份配置，也可用 `--language en`、`--voice`、`--subtitle-mode selectable` 或 `--no-background-music` 调整整批设置。用 `reachreel make --help` 查看全部选项，用 `--workspace DIR` 选择本次的工作区。
 - 传入 `--video-context` 或 `--background-music FILE` 等整批制作参数时，会应用到该批次里的每一条视频。单任务流程控制参数（`--only`、`--review-script`、`--prepare-post`、`--rebuild`、`--redo-scenes-and-script`）不能直接用于整个文件夹或选片文件；如需对其中某一条单独审稿或重跑阶段，请直接把 `<batch_dir>/jobs/` 下对应的任务目录传给 `reachreel make`。
 - 批次报告逐条列出任务目录 `workdir`、成片路径 `output`、质检摘要及错误信息。若画面证据不足以生成旁白，该片段会标为 `no_grounded_narration`。MP4 保存在 `jobs/` 下各自的任务目录，可用 `reachreel studio --workspace <batch_dir>/jobs --open` 集中查看。
 - 某条失败后，批次继续制作其他条目，并以退出码 1 结束。根据报告定位任务，修好素材或任务设置后重跑同一条命令。当前有效的结果会复用，缺失或过期的阶段会按任务续跑。修改整批制作设置会创建另一组任务，已有结果仍保留在磁盘上。用 `--fail-on-warning` 将质检警告判为失败，或加 `--json` 将报告输出到 stdout。
@@ -808,7 +829,7 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 ```
 
 ```bash
-.venv/bin/reachreel run videos
+reachreel run "$HOME/Movies/videos"
 ```
 
 `run` 只接受源视频文件夹；制作单个视频或继续已有任务请用 `reachreel make`。为保持一键命令简洁，`run` 只提供挑片参数（`--basic`、`--theme`、`--preset`、`--top`）、语言、工作区、缓存与成片检查开关；如需自定义配音、字幕、背景音乐、画面分析或分辨率等制作参数，请用 `--config FILE` 指定配置文件，或改走[先挑片，再审片和制作](#batch-production)（`scan` -> `pick` -> `make`）流程。用 `--dry-run` 可预览执行步骤和索引保存位置。

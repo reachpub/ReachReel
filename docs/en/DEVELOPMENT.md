@@ -778,8 +778,11 @@ Principles:
 
 ## 8. Development environment
 
+Clone the repository and use an editable installation to run the checkout's code. Use the [user installation guide](USER_GUIDE.md#manual-installation) for the published package.
+
 ```bash
-cd /path/to/reachreel
+git clone https://github.com/reachpub/ReachReel.git
+cd ReachReel
 uv sync --python 3.12
 source .venv/bin/activate
 
@@ -788,7 +791,7 @@ uv run ruff check src/reachreel tests scripts
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-`uv sync` installs pytest and Ruff through the default `dev` dependency group. The test command above matches CI.
+`uv sync` installs ReachReel in editable mode and installs pytest and Ruff through the default `dev` dependency group. The test command above matches CI.
 
 Development requires macOS on Apple silicon. `reachreel doctor` reports a failing `Platform` check on Intel macOS, Linux, and Windows, because MLX ships no x86_64 macOS build.
 
