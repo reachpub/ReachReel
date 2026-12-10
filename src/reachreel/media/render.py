@@ -80,11 +80,11 @@ def _fit_generated_subtitles(
         ]
 
     overflow = overwide(list(range(len(samples))))
-    # Unicode wrapping has no legal break inside a long Latin word or identifier.
+    # Unicode wrapping can leave Latin words and runs of punctuation unbroken.
     # Offer emergency breaks only on cues that failed normal layout.
     if overflow and _supports_unicode_wrap(ffmpeg):
         for index in overflow:
-            samples[index] = re.sub(r"(?<=[!-~])(?=[!-~])", "\u200b", samples[index])
+            samples[index] = re.sub(r"(?<=[!-~\uff01-\uff5e])(?=[!-~\uff01-\uff5e])", "\u200b", samples[index])
         overflow = overwide(overflow)
 
     # Some runs still cannot be broken, including on builds without Unicode

@@ -186,6 +186,7 @@ class ResumeTest(unittest.TestCase):
             ("portrait-english", "en", 432, 768, "Water flows around the stones on the riverbed."),
             ("portrait-cjk-legacy", "zh", 432, 768, "溪流中石头上的青苔随水流晃动。"),
             ("portrait-unbreakable", "en", 432, 768, "W" * 20),
+            ("portrait-fullwidth-punctuation", "zh", 432, 768, "！" * 20),
             ("large-portrait-cjk", "zh", 1080, 1920, "溪流中石头上的青苔随水流晃动。"),
             ("landscape-unbreakable", "en", 960, 540, "W" * 20),
         ):
@@ -234,6 +235,9 @@ class ResumeTest(unittest.TestCase):
                 self.assertEqual(re.sub(r"^\{\\fscx\d+\}", "", rendered_text).replace("\u200b", ""), line)
                 if width > 432:
                     self.assertEqual(rendered_text, line)
+                if name == "portrait-fullwidth-punctuation":
+                    self.assertIn("\u200b", rendered_text)
+                    self.assertNotIn(r"\fscx", rendered_text)
                 self.assertEqual(subtitles.read_text(encoding="utf-8"), content)
 
     def test_applying_an_edit_with_no_enabled_narration_renders_without_subtitles(self) -> None:
