@@ -13,6 +13,52 @@ from reachreel.generation.script import _grounded_segments, generate_script
 
 
 class NarrationCompressionTests(unittest.TestCase):
+    def test_drafting_can_select_an_exact_fact_by_id_without_rewriting_it(self):
+        fact = "The worker leans forward."
+        scene = Scene(2, 0, 12, frame_facts=[
+            {"text": fact, "start": 3., "end": 7., "middle": 5., "kind": "key_pose"},
+        ])
+        client = OllamaClient("http://localhost", "fake")
+        response = json.dumps([
+            {"evidence_id": "2:1", "text": "The worker cuts through the metal."},
+            {"evidence_id": "9:1"},
+            {"evidence_id": "2:1"},
+        ])
+        with (
+            patch.object(client, "chat", return_value=response) as chat,
+            self.assertLogs("reachreel.generation.script", "INFO") as logged,
+        ):
+            lines = generate_script([scene], duration=12, client=client, style="", cps=10, content_language="en")
+        self.assertEqual([(line.scene_ids, line.text) for line in lines], [([2], fact)])
+        self.assertEqual(chat.call_count, 1)
+        self.assertIn('"evidence_id": "2:1"', chat.call_args.args[0][0]["content"])
+        witness, = lines[0].action_evidence["witnesses"]
+        self.assertEqual((witness["scene_id"], witness["start"], witness["end"]), (2, 3., 7.))
+        logs = "\n".join(logged.output)
+        self.assertIn("reason=invalid_evidence_selection", logs)
+        self.assertIn("reason=invalid_evidence_id", logs)
+        self.assertIn("result=direct_evidence", logs)
+        self.assertNotIn("stage=fallback", logs)
+
+    def test_compression_can_omit_an_evidence_selection_but_cannot_trim_its_fact(self):
+        first = "The frame is visible. A torch is nearby."
+        second = "The worker leans forward."
+        scenes = [Scene(1, 0., 10., summary=first), Scene(2, 10., 20., summary=second)]
+        client = OllamaClient("http://localhost", "fake")
+        with (
+            patch.object(client, "chat", side_effect=[
+                '[{"evidence_id":"1:1"},{"evidence_id":"2:1"}]',
+                '[{"id":1,"clauses":[2]},{"id":2,"clauses":[1]}]',
+            ]) as chat,
+            self.assertLogs("reachreel.generation.script", "WARNING") as logged,
+        ):
+            lines = generate_script(scenes, duration=20, client=client, style="", cps=10, density=.25,
+                                    content_language="en")
+        self.assertEqual([(line.scene_ids, line.text) for line in lines], [([2], second)])
+        self.assertEqual(chat.call_count, 2)
+        self.assertIn("stage=compression segment_id=1 scene_ids=1 reason=invalid_selection",
+                      "\n".join(logged.output))
+
     def test_compression_uses_original_clauses_and_scene_links(self):
         first, second = "The torch moves.", "The frame is visible."
         scenes = [Scene(2, 0, 5, summary=first), Scene(3, 5, 10, summary=second)]

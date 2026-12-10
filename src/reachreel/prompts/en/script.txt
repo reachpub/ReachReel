@@ -16,8 +16,7 @@ Write a narration script that can be voiced directly. Requirements:
 
 {style_guidance}
 
-Return only a JSON array. Format:
-[
-  {{"scene_ids": [1, 2], "text": "First narration segment."}},
-  {{"scene_ids": [3], "text": "Second narration segment."}}
-]
+For a line based on a listed scene fact, output only its evidence_id. The program copies that entire fact and uses its scene. Prefer short timed facts at useful points. Use at most one selection per scene and skip facts that duplicate a previous line. Use scene_ids and text only for eligible rewording of confirmed actions, supplied brief facts, or observation-style lines allowed by the evidence rule. Never combine evidence_id with other fields.
+
+Return only a JSON array:
+[{{"evidence_id": "1:1"}}]

@@ -321,10 +321,12 @@ def _extract_json_array(
 
 def _model_segments(
     raw: str, scenes: list[Scene], language: str, *, stage: str, finish_reason: str | None,
+    catalog: dict[str, NarrationSegment] | None = None,
+    direct: dict[int, NarrationSegment] | None = None,
 ) -> list[NarrationSegment]:
     # Keep row positions even for malformed items so later diagnostics can refer to the same line.
     rows = _parse_json_array(raw, stage=stage, finish_reason=finish_reason)
-    segments = _normalise_segments(rows, scenes, language, stage=stage)
+    segments = _normalise_segments(rows, scenes, language, stage=stage, catalog=catalog, direct=direct)
     for segment in segments:
         segment.text = _clean_text(segment.text, language)
     return segments
@@ -336,10 +338,26 @@ def _normalise_segments(
     content_language: str = "zh",
     *,
     stage: str = "draft",
+    catalog: dict[str, NarrationSegment] | None = None,
+    direct: dict[int, NarrationSegment] | None = None,
 ) -> list[NarrationSegment]:
     valid_ids = {scene.id for scene in scenes}
     result: list[NarrationSegment] = []
     for row, item in enumerate(raw_segments, start=1):
+        if catalog is not None and isinstance(item, dict) and "evidence_id" in item:
+            evidence_id = item["evidence_id"]
+            if item.keys() != {"evidence_id"}:
+                _rejected(stage, "invalid_evidence_selection", row=row)
+            elif not isinstance(evidence_id, str) or evidence_id not in catalog:
+                _rejected(stage, "invalid_evidence_id", row=row)
+            else:
+                segment = replace(catalog[evidence_id], id=row)
+                result.append(segment)
+                if direct is not None:
+                    direct[row] = segment
+                LOG.info("Narration stage=%s segment_id=%d evidence_id=%s result=selected_evidence",
+                         stage, row, evidence_id)
+            continue
         if not isinstance(item, dict) or not isinstance(item.get("text", ""), str):
             _rejected(stage, "invalid_segment", row=row)
             continue
@@ -574,6 +592,24 @@ def _facts_for_scene(scene: Scene, *, subjects: bool) -> list[str]:
     if subjects:
         candidates.extend(scene.subjects)
     return [value for value in candidates if _narratable(scene, value)]
+
+
+def _draft_evidence_catalog(scenes: list[Scene], language: str) -> dict[str, NarrationSegment]:
+    catalog = {}
+    for scene in scenes:
+        withheld = {action["text"] for action in scene.timed_actions
+                    if action.get("phase_evidence", {}).get("wording_status") == "withheld"}
+        facts = dict.fromkeys([
+            *[fact["text"] for fact in scene.retained_frame_facts if _narratable(scene, fact["text"])],
+            *_facts_for_scene(scene, subjects=False),
+        ])
+        for position, fact in enumerate(facts, start=1):
+            if fact in withheld or not _clauses(fact):
+                continue
+            segment = NarrationSegment(0, [scene.id], _clean_text(fact, language))
+            _record_action_evidence(segment, {scene.id: scene}, {fact})
+            catalog[f"{scene.id}:{position}"] = segment
+    return catalog
 
 
 def _split_clauses(value: str) -> list[str]:
@@ -1138,10 +1174,13 @@ def _compact_scene_facts(
 
 def _condense_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene], *,
-    target_chars: int, language: str,
+    target_chars: int, language: str, fixed_ids: set[int] | None = None,
 ) -> list[NarrationSegment]:
     originals = {segment.id: segment for segment in segments}
-    clauses_by_id = {segment.id: _split_clauses(segment.text) for segment in segments}
+    clauses_by_id = {
+        segment.id: [segment.text] if fixed_ids and segment.id in fixed_ids else _split_clauses(segment.text)
+        for segment in segments
+    }
     payload = []
     for segment in segments:
         facts = _clauses(*_scene_facts(segment.scene_ids, scenes))
@@ -1298,18 +1337,6 @@ def generate_script(
         if brief
         else ""
     )
-    prompt = load_prompt(content_language, "script").format(
-        context=context,
-        profile=_profile_block(profile, content_language),
-        evidence_rule=_evidence_rule(profile, content_language),
-        table=_scene_table(scenes, content_language),
-        target_chars=target_chars,
-        cps=cps,
-        duration=duration,
-        min_segments=min_segments,
-        style=resolved_style,
-        style_guidance=style_guidance,
-    )
     by_id = {scene.id: scene for scene in scenes}
 
     def fit(segments: list[NarrationSegment], *, one_per_scene: bool = False,
@@ -1319,6 +1346,27 @@ def generate_script(
             start_offset=start_offset, tail_padding=tail_padding, min_gap_seconds=min_gap_seconds,
             one_per_scene=one_per_scene, prefer_actions=prefer_actions, stage=stage,
         )
+
+    catalog = {key: segment for key, segment in _draft_evidence_catalog(scenes, content_language).items()
+               if fit([segment])}
+    observations = profile is not None and profile.observes
+    evidence_rows = []
+    for key, segment in catalog.items():
+        scene = by_id[segment.scene_ids[0]]
+        evidence_rows.append({
+            "evidence_id": key, "scene_id": scene.id, "text": segment.text,
+            "scene_window": [scene.start, scene.end], "chars": len(segment.text),
+            "timed_fact": bool(segment.action_evidence),
+        })
+    table = json.dumps(evidence_rows, ensure_ascii=False)
+    if observations:
+        table = _scene_table(scenes, content_language) + "\n" + table
+    prompt = load_prompt(content_language, "script").format(
+        context=context, profile=_profile_block(profile, content_language),
+        evidence_rule=_evidence_rule(profile, content_language), table=table,
+        target_chars=target_chars, cps=cps, duration=duration, min_segments=min_segments,
+        style=resolved_style, style_guidance=style_guidance,
+    )
 
     def finish(segments: list[NarrationSegment]) -> list[NarrationSegment]:
         if segments and not brief.strip():
@@ -1363,8 +1411,10 @@ def generate_script(
         LOG.warning("Narration stage=fallback reason=draft_request_failed source=timed_facts")
         return finish(verified_fallback)
 
+    direct: dict[int, NarrationSegment] = {}
     draft = _model_segments(
         raw, scenes, content_language, stage="draft", finish_reason=getattr(client, "last_finish_reason", None),
+        catalog=catalog, direct=direct,
     )
     segments = fit(draft, stage="draft_fit")
     review_stage = "draft_review"
@@ -1376,6 +1426,7 @@ def generate_script(
         )
         condensed = _condense_segments(
             client, draft, by_id, target_chars=target_chars, language=content_language,
+            fixed_ids=set(direct),
         )
         fitted = fit(condensed, stage="compression_fit")
         if len(fitted) >= max(1, len(segments)):
@@ -1392,6 +1443,7 @@ def generate_script(
     if (
         oral_polish
         and segments
+        and any(segment.id not in direct for segment in segments)
         and not custom_style
         and style_preset in {"oral", "casual", "commentary"}
     ):
@@ -1412,14 +1464,25 @@ def generate_script(
             else:
                 for candidate, original in zip(polished, segments, strict=True):
                     candidate.id = original.id
+                polished = [direct.get(candidate.id, candidate) for candidate in polished]
                 if len(fit(polished, stage="polish_fit")) == len(polished):
                     unpolished = segments
                     segments = polished
 
     def review(candidates: list[NarrationSegment], stage: str) -> list[NarrationSegment]:
-        if profile is not None and profile.observes:
+        if observations:
             return _observation_segments(candidates, by_id, stage=stage)
-        return _grounded_segments(client, candidates, by_id, brief, content_language, stage=stage)
+        selected = [candidate for candidate in candidates if candidate.id in direct]
+        accepted = _observation_segments(selected, by_id, stage=stage)
+        for candidate in accepted:
+            LOG.info("Narration stage=%s segment_id=%d scene_ids=%s result=direct_evidence",
+                     stage, candidate.id, ",".join(map(str, candidate.scene_ids)))
+        accepted.extend(_grounded_segments(
+            client, [candidate for candidate in candidates if candidate.id not in direct],
+            by_id, brief, content_language, stage=stage,
+        ))
+        accepted_ids = {candidate.id for candidate in accepted}
+        return [candidate for candidate in candidates if candidate.id in accepted_ids]
 
     fitted_draft = bool(segments)
     checked = review(segments, "polish_review" if unpolished is not None else review_stage)
