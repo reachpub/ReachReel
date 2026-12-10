@@ -12,6 +12,8 @@
 
 - Wrap hard subtitles within the horizontal safe area on narrow videos, including Chinese text, without changing the separate subtitle file or its timing.
 
+- Keep oversized hard-subtitle words and identifiers inside the horizontal safe area on narrow videos.
+
 ## [0.7.0] - 2026-12-04
 
 ### Added

@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -406,6 +406,7 @@ def write_ass(
     width: int,
     height: int,
     settings: Settings,
+    horizontal_scales: Mapping[int, int] | None = None,
 ) -> None:
     """Write an ASS overlay whose PlayRes matches the output pixel resolution.
 
@@ -444,32 +445,17 @@ def write_ass(
         "[Events]",
         "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
     ]
-    events = [
-        (
+    events = []
+    for index, cue in enumerate(cues):
+        text = _ass_escape(cue.text)
+        if horizontal_scales and index in horizontal_scales:
+            text = rf"{{\fscx{horizontal_scales[index]}}}" + text
+        events.append(
             f"Dialogue: 0,{ass_timestamp(cue.start)},{ass_timestamp(cue.end)},"
-            f"Default,,0,0,0,,{_ass_escape(cue.text)}"
+            f"Default,,0,0,0,,{text}"
         )
-        for cue in cues
-    ]
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(header + events) + "\n", encoding="utf-8")
-
-
-def write_ass_from_srt(
-    srt_path: Path,
-    ass_path: Path,
-    *,
-    width: int,
-    height: int,
-    settings: Settings,
-) -> None:
-    write_ass(
-        read_srt(srt_path),
-        ass_path,
-        width=width,
-        height=height,
-        settings=settings,
-    )
 
 
 @contextmanager
