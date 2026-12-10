@@ -260,7 +260,7 @@ The whole-video analysis. It is written before any shot is read and drives every
 
 When a draft exceeds the character budget or does not fit its scenes, the compression pass selects whole clauses by their original indexes. ReachReel reconstructs the text and scene links from the draft, then applies the usual evidence and timing checks.
 
-For a valid evidence review, ReachReel can supply an omitted citation when a complete clause matches a whole timed fact in a linked scene. The citation uses the surviving source occurrence. Other clauses still require valid citations or the usual action paraphrase review. Local additions are logged with `result=local_exact_citations`.
+An invalid quote is ignored and logged with its position in the review response. A segment can pass when its remaining valid citations, independently timed facts, and verified paraphrases cover every clause. For a review row with a valid structure, ReachReel can supply an omitted citation when a complete clause matches a whole timed fact in a linked scene. The citation uses the surviving source occurrence. Other clauses still require valid citations or the usual action paraphrase review. Local additions are logged with `result=local_exact_citations`.
 
 Script-stage warnings on stderr identify the `stage`, `segment_id`, `scene_ids` and `reason` for a rejected line. The segment ID identifies its row in the draft before the saved script is renumbered. A batch warning uses a dash for identifiers it cannot assign. An empty body can include Ollama's `finish_reason`, such as `length`, when available. The fallback warning records which source supplied the final lines. These records omit prompts and draft text and also appear with `--json`.
 

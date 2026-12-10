@@ -146,7 +146,7 @@ class NarrationCompressionTests(unittest.TestCase):
             ("trimmed_window", replace(exact, kept_source_spans=[(0., 6.)]), fact["text"], [2], []),
             ("withheld", replace(exact, frame_facts=[], timed_actions=[withheld]), fact["text"], [2], []),
             ("unsupported_mixed", exact, fact["text"] + " The worker drinks water.", [2], []),
-            ("invented_quote", exact, fact["text"], [2], ["A fabricated quote."]),
+            ("invented_quote", exact, "The worker drinks water.", [2], ["A fabricated quote."]),
         ]
         client = OllamaClient("http://localhost", "fake")
         for label, scene, content, ids, quotes in cases:
@@ -157,6 +157,58 @@ class NarrationCompressionTests(unittest.TestCase):
                                             {1: Scene(1, 0, 10), 2: scene}, "", "en")
                 self.assertEqual(result, [])
                 self.assertEqual(chat.call_count, 1)
+
+    def test_invalid_quotes_are_isolated_from_complete_support(self):
+        fact = "The worker leans forward."
+        scene = Scene(2, 0, 10, summary="A torch is visible.", frame_facts=[
+            {"text": fact, "start": 3., "end": 7., "middle": 5., "kind": "key_pose"},
+        ])
+        other = Scene(1, 0, 10, summary="A helmet is visible.")
+        cases = [
+            ("valid_quote", "A torch is visible.", ["fabricated", "A torch is visible."], True),
+            ("local_fact", fact, ["fabricated", "A helmet is visible."], True),
+            ("unsupported_mixed", fact + " The worker drinks water.", [fact, "The worker drinks water."], False),
+            ("all_invalid", "The worker drinks water.", ["The worker drinks water."], False),
+        ]
+        client = OllamaClient("http://localhost", "fake")
+        for case, claim, quotes, expected in cases:
+            with (
+                self.subTest(case=case),
+                patch.object(client, "chat", return_value=json.dumps([{"id": 1, "evidence": quotes}])),
+                self.assertLogs("reachreel.generation.script", "WARNING") as captured,
+            ):
+                result = _grounded_segments(client, [NarrationSegment(8, [2], claim)],
+                                            {1: other, 2: scene}, "", "en")
+                self.assertEqual(bool(result), expected)
+                logs = "\n".join(captured.output)
+                self.assertIn("reason=invalid_reference quote_index=", logs)
+                self.assertNotIn("fabricated", logs)
+                if case == "local_fact":
+                    self.assertEqual(result[0].action_evidence["witnesses"], [{
+                        "claim": fact.rstrip(".").casefold(), "scene_id": 2,
+                        "fact": fact, "start": 3., "end": 7., "kind": "frame_fact",
+                    }])
+
+    def test_captured_welding_self_quotes_leave_uncovered_lines_rejected(self):
+        fixture = Path(__file__).parents[1] / "fixtures" / "welding_invalid_citations.json"
+        data = json.loads(fixture.read_text(encoding="utf-8"))
+        scenes = [Scene(**scene) for scene in data["scenes"]]
+        profile = VideoProfile(narration_strategy="describe_action")
+        client = OllamaClient("http://localhost", "fake")
+        with (
+            patch.object(client, "chat", side_effect=data["replies"]) as chat,
+            self.assertLogs("reachreel.generation.script", "INFO") as captured,
+        ):
+            result = generate_script(scenes, duration=scenes[-1].end, client=client, profile=profile, style="")
+        self.assertEqual(chat.call_count, 5)
+        self.assertEqual([(line.scene_ids, line.text) for line in result],
+                         [([scene.id], scene.frame_facts[0]["text"] + "。") for scene in scenes[1:3]])
+        logs = "\n".join(captured.output)
+        for segment_id, scene_id in ((1, 1), (3, 3), (4, 4)):
+            context = f"stage=compression_review segment_id={segment_id} scene_ids={scene_id}"
+            self.assertIn(f"Narration ignored citation {context} reason=invalid_reference quote_index=1", logs)
+            self.assertIn(f"Narration rejected {context} reason=uncovered_clause", logs)
+        self.assertIn("stage=fallback result=timed_facts", logs)
 
     def test_local_exact_clause_still_requires_verification_for_a_mixed_paraphrase(self):
         fact = "The orange knife blade is set down and comes to rest."

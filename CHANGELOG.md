@@ -8,6 +8,7 @@
 
 - Keep whole draft clauses in their original scenes when shortening narration. Log why a line was rejected or a fallback was used.
 
+- Keep valid narration citations when the review response also contains invalid quotes.
 - Recover omitted narration citations for whole timed facts in the linked scenes.
 
 ## [0.8.0] - 2026-12-10

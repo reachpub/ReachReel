@@ -945,20 +945,25 @@ def _grounded_segments(
         if not isinstance(quotes, list) or not isinstance(suggested, list):
             rejections[index] = "invalid_review"
             continue
-        if not all(
-            isinstance(quote, str) and bool(quote) and (
-                quote in evidence[index] or (len(quote.strip()) >= 4 and quote in brief)
-            ) for quote in quotes
-        ):
-            rejections[index] = "invalid_reference"
-            continue
         segment = segments[index - 1]
+        valid_quotes: set[str] = set()
+        for quote_index, quote in enumerate(quotes, start=1):
+            if isinstance(quote, str) and quote and (
+                quote in evidence[index] or (len(quote.strip()) >= 4 and quote in brief)
+            ):
+                valid_quotes.add(quote)
+            else:
+                LOG.warning(
+                    "Narration ignored citation stage=%s segment_id=%d scene_ids=%s "
+                    "reason=invalid_reference quote_index=%d",
+                    stage, segment.id, ",".join(map(str, segment.scene_ids)), quote_index,
+                )
         original_clauses = _clause_texts(segment.text)
-        uncovered = original_clauses.keys() - _clauses(*quotes)
+        uncovered = original_clauses.keys() - _clauses(*valid_quotes)
         cut_claims = cut_claim_witnesses(segment, scenes)
         uncovered.update(claim for claim, occurrences in cut_claims.items() if not occurrences)
         for check, proof in SUPPORT_EVIDENCE:
-            supported_quotes = _clauses(*(set(quotes) & support_facts[index][proof]))
+            supported_quotes = _clauses(*(valid_quotes & support_facts[index][proof]))
             uncovered.update(claim for claim in original_clauses if check(claim) and claim not in supported_quotes)
         local_witnesses = _local_exact_witnesses(segment, scenes, uncovered)
         uncovered.difference_update(row["claim"] for row in local_witnesses)
@@ -980,7 +985,7 @@ def _grounded_segments(
             if clause in uncovered and fact in candidates:
                 pairs.add((original_clauses[clause], fact))
         if uncovered <= {claim.casefold() for claim, _ in pairs}:
-            proposals[index] = set(quotes), pairs, local_witnesses
+            proposals[index] = valid_quotes, pairs, local_witnesses
         else:
             rejections[index] = "uncovered_clause"
 
