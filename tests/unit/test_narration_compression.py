@@ -13,6 +13,48 @@ from reachreel.generation.script import _grounded_segments, generate_script
 
 
 class NarrationCompressionTests(unittest.TestCase):
+    def test_repeated_context_is_removed_without_losing_the_new_observation(self):
+        opening = "工人在车间里焊接金属框架。"
+        recurring = "焊工在车间焊接金属框架，火花四溅。"
+        scenes = [Scene(1, 0., 6., summary=opening), Scene(2, 6., 12., summary=recurring)]
+        client = OllamaClient("http://localhost", "fake")
+        with patch.object(client, "chat", side_effect=[
+            '[{"evidence_id":"1:1"},{"evidence_id":"2:1"}]', '[{"id":2}]',
+        ]):
+            result = generate_script(scenes, duration=12, client=client, style="", cps=10)
+        self.assertEqual([(line.scene_ids, line.text) for line in result],
+                         [([1], opening), ([2], "火花四溅。")])
+
+    def test_exact_repeats_use_first_occurrence_and_protect_timed_actions(self):
+        fact = "The worker holds the tool."
+        scenes = [Scene(number, start, start + 6., summary=fact)
+                  for number, start in enumerate((0., 6., 12., 18.), start=1)]
+        scenes[-1].frame_facts = [
+            {"text": fact, "start": 19., "end": 23., "middle": 21., "kind": "key_pose"},
+        ]
+        client = OllamaClient("http://localhost", "fake")
+        with patch.object(client, "chat", return_value=json.dumps([
+            {"evidence_id": f"{scene.id}:1"} for scene in scenes
+        ])) as chat:
+            result = generate_script(scenes, duration=24., client=client, style="", cps=12,
+                                     content_language="en")
+        self.assertEqual([line.scene_ids for line in result], [[1], [4]])
+        self.assertEqual(chat.call_count, 1)
+
+    def test_repeat_review_can_keep_a_similar_line_with_new_information(self):
+        scenes = [
+            Scene(1, 0., 6., summary="The workers carry the frame toward the gate."),
+            Scene(2, 6., 12., summary="The workers carry the frame away from the gate."),
+        ]
+        client = OllamaClient("http://localhost", "fake")
+        with patch.object(client, "chat", side_effect=[
+            '[{"evidence_id":"1:1"},{"evidence_id":"2:1"}]', '[]',
+        ]) as chat:
+            result = generate_script(scenes, duration=12., client=client, style="", cps=15, density=.9,
+                                     content_language="en")
+        self.assertEqual([line.text for line in result], [scene.summary for scene in scenes])
+        self.assertEqual(chat.call_count, 2)
+
     def test_drafting_can_select_an_exact_fact_by_id_without_rewriting_it(self):
         fact = "The worker leans forward."
         scene = Scene(2, 0, 12, frame_facts=[

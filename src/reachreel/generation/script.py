@@ -7,6 +7,7 @@ import math
 import re
 from collections.abc import Iterable
 from dataclasses import replace
+from difflib import SequenceMatcher
 from typing import Any, Literal, NamedTuple
 
 from ..core.util import clamp
@@ -35,6 +36,7 @@ from ..prompts import (
 LOG = logging.getLogger("reachreel.generation.script")
 _MIN_SPOKEN_SECONDS = 1.0
 _FIT_TOLERANCE_SECONDS = .001
+_CLAUSE_BOUNDARY = re.compile(r"[。！？；，!?;,]|\.\s+")
 
 
 def _rejected(
@@ -614,7 +616,7 @@ def _draft_evidence_catalog(scenes: list[Scene], language: str) -> dict[str, Nar
 
 def _split_clauses(value: str) -> list[str]:
     return [
-        clause for raw in re.split(r"[。！？；，!?;,]|\.\s+", value)
+        clause for raw in _CLAUSE_BOUNDARY.split(value)
         if (clause := " ".join(raw.strip(". \t\n").split()))
     ]
 
@@ -625,6 +627,59 @@ def _clause_texts(*values: str) -> dict[str, str]:
 
 def _clauses(*values: str) -> set[str]:
     return set(_clause_texts(*values))
+
+
+def _deduplicate_narration(
+    segments: list[NarrationSegment], client: OllamaClient, language: str,
+) -> list[NarrationSegment]:
+    """Remove repeated openings while retaining distinct observations and timed lines."""
+    earlier: list[tuple[int, str]] = []
+    candidates: dict[int, tuple[int, str, str]] = {}
+    approved: set[int] = set()
+    payload = []
+    for index, segment in enumerate(segments, start=1):
+        opening, *tail = _CLAUSE_BOUNDARY.split(segment.text, maxsplit=1)
+        remainder = tail[0].strip() if tail else ""
+        claim = opening.strip(". \t").casefold()
+        if not segment.action_evidence and claim:
+            matches = (
+                (SequenceMatcher(None, claim, quote).ratio(), source, quote)
+                for source, quote in earlier if claim == quote or min(len(claim), len(quote)) >= 10
+            )
+            similarity, source, quote = max(matches, key=lambda match: (match[0], -match[1]), default=(0., 0, ""))
+            if similarity >= .8:
+                candidates[index] = source, quote, remainder
+                if similarity == 1 and not remainder:
+                    approved.add(index)
+                else:
+                    payload.append({
+                        "id": index, "earlier_clause": quote, "opening": opening,
+                        "remaining_text": remainder,
+                    })
+        earlier.extend((index, clause) for clause in _clause_texts(segment.text))
+    if payload:
+        prompt = text(language, "script.deduplicate_instruction") + json.dumps(payload, ensure_ascii=False)
+        try:
+            raw = client.chat([{"role": "user", "content": prompt}], temperature=0., max_tokens=700)
+        except OllamaError:
+            LOG.warning("Narration stage=dedup reason=review_unavailable")
+        else:
+            offered = {row["id"] for row in payload}
+            approved.update(row["id"] for row in _extract_json_array(raw)
+                            if type(row.get("id")) is int and row["id"] in offered)
+
+    retained = {}
+    for index, segment in enumerate(segments, start=1):
+        if index in approved:
+            source, quote, remainder = candidates[index]
+            if source in retained and quote in _clauses(retained[source].text):
+                if remainder:
+                    retained[index] = replace(segment, text=_clean_text(remainder, language))
+                LOG.info("Narration stage=dedup segment_id=%d result=%s",
+                         index, "trimmed_repeated_opening" if remainder else "removed_repeat")
+                continue
+        retained[index] = segment
+    return list(retained.values())
 
 
 def cut_claim_witnesses(segment: NarrationSegment, scenes: dict[int, Scene]) -> dict[str, list[tuple[int, TimedAction]]]:
@@ -1378,6 +1433,7 @@ def generate_script(
             if missing:
                 segments = fit([*segments, *missing], prefer_actions=True)
         parts = [part for segment in segments for part in _split_timed_sentences(segment, by_id, content_language)]
+        parts = _deduplicate_narration(parts, client, content_language)
         for index, segment in enumerate(parts, start=1):
             segment.id = index
         LOG.info("Narration complete: %d segments, %d characters (target %d)",

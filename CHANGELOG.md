@@ -8,6 +8,8 @@
 
 - Let narration drafting select whole scene facts by evidence ID.
 
+- Remove repeated narration while preserving distinct observations and timed action lines.
+
 ### Fixed
 
 - Keep whole draft clauses in their original scenes when shortening narration. Log why a line was rejected or a fallback was used.
