@@ -180,24 +180,35 @@ class ResumeTest(unittest.TestCase):
         if not ffmpeg_full():
             self.skipTest("FFmpeg with libass is required")
         self.job.mkdir()
-        source = self.job / "portrait.mp4"
-        run(
-            [ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=black:s=432x768:r=24:d=3", source],
-            timeout=30,
-        )
         subtitles = self.job / "subtitles.srt"
-        for language, line in (
-            ("zh", "溪流中石头上的青苔随水流晃动。"),
-            ("en", "Water flows around the stones on the riverbed."),
+        for name, language, width, height, line in (
+            ("portrait-cjk", "zh", 432, 768, "溪流中石头上的青苔随水流晃动。"),
+            ("portrait-english", "en", 432, 768, "Water flows around the stones on the riverbed."),
+            ("portrait-cjk-legacy", "zh", 432, 768, "溪流中石头上的青苔随水流晃动。"),
+            ("portrait-unbreakable", "en", 432, 768, "W" * 20),
+            ("portrait-fullwidth-punctuation", "zh", 432, 768, "！" * 20),
+            ("large-portrait-cjk", "zh", 1080, 1920, "溪流中石头上的青苔随水流晃动。"),
+            ("landscape-unbreakable", "en", 960, 540, "W" * 20),
         ):
-            with self.subTest(language=language):
+            with self.subTest(name=name):
+                source = self.job / f"{name}-source.mp4"
+                run([
+                    ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
+                    f"color=black:s={width}x{height}:r=24:d=3",
+                    "-c:v", "libx264", "-preset", "ultrafast", source,
+                ], timeout=30)
                 content = f"1\n00:00:00,250 --> 00:00:02,750\n{line}\n"
                 subtitles.write_text(content, encoding="utf-8")
-                output = self.job / f"portrait-{language}.mp4"
-                self.assertTrue(render(
-                    video=source, audio=self.voice, subtitles=subtitles, out=output,
-                    settings=Settings(content_language=language, preset="ultrafast"),
-                ))
+                output = self.job / f"{name}.mp4"
+                unicode_wrap = (
+                    patch("reachreel.media.render._supports_unicode_wrap", return_value=False)
+                    if name == "portrait-cjk-legacy" else contextlib.nullcontext()
+                )
+                with unicode_wrap:
+                    self.assertTrue(render(
+                        video=source, audio=self.voice, subtitles=subtitles, out=output,
+                        settings=Settings(content_language=language, preset="ultrafast"),
+                    ))
                 frame = run([
                     ffmpeg_bin(), "-hide_banner", "-ss", "1", "-i", output,
                     "-vf", "bbox=min_val=20,metadata=print", "-frames:v", "1", "-f", "null", "-",
@@ -206,17 +217,27 @@ class ResumeTest(unittest.TestCase):
                     axis: int(pixel)
                     for axis, pixel in re.findall(r"lavfi\.bbox\.(x[12]|y[12])=(\d+)", frame.stderr)
                 }
+                self.assertIn("x1", actual, "The subtitle must be visible in the encoded video")
+                self.assertGreaterEqual(actual["x1"], 44)
+                self.assertGreaterEqual(width - 1 - actual["x2"], 44)
+                ass = subtitles.with_suffix(".ass")
                 measured = subtitle_pixel_bounds(
-                    subtitles, width=432, height=768, duration=3, settings={},
-                    ass_path=subtitles.with_suffix(".ass"),
+                    subtitles, width=width, height=height, duration=3, settings={}, ass_path=ass,
                 )
                 self.assertIsNotNone(measured)
                 status, _ = subtitle_margin_status(
-                    measured, width=432, height=768, settings={}, thresholds=QAThresholds(),
+                    measured, width=width, height=height, settings={}, thresholds=QAThresholds(),
                 )
                 self.assertEqual(status, "pass", measured)
-                self.assertGreaterEqual(actual["x1"], 44)
-                self.assertGreaterEqual(431 - actual["x2"], 44)
+                event = ass.read_text(encoding="utf-8").splitlines()[-1]
+                self.assertTrue(event.startswith("Dialogue: 0,0:00:00.25,0:00:02.75,"))
+                rendered_text = event.split(",", 9)[-1]
+                self.assertEqual(re.sub(r"^\{\\fscx\d+\}", "", rendered_text).replace("\u200b", ""), line)
+                if width > 432:
+                    self.assertEqual(rendered_text, line)
+                if name == "portrait-fullwidth-punctuation":
+                    self.assertIn("\u200b", rendered_text)
+                    self.assertNotIn(r"\fscx", rendered_text)
                 self.assertEqual(subtitles.read_text(encoding="utf-8"), content)
 
     def test_applying_an_edit_with_no_enabled_narration_renders_without_subtitles(self) -> None:

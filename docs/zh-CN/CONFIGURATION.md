@@ -336,6 +336,8 @@ reachreel make video.mp4 --language en --voice-engine qwen3 \
 
 硬字幕会生成 `subtitles.ass`，其中 `PlayResX/Y` 等于输出分辨率，所以上面的字号和边距就是成片里的真实像素，不再受 libass 默认 384×288 缩放影响。窄幅画面上的过长硬字幕会按左右安全边距换行。生成的 ASS 要支持自动换行中文，需要带 libass Unicode 换行功能的 FFmpeg，例如当前 Homebrew 的 `ffmpeg-full`。独立的 `subtitles.srt` 文件和字幕时间点保持原样。
 
+如果常规换行后字幕仍然过宽，ReachReel 会尝试在过长的单词、标识符或连续标点内部换行。如果仍然过宽，则只将该条字幕的字形横向压窄。
+
 平台预设会设置三个边距，并优先于 `subtitle_margin_*`：
 
 ```toml

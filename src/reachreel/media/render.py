@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import logging
+import re
+from dataclasses import replace
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,7 +12,9 @@ from ..core.config import Settings
 from ..core.progress import path_progress, progress
 from ..core.util import ffmpeg_bin, ffmpeg_full, run
 from ..domain.cuts import CutList
+from ..domain.models import Cue
 from ..i18n import t
+from .subtitles import read_srt, subtitle_margins, write_ass
 
 LOG = logging.getLogger("reachreel.media.render")
 
@@ -36,6 +40,71 @@ def generated_subtitle_filter(path: Path, ffmpeg: str) -> str:
     return f"{expression}:wrap_unicode=1" if _supports_unicode_wrap(ffmpeg) else expression
 
 
+def _fit_generated_subtitles(
+    path: Path, srt: Path, *, width: int, height: int, settings: Settings, ffmpeg: str,
+) -> None:
+    cues = read_srt(srt)
+    _, left, right = subtitle_margins(settings)
+    safe_width = width - left - right
+    if not cues or safe_width <= 0:
+        write_ass(cues, path, width=width, height=height, settings=settings)
+        return
+
+    # Give every distinct cue its own frame so brief and overlapping cues are
+    # measured independently, at the same pixel size and font as the render.
+    index_by_text = {text: i for i, text in enumerate(dict.fromkeys(cue.text for cue in cues))}
+    samples = list(index_by_text)
+    probe = path.with_name("subtitle-layout-probe.ass")
+    scales: dict[int, int] = {}
+
+    def overwide(indices: list[int]) -> list[int]:
+        write_ass(
+            [Cue(i, i + 1, samples[index]) for i, index in enumerate(indices)],
+            probe, width=width, height=height, settings=settings,
+            horizontal_scales={i: scales[index] for i, index in enumerate(indices) if index in scales},
+        )
+        vf = f"{generated_subtitle_filter(probe, ffmpeg)},bbox=min_val=20,metadata=print"
+        result = run([
+            ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-f", "lavfi",
+            "-i", f"color=black:s={width}x{height}:r=1,format=yuv444p", "-vf", vf,
+            "-frames:v", str(len(indices)), "-an", "-f", "null", "-",
+        ], timeout=120)
+        boxes = re.findall(
+            r"frame:\s*\d+\s+pts:\s*(\d+)\s+pts_time:[^\n]*\n"
+            r"[^\n]*lavfi\.bbox\.x1=(\d+)\n[^\n]*lavfi\.bbox\.x2=(\d+)",
+            result.stderr,
+        )
+        return [
+            indices[frame] for frame, x1, x2 in (map(int, box) for box in boxes)
+            if x2 - x1 + 1 > safe_width or (left > 1 and x1 <= 1) or (right > 1 and x2 >= width - 2)
+        ]
+
+    overflow = overwide(list(range(len(samples))))
+    # Unicode wrapping can leave Latin words and runs of punctuation unbroken.
+    # Offer emergency breaks only on cues that failed normal layout.
+    if overflow and _supports_unicode_wrap(ffmpeg):
+        for index in overflow:
+            samples[index] = re.sub(r"(?<=[!-~\uff01-\uff5e])(?=[!-~\uff01-\uff5e])", "\u200b", samples[index])
+        overflow = overwide(overflow)
+
+    # Some runs still cannot be broken, including on builds without Unicode
+    # wrapping. Narrow just those cues horizontally and measure again.
+    for scale in (75, 50, 25, 12, 6, 3, 1):
+        if not overflow:
+            break
+        scales.update(dict.fromkeys(overflow, scale))
+        overflow = overwide(overflow)
+
+    cue_indices = [index_by_text[cue.text] for cue in cues]
+    write_ass(
+        [replace(cue, text=samples[index]) for cue, index in zip(cues, cue_indices)],
+        path, width=width, height=height, settings=settings,
+        horizontal_scales={
+            i: scales[index] for i, index in enumerate(cue_indices) if index in scales
+        },
+    )
+
+
 def output_dimensions(width: int, height: int, settings: Settings) -> tuple[int, int]:
     """Resolve the rendered frame size, matching `scale=-2:<height>`."""
     if settings.output_height <= 0 or height <= 0:
@@ -53,7 +122,7 @@ def subtitle_style(settings: Settings) -> str:
     Kept for QA on workdirs rendered before ASS layout existed. New renders use
     `subtitles.ass`, where `subtitle_size` and margins are real output pixels.
     """
-    from .subtitles import subtitle_border, subtitle_margins
+    from .subtitles import subtitle_border
 
     margin_v, margin_l, margin_r = subtitle_margins(settings)
     border_style, outline, shadow = subtitle_border(settings, None)
@@ -201,8 +270,6 @@ def _render(
     ) else []
 
     if burned:
-        from .subtitles import write_ass_from_srt
-
         out_width, out_height = output_dimensions(info.width, info.height, settings)
         if settings.subtitle_size < 24:
             LOG.warning(
@@ -212,12 +279,13 @@ def _render(
         if subtitles.suffix.lower() == ".srt":
             # Always rebuild the ASS overlay so CLI overrides (e.g. --subtitle-size)
             # take effect even when an old ASS file exists.
-            write_ass_from_srt(
-                subtitles,
+            _fit_generated_subtitles(
                 generated_ass,
+                subtitles,
                 width=out_width,
                 height=out_height,
                 settings=settings,
+                ffmpeg=ffmpeg,
             )
             ass_path = generated_ass
             subtitle_filter = generated_subtitle_filter(ass_path, ffmpeg)

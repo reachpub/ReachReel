@@ -334,6 +334,8 @@ Sampling options such as `--tts-temperature`, `--tts-top-p`, `--tts-top-k`, `--t
 
 Hard subtitles generate `subtitles.ass`, where `PlayResX/Y` equals the output resolution. The font size and margins above are therefore real pixels in the final video and are no longer affected by libass's default 384×288 scaling. On narrow frames, FFmpeg wraps long hard-subtitle lines at the side margins. Chinese wrapping in the generated ASS requires a build with libass Unicode line breaking, such as current Homebrew `ffmpeg-full`. The separate `subtitles.srt` and cue times stay the same.
 
+When normal wrapping leaves a cue too wide, ReachReel tries additional breaks in long words, identifiers, and runs of punctuation. If that still leaves the cue too wide, it narrows the glyphs horizontally for that cue.
+
 Platform presets set the three margins and take precedence over `subtitle_margin_*`:
 
 ```toml
