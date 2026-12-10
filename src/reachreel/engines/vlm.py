@@ -251,6 +251,7 @@ class OllamaClient:
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
+        self.last_finish_reason: str | None = None
         self.review_failures = 0
         self._phase_review_cache: dict[str, dict[str, Any]] = {}
         self._phase_contact_cache: dict[tuple[str, float, str], tuple[str, str]] = {}
@@ -264,6 +265,7 @@ class OllamaClient:
         retries: int = 3,
         response_schema: dict[str, Any] | None = None,
     ) -> str:
+        self.last_finish_reason = None
         payload = {
             "model": self.model,
             "messages": messages,
@@ -291,9 +293,13 @@ class OllamaClient:
             )
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
-                    data = json.loads(response.read().decode("utf-8"))
-                message = data["choices"][0]["message"]
-                return (message.get("content") or message.get("reasoning_content") or "").strip()
+                    data = json.loads(response.read().decode("utf-8", errors="replace"))
+                choice = data["choices"][0]
+                content = (choice["message"].get("content") or "").strip()
+                reason = choice.get("finish_reason")
+                if reason in ("stop", "length", "tool_calls", "content_filter", "function_call"):
+                    self.last_finish_reason = reason
+                return content
             except urllib.error.HTTPError as exc:
                 detail = exc.read().decode("utf-8", errors="replace")[:500]
                 last_error = OllamaError(f"HTTP {exc.code}: {detail}")

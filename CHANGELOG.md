@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep whole draft clauses in their original scenes when shortening narration. Log why a line was rejected or a fallback was used.
+
 ## [0.8.0] - 2026-12-10
 
 ### Changed
