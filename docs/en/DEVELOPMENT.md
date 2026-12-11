@@ -262,6 +262,8 @@ The draft prompt lists eligible whole scene facts by evidence ID. An ID-only res
 
 When a draft exceeds the character budget or does not fit its scenes, the compression pass selects whole clauses by their original indexes. ReachReel reconstructs the text and scene links from the draft, then applies the usual evidence and timing checks.
 
+For generated narration without a brief, a shorter compression reply can give a previously excluded evidence-ID fact another chance. ReachReel keeps already selected action witnesses, then fills any remaining space with compatible draft lines. The original wording, scenes, and total budget still apply. Observation-style narration keeps the existing selection order.
+
 An invalid quote is ignored and logged with its position in the review response. A segment can pass when its remaining valid citations, independently timed facts, and verified paraphrases cover every clause. For a review row with a valid structure, ReachReel can supply an omitted citation when a complete clause matches a whole timed fact in a linked scene. The citation uses the surviving source occurrence. Other clauses still require valid citations or the usual action paraphrase review. Local additions are logged with `result=local_exact_citations`.
 
 ReachReel preserves the openings of accepted compound lines when saving the script. Similar wording can describe separate actions, even in the same scene and without timed witnesses. Repeated background can remain in the generated script and can be edited during review.

@@ -433,6 +433,11 @@ def _has_timed_observations(scene: Scene) -> bool:
     return bool(scene.frame_facts) or any(map(confirmed_action_phase, scene.timed_actions))
 
 
+def _has_action_witness(segment: NarrationSegment) -> bool:
+    return any(witness.get("kind") != "frame_fact"
+               for witness in (segment.action_evidence or {}).get("witnesses", []))
+
+
 def _phase_occurrence_options(
     segment: NarrationSegment, scenes: dict[int, Scene],
 ) -> list[tuple[NarrationSegment, tuple[str, int, float, float] | None]]:
@@ -558,9 +563,7 @@ def _fit_segments(
         return selected
 
     if prefer_actions:
-        events = {index for index, (_, segment, _, _, _) in enumerate(anchored) if any(
-            witness.get("kind") != "frame_fact" for witness in (segment.action_evidence or {}).get("witnesses", [])
-        )}
+        events = {index for index, (_, segment, _, _, _) in enumerate(anchored) if _has_action_witness(segment)}
         if events:
             selected = set(fit(i for i in order if i in events))
             for index in order:
@@ -1430,7 +1433,27 @@ def generate_script(
             fixed_ids=set(direct),
         )
         fitted = fit(condensed, stage="compression_fit")
-        if len(fitted) >= max(1, len(segments)):
+        use_compression = len(fitted) >= max(1, len(segments))
+        if not use_compression and not observations and not brief.strip():
+            draft_ids = {segment.id for segment in segments}
+            reselected = [segment for segment in fitted if segment.id in direct and segment.id not in draft_ids]
+            if reselected:
+                protected = [segment for segment in segments if _has_action_witness(segment)]
+                revised = fit([*protected, *reselected])
+                revised_ids = {segment.id for segment in revised}
+                if all(segment.id in revised_ids for segment in protected) and revised_ids - draft_ids:
+                    for segment in segments:
+                        if segment.id not in revised_ids:
+                            trial = fit([*revised, segment])
+                            if len(trial) > len(revised):
+                                revised = trial
+                    for segment in reselected:
+                        if segment.id in revised_ids:
+                            LOG.info("Narration stage=compression_fit segment_id=%d result=budget_rebalanced",
+                                     segment.id)
+                    fitted = revised
+                    use_compression = True
+        if use_compression:
             for segment in fitted:
                 LOG.info("Narration stage=compression_fit segment_id=%d scene_ids=%s result=retained",
                          segment.id, ",".join(map(str, segment.scene_ids)))

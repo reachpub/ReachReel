@@ -13,6 +13,44 @@ from reachreel.generation.script import _grounded_segments, generate_script
 
 
 class NarrationCompressionTests(unittest.TestCase):
+    def test_compression_keeps_a_reselected_experiment_fact_within_budget(self):
+        board = "黑板上有单摆公式和计算结果"
+        stopwatch = "老师右手扶着一个圆形秒表。"
+        pose = "手臂前伸持钟"
+        experiment = "老师在课堂上用钟表计时摆锤的摆动。"
+        scenes = [
+            Scene(1, 0., 5.667, summary="老师在黑板前讲解单摆周期公式，指着秒表。",
+                  frame_facts=[{"text": "右臂前伸指钟", "start": .28, "end": 1.56}], details=[board]),
+            Scene(2, 5.667, 11.333, summary="老师在黑板前讲解单摆周期，手扶着秒表。",
+                  frame_facts=[{"text": "手臂前伸按秒表", "start": 6.36, "end": 7.68}],
+                  details=["老师戴绿色帽子和黑T恤，站在黑板前。", "黑板上有单摆周期公式和计算结果。", stopwatch]),
+            Scene(3, 11.333, 17., summary=experiment,
+                  frame_facts=[{"text": pose, "start": 11.6, "end": 14.2}]),
+        ]
+        client = OllamaClient("http://localhost", "fake")
+        replies = [
+            '[{"evidence_id":"1:3"},{"evidence_id":"2:5"},{"evidence_id":"3:1"},{"evidence_id":"3:2"}]',
+            '[{"id":4,"clauses":[1]}]',
+        ]
+        profile = VideoProfile(subject="测量单摆的周期", narration_strategy="describe_action")
+        with patch.object(client, "chat", side_effect=replies) as chat:
+            result = generate_script(scenes, duration=17., client=client, style="", profile=profile)
+        self.assertEqual([(line.scene_ids, line.text) for line in result],
+                         [([1], board + "。"), ([3], experiment)])
+        self.assertLessEqual(sum(len(line.text) for line in result), 41)
+        self.assertEqual(chat.call_count, 2)
+
+        # If the competing pose has an independently confirmed action in the same
+        # window, keep it instead of displacing that witness to add a summary.
+        confirmed = {"text": pose, "start": 11.6, "end": 14.2, "from_frame": 1, "to_frame": 2,
+                     "motion_evidence": {"before": 11.6, "after": 14.2}}
+        competing_scenes = [*scenes[:2], replace(scenes[2], timed_actions=[confirmed])]
+        with patch.object(client, "chat", side_effect=replies):
+            protected = generate_script(competing_scenes, duration=17., client=client, style="", profile=profile)
+        self.assertEqual([line.text for line in protected], [board + "。", stopwatch, pose + "。"])
+        self.assertIn({"claim": pose, "scene_id": 3, "fact": pose, "start": 11.6, "end": 14.2},
+                      protected[-1].action_evidence["witnesses"])
+
     def test_untimed_background_opening_is_preserved_with_the_new_observation(self):
         opening = "工人在车间里焊接金属框架。"
         recurring = "焊工在车间焊接金属框架，火花四溅。"

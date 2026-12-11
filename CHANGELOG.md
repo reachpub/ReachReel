@@ -10,6 +10,7 @@
 
 ### Fixed
 
+- Keep whole scene facts reselected during compression when they fit alongside existing action evidence.
 - Preserve compound narration openings so a repeated-background judgment cannot remove a distinct action.
 - Keep whole draft clauses in their original scenes when shortening narration. Log why a line was rejected or a fallback was used.
 

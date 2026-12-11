@@ -643,7 +643,7 @@ class Pipeline:
         # The profile object is passed to the writer, but the fingerprint needs its data.
         options_key = {**options, "profile": profile.to_dict() if profile is not None else None}
         inputs_key = _data_key((
-            "whole-video-profile-23",
+            "whole-video-profile-24",
             options_key, settings.ollama_url, settings.llm_model,
             load_prompt(language, "script"), load_content(language), load_prompt(language, "profile"),
             load_prompt(language, "short_scene_fact"), load_prompt(language, "short_fact_scope"),
