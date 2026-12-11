@@ -113,32 +113,59 @@ def _encode_video(
     out_height = str(height + height % 2) if height > 0 else "ceil(ih/2)*2"
     out_width = f"max(2,round(dar*({out_height})/2)*2)"
     video_filter = f"scale='{out_width}':{out_height}:flags=lanczos,setsar=1,fps={fps}"
-    length_args = ["-t", f"{source.duration:.3f}"] if full_source_length else ["-shortest"]
-    run(
-        [
-            ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error", "-i", source.path,
-            "-i", audio, "-map", "0:V:0", "-map", "1:a:0", *_metadata_options(), "-vf", video_filter,
-            "-fps_mode", "passthrough", "-af", "apad", *length_args, *_edit_codec(out, settings), out,
-        ],
-        timeout=3600,
-    )
+    length_args = ["-t", f"{source.duration:.3f}"] if full_source_length else []
+    picture = out.with_name(f".{out.stem}-picture{out.suffix}")
+    try:
+        run(
+            [
+                ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error", "-i", source.path,
+                "-map", "0:V:0", *_metadata_options(), "-vf", video_filter,
+                "-fps_mode", "passthrough", *length_args, *_video_codec(out, settings), picture,
+            ],
+            timeout=3600,
+        )
+        streams = ffprobe_json(picture)["streams"]
+        frames = int(streams[0].get("nb_frames") or 0)
+        if frames < 1:
+            raise ValueError(f"The encoded picture has no complete frames: {out.name}")
+        # End the audio exactly on the last picture frame. ``apad`` fills a
+        # short narration with silence, but its 4096-sample packets would
+        # otherwise run past the picture and stretch the container duration.
+        end = frames / Fraction(streams[0]["avg_frame_rate"])
+        run(
+            [
+                ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error", "-i", picture,
+                "-i", audio, "-map", "0:V:0", "-map", "1:a:0", *_metadata_options(),
+                "-c:v", "copy", "-af", f"apad,atrim=end={float(end):.9f}",
+                *_audio_codec(out, settings), out,
+            ],
+            timeout=3600,
+        )
+    finally:
+        picture.unlink(missing_ok=True)
 
 
 def _metadata_options() -> list[str]:
     return ["-map_metadata", "-1", "-map_metadata:s", "-1", "-map_chapters", "-1"]
 
 
-def _edit_codec(out: Path, settings: Settings) -> list[str]:
+def _video_codec(out: Path, settings: Settings) -> list[str]:
     if out.suffix == ".mov":
-        return [
-            "-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le",
-            "-c:a", "pcm_s16le",
-        ]
+        return ["-c:v", "prores_ks", "-profile:v", "2", "-pix_fmt", "yuv422p10le"]
     return [
         "-c:v", "libx264", "-preset", settings.preset, "-crf", str(settings.resolved_crf()),
-        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", settings.audio_bitrate,
-        "-movflags", "+faststart",
+        "-pix_fmt", "yuv420p",
     ]
+
+
+def _audio_codec(out: Path, settings: Settings) -> list[str]:
+    if out.suffix == ".mov":
+        return ["-c:a", "pcm_s16le"]
+    return ["-c:a", "aac", "-b:a", settings.audio_bitrate, "-movflags", "+faststart"]
+
+
+def _edit_codec(out: Path, settings: Settings) -> list[str]:
+    return [*_video_codec(out, settings), *_audio_codec(out, settings)]
 
 
 def _extract_ambient(source: VideoInfo, out_wav: Path, duration: float) -> bool:

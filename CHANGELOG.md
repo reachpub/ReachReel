@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- End editing-export audio exactly on the last picture frame so the exported movie keeps the timeline duration on every frame rate and FFmpeg build.
+
 ## [0.9.0] - 2026-12-11
 
 ### Changed
