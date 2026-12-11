@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-11
+
 ### Changed
 
 - Let narration drafting select whole scene facts by evidence ID.
@@ -13,7 +15,6 @@
 - Keep whole scene facts reselected during compression when they fit alongside existing action evidence.
 - Preserve compound narration openings so a repeated-background judgment cannot remove a distinct action.
 - Keep whole draft clauses in their original scenes when shortening narration. Log why a line was rejected or a fallback was used.
-
 - Keep valid narration citations when the review response also contains invalid quotes.
 - Recover omitted narration citations for whole timed facts in the linked scenes.
 
