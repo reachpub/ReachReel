@@ -264,7 +264,7 @@ When a draft exceeds the character budget or does not fit its scenes, the compre
 
 An invalid quote is ignored and logged with its position in the review response. A segment can pass when its remaining valid citations, independently timed facts, and verified paraphrases cover every clause. For a review row with a valid structure, ReachReel can supply an omitted citation when a complete clause matches a whole timed fact in a linked scene. The citation uses the surviving source occurrence. Other clauses still require valid citations or the usual action paraphrase review. Local additions are logged with `result=local_exact_citations`.
 
-Before saving the script, ReachReel checks closely worded openings for repeated background. It removes an opening only when the review identifies it as repeated context and an independent statement remains. Complete lines and lines with timed witnesses stay intact because the same wording can describe separate occurrences.
+ReachReel preserves the openings of accepted compound lines when saving the script. Similar wording can describe separate actions, even in the same scene and without timed witnesses. Repeated background can remain in the generated script and can be edited during review.
 
 Script-stage warnings on stderr identify the `stage`, `segment_id`, `scene_ids` and `reason` for a rejected line. The segment ID identifies its row in the draft before the saved script is renumbered. A batch warning uses a dash for identifiers it cannot assign. An empty body can include Ollama's `finish_reason`, such as `length`, when available. The fallback warning records which source supplied the final lines. These records omit prompts and draft text and also appear with `--json`.
 

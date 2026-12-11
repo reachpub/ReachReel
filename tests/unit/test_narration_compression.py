@@ -13,17 +13,16 @@ from reachreel.generation.script import _grounded_segments, generate_script
 
 
 class NarrationCompressionTests(unittest.TestCase):
-    def test_repeated_context_is_removed_without_losing_the_new_observation(self):
+    def test_untimed_background_opening_is_preserved_with_the_new_observation(self):
         opening = "工人在车间里焊接金属框架。"
         recurring = "焊工在车间焊接金属框架，火花四溅。"
         scenes = [Scene(1, 0., 6., summary=opening), Scene(2, 6., 12., summary=recurring)]
         client = OllamaClient("http://localhost", "fake")
-        with patch.object(client, "chat", side_effect=[
-            '[{"evidence_id":"1:1"},{"evidence_id":"2:1"}]', '[{"id":2,"kind":"repeated_context"}]',
-        ]):
+        with patch.object(client, "chat", return_value='[{"evidence_id":"1:1"},{"evidence_id":"2:1"}]') as chat:
             result = generate_script(scenes, duration=12, client=client, style="", cps=10)
         self.assertEqual([(line.scene_ids, line.text) for line in result],
-                         [([1], opening), ([2], "火花四溅。")])
+                         [([1], opening), ([2], recurring)])
+        self.assertEqual(chat.call_count, 1)
 
     def test_identical_motion_lines_can_describe_different_cycles_without_timed_witnesses(self):
         fact = "The pendulum passes the midpoint."
@@ -41,7 +40,7 @@ class NarrationCompressionTests(unittest.TestCase):
         self.assertEqual([line.scene_ids for line in result], [[1], [2], [3], [4]])
         self.assertEqual(chat.call_count, 1)
 
-    def test_repeat_review_can_keep_a_similar_line_with_new_information(self):
+    def test_similar_lines_with_different_directions_are_preserved(self):
         scenes = [
             Scene(1, 0., 6., summary="The workers carry the frame toward the gate."),
             Scene(2, 6., 12., summary="The workers carry the frame away from the gate."),
@@ -53,18 +52,20 @@ class NarrationCompressionTests(unittest.TestCase):
         self.assertEqual([line.text for line in result], [scene.summary for scene in scenes])
         self.assertEqual(chat.call_count, 1)
 
-    def test_repeat_review_cannot_remove_an_opening_without_a_context_decision(self):
-        scenes = [
-            Scene(1, 0., 6., summary="The pendulum passes the midpoint."),
-            Scene(2, 6., 12., summary="The pendulum passes the midpoint, moving back to the left."),
-        ]
+    def test_captured_model_misclassification_cannot_drop_a_pendulum_crossing(self):
+        crossing = "摆锤经过中线。"
+        compound = "摆锤经过中线，继续向右摆动。"
+        facts = (crossing, crossing, crossing, compound)
+        scenes = [Scene(i, (i - 1) * 3., i * 3., summary=fact) for i, fact in enumerate(facts, start=1)]
         client = OllamaClient("http://localhost", "fake")
         with patch.object(client, "chat", side_effect=[
-            '[{"evidence_id":"1:1"},{"evidence_id":"2:1"}]', '[{"id":2,"kind":"separate_event"}]',
-        ]):
-            result = generate_script(scenes, duration=12., client=client, style="", cps=15, density=.9,
-                                     content_language="en")
-        self.assertEqual([line.text for line in result], [scene.summary for scene in scenes])
+            json.dumps([{"evidence_id": f"{scene.id}:1"} for scene in scenes]),
+            '[{"id": 4, "kind": "repeated_context"}]',
+        ]) as chat:
+            result = generate_script(scenes, duration=12, client=client, style="", cps=15, density=.9)
+        self.assertEqual([(line.scene_ids, line.text) for line in result],
+                         [([scene.id], scene.summary) for scene in scenes])
+        self.assertEqual(chat.call_count, 1)
 
     def test_drafting_can_select_an_exact_fact_by_id_without_rewriting_it(self):
         fact = "The worker leans forward."

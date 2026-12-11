@@ -8,10 +8,9 @@
 
 - Let narration drafting select whole scene facts by evidence ID.
 
-- Trim repeated background from narration openings while preserving complete lines and recurring actions.
-
 ### Fixed
 
+- Preserve compound narration openings so a repeated-background judgment cannot remove a distinct action.
 - Keep whole draft clauses in their original scenes when shortening narration. Log why a line was rejected or a fallback was used.
 
 - Keep valid narration citations when the review response also contains invalid quotes.
