@@ -3,101 +3,55 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
-    <img alt="ReachReel" src="https://raw.githubusercontent.com/reachpub/ReachReel/main/docs/assets/logo-wordmark.svg" width="320">
+    <img alt="ReachReel" src="docs/assets/logo-wordmark.svg" width="320">
   </picture>
 </h1>
 
-Turn a raw clip into a finished video with voiceover and subtitles. ReachReel analyzes the footage, writes and records the narration, and mixes the sound on your Mac.
+**Turn travel, scenery, and everyday footage into short videos you can share.**
 
-## 1. Install
+Give ReachReel a clip or a folder of footage. It can watch the footage, pick and join clips, write and record a voiceover, add subtitles, and export an MP4. It's built for individual creators who want to make something out of the footage they've already shot. By default, your footage stays on your Apple silicon Mac.
 
-You need a Mac with Apple silicon and [Homebrew](https://brew.sh/). Open Terminal and run:
+## Start with footage you already have
+
+| What you've shot | What ReachReel can do with it |
+| --- | --- |
+| A moment from a trip | Find the detail worth sharing and suggest how to talk about it. A cable car turning around might warrant one conversational line, with room to watch it happen. |
+| A landscape or a scene with interesting sound | Give the picture room to breathe with a few words, or let the original sound carry the whole clip. |
+| Two or three takes of the same moment | Let ReachReel look for related takes, or choose the clips, order, and ranges yourself. Preview how they meet and decide whether to overlap the original sound at the cut. |
+| A whole folder you haven't sorted yet | Browse thumbnails, play the originals, and choose clips in your browser. Once the batch is ready, see the posters, play the finished videos, and review the results on one page. |
+
+**Each video can have its own style.** ReachReel watches the whole clip before suggesting a video direction, a wording style, and a reason. A travel clip can sound like sharing a discovery, a street scene can take a documentary tone, and a competition can focus on the moves that matter.
+
+**Keep control where it matters to you.** Supply context, read or revise the script before recording, then choose a voice and delivery. Make videos in Chinese or English, or export an editing package to finish the cut in your editor.
+
+## Make your first video
+
+**1. Install.** You'll need an Apple silicon Mac with [Homebrew](https://brew.sh/). Open Terminal and paste this line. Choose your video language during installation. Select the English voice pack for English voiceover.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
 ```
 
-The installer downloads ReachReel from PyPI and sets up FFmpeg and Ollama. Choose the video language, model pack, and data directory. For English narration, select the English voice pack. ReachReel is installed at `~/.local/share/reachreel/.venv/bin/reachreel` and can run from any folder.
-
-Settings live in `~/Library/Application Support/reachreel/config.toml`. The default data directory is `~/reach-workspace/reachreel`. Put background music in its `inputs/bgm/` folder and look for your finished videos under `output/`. See the [installation options and manual setup](docs/en/USER_GUIDE.md#manual-installation) or [continue jobs from an older installation](docs/en/USER_GUIDE.md#upgrade-legacy-installation).
-
-## 2. Make your first video
-
-Run these commands from any folder. Replace the example video path with yours and keep the quotes. If `~/.local/bin` is on your `PATH` and you accepted the command link, you can also run `reachreel` directly.
+**2. Give it one clip.** Replace the path in the last pair of quotes with the path to your video and keep the quotes. If prompted, check the input and output locations and enter `y`.
 
 ```bash
-REACHREEL_BIN="$HOME/.local/share/reachreel/.venv/bin/reachreel"
-"$REACHREEL_BIN" doctor
-"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4"
+"$HOME/.local/share/reachreel/.venv/bin/reachreel" make "$HOME/Movies/Trip.mp4"
 ```
 
-This command writes the narration, generates voiceover and subtitles, and combines them with the original footage. If asked to confirm the paths, check the input and output locations and enter `y`.
+**3. Watch the result.** Terminal prints the full path. For this example, look for `Trip_narrated.mp4` in the job folder under `~/reach-workspace/reachreel/output/`. The same folder has `subtitles.srt` if you want to use the subtitles separately.
 
-## 3. Find the finished video
+## Choose what to try next
 
-The command prints the path to the finished video. For a video named `Trip.mp4`, the default path looks like this.
+| I want to | Go here |
+| --- | --- |
+| Pick clips and make several videos from a folder | [Make videos from a folder](docs/en/USER_GUIDE.md#automatic-production) |
+| Join two or three clips and preview how the cuts feel | [Make one video from related clips](docs/en/USER_GUIDE.md#make-one-video-from-related-clips) |
+| Play originals, select clips, and watch the results in my browser | [Review footage](docs/en/USER_GUIDE.md#scan-and-pick) · [Preview a batch](docs/en/USER_GUIDE.md#batch-production) |
+| Review or edit the script before recording | [First full run](docs/en/USER_GUIDE.md#first-full-run) · [Edit a job](docs/en/USER_GUIDE.md#edit-job) |
+| Hear different voices and choose a speaking pace | [Choose a voice](docs/en/USER_GUIDE.md#choose-voice) · [Adjust the voiceover](docs/en/USER_GUIDE.md#adjust-voiceover) |
+| Finish in my editor or prepare a cover and caption | [Export to an editor](docs/en/USER_GUIDE.md#editor-export) · [Prepare a post](docs/en/USER_GUIDE.md#prepare-post) |
 
-```text
-$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890/Trip_narrated.mp4
-```
-
-Use the exact job directory printed in Terminal. That directory holds `subtitles.srt` for the separate subtitles and `script.json` for the narration. Run the following check to save the results in `qa.json` and get a nonzero exit code for any warning.
-
-```bash
-"$REACHREEL_BIN" check-video "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890" --fail-on-warning --json
-```
-
-## Common next steps
-
-### Choose the video language
-
-Use `--language en` for English or `--language zh` for Chinese. This sets the interface, narration, subtitles, and voiceover together. To make an English video, select the English voiceover pack during installation.
-
-```bash
-"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4" --language en
-```
-
-For a Chinese interface with an English video, add `--ui-language zh`. The [language guide](docs/en/USER_GUIDE.md#choose-languages) shows how to check your English voiceover setup and choose an accent.
-
-### Read the narration before making the video
-
-```bash
-"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4" --review-script
-```
-
-Open `script.md` in the job directory to read the narration. To change a line, edit its `text` in `script.json`. Then replace the path below with the new job directory to generate the voiceover and finish the video.
-
-```bash
-"$REACHREEL_BIN" make "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890"
-```
-
-### Let viewers turn subtitles on or off
-
-Render the existing job again. Replace the example directory with your job directory.
-
-```bash
-"$REACHREEL_BIN" render "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890" --subtitle-mode selectable
-```
-
-## Find a guide
-
-| I want to | Guide |
-|---|---|
-| Add context, change how the narration sounds, or adjust subtitles | [User guide](docs/en/USER_GUIDE.md#first-full-run) |
-| Listen to voices and pick one | [Choose a voice](docs/en/USER_GUIDE.md#choose-voice) |
-| Change the speaking speed or delivery | [Adjust the voiceover](docs/en/USER_GUIDE.md#adjust-voiceover) |
-| Find clips to keep from a folder of footage | [Scan and pick clips](docs/en/USER_GUIDE.md#scan-and-pick) |
-| Pick footage, review it, and make narrated videos | [Review and produce a batch](docs/en/USER_GUIDE.md#batch-production) |
-| Automatically scan, pick, and produce videos | [Run a folder in one step](docs/en/USER_GUIDE.md#automatic-production) |
-| Edit in Premiere Pro, DaVinci Resolve, Final Cut Pro, Jianying, or CapCut | [Export to an editor](docs/en/USER_GUIDE.md#editor-export) |
-| Change narration, trim footage, or bring edits back from an editor | [Edit a job](docs/en/USER_GUIDE.md#edit-job) · [Import edits](docs/en/USER_GUIDE.md#import-edits) |
-| Review or edit a job in the browser | [Open the editing panel](docs/en/USER_GUIDE.md#open-studio) |
-| Check the finished video or get it ready to publish | [Check the video](docs/en/USER_GUIDE.md#check-video) · [Prepare a cover and text](docs/en/USER_GUIDE.md#prepare-post) |
-| Change voice languages, add music, or save defaults | [Languages and voices](docs/en/LANGUAGES.md) · [Background music](docs/en/BGM.md) · [Configuration](docs/en/CONFIGURATION.md) |
-| Run jobs from a script or an AI agent | [Automation and agents](docs/en/USER_GUIDE.md#agent-workflow) |
-| Explore the architecture, run tests, or contribute | [Development guide](docs/en/DEVELOPMENT.md) · [Documentation index](docs/README.md) |
-
-Browse the [English documentation](https://reachpub.github.io/ReachReel/) or the [Simplified Chinese documentation](https://reachpub.github.io/ReachReel/zh-CN/).
+[Full user guide](docs/en/USER_GUIDE.md) · [Installation options](docs/en/USER_GUIDE.md#manual-installation) · [Documentation index](docs/README.md) · [Changelog](CHANGELOG.md) · [Development guide](docs/en/DEVELOPMENT.md)
 
 ## License
 

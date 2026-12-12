@@ -3,101 +3,55 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
-    <img alt="ReachReel" src="https://raw.githubusercontent.com/reachpub/ReachReel/main/docs/assets/logo-wordmark.svg" width="320">
+    <img alt="ReachReel" src="docs/assets/logo-wordmark.svg" width="320">
   </picture>
 </h1>
 
-把一段原始视频做成带旁白、配音和字幕的成片。ReachReel 在你的 Mac 上看片、写稿、配音和混音，视频在本机处理。
+**把随手拍的旅行、风景和日常素材，做成可以分享的短视频。**
 
-## 1. 安装
+给 ReachReel 一条视频或一个素材文件夹，它可以帮你看片、挑片、合剪、写旁白、配音和加字幕，最后导出 MP4。适合想把拍过的素材做成作品的个人创作者。默认在 Apple 芯片 Mac 上处理，原片留在本机。
 
-需要配备 Apple 芯片的 Mac，并已安装 [Homebrew](https://brew.sh/)。打开「终端」，运行：
+## 拿你的素材举个例子
+
+| 你手上有什么 | ReachReel 能帮你做什么 |
+| --- | --- |
+| 一段旅行随拍 | 找到整段最值得讲的看点，选适合这段内容的说法。比如缆车掉头，可以用朋友聊天的口吻，只在有内容可讲时加一句。 |
+| 一段风景或有趣的现场声 | 让画面多停一会儿，少说几句，或者全片保留原声。 |
+| 同一件事分开拍了两三段 | 让 ReachReel 尝试把相关镜头分组，或者自己指定片段、顺序和保留范围。先预览接点，再决定要不要让两边的原声短暂交叠。 |
+| 一整个文件夹，拍完还没挑片 | 在网页上看缩略图、播放原片、勾选要做的片段。批量做完后，在一个网页里看封面、播成片和查看检查结果。 |
+
+**每条片可以用不同的说法。** ReachReel 先看整段，再建议适合的剪辑方向、文案口吻和理由。旅行可以像分享见闻，街头素材可以用纪实口吻，比赛则可以讲关键进展。
+
+**想自己决定的地方，可以先看再改。** 生成前可以补充背景，写完后可以先审旁白，再选男声、女声和朗读风格。做中文或英文成片都可以。要继续精剪，也可以导出素材包给常用剪辑软件。
+
+## 做出第一条视频
+
+**1. 安装。** 需要一台 Apple 芯片 Mac 和 [Homebrew](https://brew.sh/)。打开「终端」，粘贴并运行下面这行。安装时可选择成片语言，要做英文配音就选装英文配音包。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
 ```
 
-安装器从 PyPI 下载 ReachReel，并设置 FFmpeg 和 Ollama。安装时选择成片语言、模型档位和数据目录。要做英文成片，请选装英文配音包。ReachReel 安装在 `~/.local/share/reachreel/.venv/bin/reachreel`，在任意目录都可以运行。
-
-设置保存在 `~/Library/Application Support/reachreel/config.toml`。默认数据目录是 `~/reach-workspace/reachreel`，背景音乐放入其中的 `inputs/bgm/`，成片在 `output/`。详见[安装选项和手动安装](docs/zh-CN/USER_GUIDE.md#manual-installation)，或参阅[继续旧版本的任务](docs/zh-CN/USER_GUIDE.md#upgrade-legacy-installation)。
-
-## 2. 做出第一条视频
-
-在任意目录运行下面的命令。把示例视频路径换成你的原片路径，并保留双引号。如果 `~/.local/bin` 已加入 `PATH`，且安装时选择创建命令链接，也可以直接运行 `reachreel`。
+**2. 放入一条原片。** 把最后一对引号里的路径换成你的视频位置，保留双引号。出现确认提示时，核对原片和输出位置后输入 `y`。
 
 ```bash
-REACHREEL_BIN="$HOME/.local/share/reachreel/.venv/bin/reachreel"
-"$REACHREEL_BIN" doctor
-"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4"
+"$HOME/.local/share/reachreel/.venv/bin/reachreel" make "$HOME/Movies/Trip.mp4"
 ```
 
-这一条命令会生成旁白、配音和字幕，再把它们和原片合成视频。出现路径确认时，确认原片和输出位置后输入 `y`。
+**3. 播放成片。** 终端会打印成片的完整路径。用上面的例子，文件名是 `Trip_narrated.mp4`，默认保存在 `~/reach-workspace/reachreel/output/` 下的任务目录里。想单独用字幕，打开同目录下的 `subtitles.srt`。
 
-## 3. 找到成片
+## 下一步，按你想做的事选
 
-命令结束时会打印成片路径。以 `Trip.mp4` 为例，默认成片路径如下。
+| 我想做什么 | 看这里 |
+| --- | --- |
+| 从一整个素材文件夹挑片并批量出片 | [从素材文件夹自动出片](docs/zh-CN/USER_GUIDE.md#automatic-production) |
+| 合并两三段视频，先看看接点自然不自然 | [把相关素材剪成一条视频](docs/zh-CN/USER_GUIDE.md#把相关素材剪成一条视频) |
+| 在浏览器里播原片、选素材、看成片 | [素材审片](docs/zh-CN/USER_GUIDE.md#scan-and-pick) · [批次预览](docs/zh-CN/USER_GUIDE.md#batch-production) |
+| 先审阅或修改旁白，再开始配音 | [第一次完整制作](docs/zh-CN/USER_GUIDE.md#first-full-run) · [修改任务](docs/zh-CN/USER_GUIDE.md#edit-job) |
+| 听几个声音，挑适合的音色和语速 | [选择音色](docs/zh-CN/USER_GUIDE.md#choose-voice) · [调整配音](docs/zh-CN/USER_GUIDE.md#adjust-voiceover) |
+| 导入剪辑软件，或准备封面和发布文案 | [导出剪辑素材包](docs/zh-CN/USER_GUIDE.md#editor-export) · [准备发布](docs/zh-CN/USER_GUIDE.md#prepare-post) |
 
-```text
-$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890/Trip_narrated.mp4
-```
-
-用终端实际显示的任务目录。目录中的 `subtitles.srt` 是独立字幕，`script.json` 保存旁白稿。下面的命令检查成片，有警告时返回非零退出码，检查结果保存在 `qa.json`。
-
-```bash
-"$REACHREEL_BIN" check-video "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890" --fail-on-warning --json
-```
-
-## 按需要继续
-
-### 选择视频语言
-
-做英文视频用 `--language en`，做中文视频用 `--language zh`。界面、旁白、字幕和配音会一起切换。要做英文成片，可在安装时选装英文配音包。
-
-```bash
-"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4" --language en
-```
-
-想用中文界面做英文成片，再加 `--ui-language zh`。配音口音和英文配音环境的检查方法见[语言选项](docs/zh-CN/USER_GUIDE.md#choose-languages)。
-
-### 先看旁白稿，再制作视频
-
-```bash
-"$REACHREEL_BIN" make "$HOME/Movies/Trip.mp4" --review-script
-```
-
-打开这个任务目录中的 `script.md` 看旁白。要改文字，在 `script.json` 里改对应的 `text`。然后把下方路径换成刚生成的任务目录，继续配音和出片。
-
-```bash
-"$REACHREEL_BIN" make "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890"
-```
-
-### 让观众在播放器里开关字幕
-
-用已有任务重新生成成片。把示例目录换成你的任务目录。
-
-```bash
-"$REACHREEL_BIN" render "$HOME/reach-workspace/reachreel/output/Trip_12ab34cd56ef7890" --subtitle-mode selectable
-```
-
-## 再查这些用法
-
-| 想做什么 | 去哪里看 |
-|---|---|
-| 补充视频背景、改旁白口吻或调整字幕 | [使用指南](docs/zh-CN/USER_GUIDE.md#first-full-run) |
-| 试听和选择音色 | [选择音色](docs/zh-CN/USER_GUIDE.md#choose-voice) |
-| 调整配音的语速或口吻 | [调整配音](docs/zh-CN/USER_GUIDE.md#adjust-voiceover) |
-| 从许多素材里挑片 | [扫描素材和挑片](docs/zh-CN/USER_GUIDE.md#scan-and-pick) |
-| 自动挑片、审片，再逐条制作解说视频 | [审片与批量制作](docs/zh-CN/USER_GUIDE.md#batch-production) |
-| 一步完成扫描、挑片和制作 | [从素材文件夹自动出片](docs/zh-CN/USER_GUIDE.md#automatic-production) |
-| 交给 Premiere Pro、达芬奇、Final Cut Pro、剪映或 CapCut | [导出剪辑素材包](docs/zh-CN/USER_GUIDE.md#editor-export) |
-| 改旁白、裁片或导回剪辑结果 | [修改任务](docs/zh-CN/USER_GUIDE.md#edit-job) · [导回修改](docs/zh-CN/USER_GUIDE.md#import-edits) |
-| 在浏览器里查看或修改任务 | [打开剪辑面板](docs/zh-CN/USER_GUIDE.md#open-studio) |
-| 检查成片或准备发布 | [检查成片](docs/zh-CN/USER_GUIDE.md#check-video) · [准备封面和文案](docs/zh-CN/USER_GUIDE.md#prepare-post) |
-| 换配音语言、添加音乐或保存默认设置 | [语言和音色](docs/zh-CN/LANGUAGES.md) · [背景音乐](docs/zh-CN/BGM.md) · [配置参考](docs/zh-CN/CONFIGURATION.md) |
-| 用脚本或 AI Agent 自动处理任务 | [自动化和 Agent](docs/zh-CN/USER_GUIDE.md#agent-workflow) |
-| 了解架构、运行测试或参与开发 | [开发指南](docs/zh-CN/DEVELOPMENT.md) · [文档索引](docs/README.md) |
-
-也可以浏览[中文在线文档](https://reachpub.github.io/ReachReel/zh-CN/)或[英文在线文档](https://reachpub.github.io/ReachReel/)。
+[完整使用指南](docs/zh-CN/USER_GUIDE.md) · [安装选项](docs/zh-CN/USER_GUIDE.md#manual-installation) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.zh-CN.md) · [开发指南](docs/zh-CN/DEVELOPMENT.md)
 
 ## 许可
 
