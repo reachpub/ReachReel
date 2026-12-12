@@ -308,6 +308,14 @@ reachreel voices --preview zf_xiaoxiao
 reachreel make video.mp4 --language zh --voice zf_xiaoxiao
 ```
 
+用 `voices --gender female` 只列女声，用 `voices --gender male` 只列男声。用 `run` 批量制作时，`--voice-gender female` 或 `--voice-gender male` 会在当前配音语言和引擎里选一个兼容的内置音色。试听后有喜欢的音色，可以用 `--voice` 固定名称，让多条视频保持同一个声音。
+
+```bash
+reachreel voices --voice-engine kokoro --gender male
+reachreel run "$HOME/Movies/videos" --language zh --voice-engine kokoro \
+  --voice-gender male --voice-style conversational
+```
+
 加上 `--output-file` 可把试听音频保存为 WAV 文件。再加 `--no-play`，保存后就不会自动播放。
 
 ```bash
@@ -338,6 +346,8 @@ reachreel make output/my-job
 `--voice-speed` 设置基础语速。`1.0` 是正常语速，`0.9` 慢一点，`1.1` 快一点。`--max-speedup` 限制旁白太长、需要塞进视频时的自动加速幅度。
 
 使用 Qwen3 CustomVoice 时，用 `--voice-instructions` 描述稿子应该怎么念。写稿时想调整用词和叙述视角，用 `--narration-style`。
+
+用 `run --voice-style` 选择听感。可选 `conversational`（像聊天）、`calm`（温和舒缓）、`documentary`（清楚稳重）、`energetic`（轻快有活力）。Kokoro 按音色特征选择一个内置声音，明确指定 `--voice` 时沿用这个音色。用 Qwen3 CustomVoice 时，预设也会传入相应的朗读指令，可以用 `--voice-instructions` 覆盖。`--voice-speed` 控制读多快。
 
 ```bash
 reachreel voiceover output/my-job --voice-engine qwen3 --voice-instructions "Calm and conversational, like telling a friend a story"
@@ -729,7 +739,7 @@ reachreel scan ~/Footage/Trip --basic
 reachreel scan ~/Footage/Trip --workspace ~/Editing --content-language en
 ```
 
-打开索引目录中的 `review.html`，即可按时间核对缩略图、画质标记、重复镜头和语义速览。审片页支持离线打开。ReachReel 只读原片，自动跳过照片，并把与照片同名的短视频标为实况伴生视频。
+打开索引目录中的 `review.html`，即可播放可用的原片，按时间核对缩略图、画质标记、重复镜头和语义速览。已有缩略图离线也能查看。播放时需要能访问原片，且浏览器支持该视频格式。ReachReel 只读原片，自动跳过照片，并把与照片同名的短视频标为实况伴生视频。
 
 | 参数 | 行为 |
 |---|---|
@@ -808,7 +818,7 @@ reachreel pick "$HOME/reach-workspace/reachreel/output/catalogs/videos" --best-p
 
 #### 找到成片
 
-每条素材各生成一个带旁白的 MP4。命令结束时会打印成片路径和批次报告 `batch.json` 的路径，默认都在 `output/batches/` 下。
+每条素材各生成一个 MP4。在浏览器打开 `batch.html` 可以逐条播放成片，有已保存的任务帧时也会显示封面。页面还可查看视频方向、文案口吻和选择理由，打开已有的旁白稿与成片检查，并标出未加旁白、错误和可播放的接点预览。命令会打印网页、成片和机器可读报告 `batch.json` 的路径，默认都在 `output/batches/` 下。
 
 #### 其他选项和返工
 
@@ -832,7 +842,81 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 reachreel run "$HOME/Movies/videos"
 ```
 
-`run` 只接受源视频文件夹；制作单个视频或继续已有任务请用 `reachreel make`。为保持一键命令简洁，`run` 只提供挑片参数（`--basic`、`--theme`、`--preset`、`--top`）、语言、工作区、缓存与成片检查开关；如需自定义配音、字幕、背景音乐、画面分析或分辨率等制作参数，请用 `--config FILE` 指定配置文件，或改走[先挑片，再审片和制作](#batch-production)（`scan` -> `pick` -> `make`）流程。用 `--dry-run` 可预览执行步骤和索引保存位置。
+`run` 接受源视频文件夹。制作单个视频或继续已有任务请用 `reachreel make`。用 `--dry-run` 预览执行步骤。整片分析会建议视频方向和文案口吻，给出理由，并建议怎样给画面、原声与旁白留空间。自动写稿按这个方向走，结果可在 `batch.html` 查看。用 `--video-context` 提供真实背景或你本人的感受，用 `--narration-style` 覆盖措辞和叙述视角，用 `--narration-amount` 调整旁白量。配音、字幕、配乐与画面分析可通过 `--config FILE` 配置。
+
+自动选择的文案口吻用于指导写稿。你可以用 `--narration-style` 改写法，用 `--voice-style` 调整配音的朗读听感。
+
+| 文案口吻 | 适用场景 |
+| --- | --- |
+| 克制观察 | 风景、光线、天气或街头日常，适合给画面留空间 |
+| 朋友聊天 | 轻松的旅行记录和日常随拍 |
+| 讲故事 | 一次到访或一个事件，镜头之间有清楚的主线 |
+| 克制文艺 | 几处具体细节就能带出氛围的风景片 |
+| 纪实口吻 | 需要平实交代的人物、地点或事件 |
+| 通俗讲解 | 现有依据足以回答观众可能提出的问题 |
+| 冷幽默 | 画面本身有趣味反差，或博主明确想要逗趣 |
+| 正式新闻稿 | 有明确报道价值、事实可核实的事件 |
+| 现场评述 | 竞技中会改变局面或结果的关键时刻 |
+| 步骤指引 | 观众可以按步骤学做的技巧或流程 |
+
+当画面和原声已经足够，或者时长内放不下有依据的旁白时，ReachReel 可以直接输出无新增旁白的成片。
+
+#### 把相关素材剪成一条视频
+
+先预览自动合剪，再使用同一个工作区制作。
+
+```bash
+reachreel run "$HOME/Movies/videos" --auto-join --dry-run
+reachreel run "$HOME/Movies/videos" --auto-join
+```
+
+`--auto-join` 会把拍摄时间接近、素材索引显示主体一致的两三条入选镜头合剪。依据不足的素材各自出片。合剪沿用每条素材入选的范围。工作区已有这批素材的扫描结果时，预览会显示分组、顺序、原片范围和预计时长。尚未扫描时，预览显示将要执行的步骤。
+
+想自己选素材，就按成片顺序重复填写 `--join-clip FILE`。文件路径相对于素材文件夹。只保留文件中的一段时，同时填写起点和终点，支持秒数、`MM:SS` 或 `HH:MM:SS`。下面的命令保留街角镜头的全段，再接上缆车转弯镜头的第 2.5 至第 9 秒。加上 `--dry-run` 可以先预览。
+
+```bash
+reachreel run "$HOME/Movies/videos" \
+  --join-clip "street corner.mp4" \
+  --join-clip "cable car turn.mp4" 2.5 9
+```
+
+每个配旁白的合剪组分析一次，写一份旁白，输出一条成片。打开打印出的 `batch.html` 就能播放并查看风格建议。合剪任务的 `manifest.json` 记录各原片、保留范围及拼接后的对应时间。可以用 `reachreel make <workdir>` 继续合剪任务，也可以在该任务上使用现有的裁剪命令。
+
+#### 播放接点预览，保留原声出片
+
+加上 `--preview-joins` 导出各接点两侧带原声的可播放片段。测到接点前后有一小段静音时，报告可能给出前段提前结束或后段延迟开始的时间。适合的接点还会单独输出一个特写版本，先看对照再决定怎么剪。
+
+```bash
+reachreel run "$HOME/Movies/videos" \
+  --join-clip "street corner.mp4" --join-clip "cable car turn.mp4" \
+  --join-audio-fade 0.1 --preview-joins
+```
+
+用 `--edit-only` 直接出保留原声的 MP4，跳过旁白、配音、字幕和配乐。手动指定片段时只需要原片和 FFmpeg。用 `--join-audio-fade SECONDS` 让接点两边的原声短暂交叠，范围为 0–1 秒，默认 0，画面剪点仍在选定帧上。预览建议调整静音边缘时，修改对应 `--join-clip` 的起止时间。
+
+手动合剪时，用 `--join-detail JOIN X Y ZOOM SECONDS` 明确采用一段特写。接点从 1 编号，`X` 和 `Y` 是成片画布上 0–1 的中心位置，`ZOOM` 大于 1 且最多 3，时长最多 3 秒，从后段保留区间的开头算起。
+
+```bash
+reachreel run "$HOME/Movies/videos" \
+  --join-clip "street corner.mp4" 1.1 10.8 --join-clip "cable car turn.mp4" 0.2 9.033 \
+  --edit-only --join-audio-fade 0.1 --join-detail 1 0.74 0.71 1.714 0.933
+```
+
+#### 剪辑参数速查
+
+| 你想做什么 | 用哪个命令和参数 |
+|---|---|
+| 自动将相关镜头分组 | `run SOURCE --auto-join --dry-run` 在已有扫描结果时显示分组。确认后去掉 `--dry-run` 即可制作。 |
+| 自己指定原片、顺序和入点出点 | `run SOURCE --join-clip FILE [START END] ...`。每段重复填一次 `--join-clip`。同一次运行在 `--join-clip` 和 `--auto-join` 中选一个。 |
+| 播放接点或让接点更自然 | `run --preview-joins` 导出短片，`--join-audio-fade` 让原声交叠，`--join-detail` 采纳手动合剪的特写。 |
+| 只剪辑、保留原声 | `run --edit-only` 直接出 MP4。 |
+| 保留或删去已有任务的部分画面 | `edit WORKDIR --keep-ranges RANGES`、`--remove-ranges RANGES` 或 `--trim-black-edges`。用 `--reset-cuts` 恢复到任务的完整输入。 |
+| 查找并核对可剪的地方 | `edit WORKDIR --suggest-cuts --json` 列出建议。用 `evidence WORKDIR --cut-suggestions-file FILE --cut-id ID` 看裁剪前后，再将同一文件交给 `edit --accept-cut ID` 保存所选建议。 |
+| 预览、出片或撤销 | `edit --dry-run` 检查会改什么，`--update-video` 保存并更新成片，`--undo` 恢复上一次编辑快照。 |
+| 调整措辞或原声 | 写稿时用 `--narration-style`、`--narration-amount` 和 `--video-context`。已有任务可用 `mix --original-audio-volume` 调原声、用 `--no-background-music` 关闭配乐，再用 `make` 更新成片。 |
+| 在剪辑软件精修接点 | 用 `export WORKDIR` 生成[剪辑素材包](#editor-export)，交给编辑软件继续处理。 |
+
+合剪画面使用硬切。自动合剪只把同一画面方向的素材归为一组。手动合剪以第一段素材确定画布，其余素材按比例适配，必要时留边。`run --dry-run` 显示剪辑计划。对合剪任务使用 `edit` 时，裁剪范围按尚未进一步裁剪的拼接源计时。通过 `manifest.json` 可以查到对应的各原片时间。
 
 ## 8. 输出目录
 

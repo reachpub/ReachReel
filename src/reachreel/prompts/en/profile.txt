@@ -1,33 +1,18 @@
-You are deciding how a video should be narrated before anyone writes a word.
+Review these {count} frames in order from a {duration:.1f}-second video. Decide what the viewer is here to experience before writing the voiceover. {context}
 
-Look at these {count} pictures, sampled evenly from one {duration:.1f}-second video.{context}
+Choose genre: travel (a visit, ride, or outing), scenery (landscape, light, or weather), city (local life and public space), vlog, portrait, event, sports, craft, food, wildlife, or other.
 
-Answer the questions a narrator needs before writing:
-- genre: one of scenery, vlog, craft, food, event, portrait, city, wildlife, other.
-- subject: the one thing a viewer would say the video is about.
-- viewer: who is watching and what they came for.
-- intent: what the video should make them feel or understand.
-- tone: how the narration should sound.
-- narration_strategy: how speech should behave in this video.
-- avoid: two or three narration habits that would spoil this video.
-- summary: one plain sentence about the whole video.
+Choose narration_strategy based on what a voice adds:
+- observe: select a few details of the setting, scale, light, texture, or local life. Leave space for the footage. Use for scenery or a quiet observation of a place.
+- narrate: follow a visit, a change of viewpoint, a person's visible experience, or an unfolding event. Use for a recognizable journey or story.
+- describe_action: use when an athletic performance, repair, recipe, or other procedure is what the viewer wants to follow. Select consequential movements.
+- inform: explain a subject when the visible evidence or creator's context supports the explanation.
+- silent: leave the footage without new voiceover when a voice would add little.
 
-Narration strategies:
-- describe_action: something is being done and the viewer needs to follow it step by step (craft, cooking, repair, demonstration).
-- observe: the footage is watched for how it looks and feels (scenery, water, weather, light, a walk). Narration names the detail worth noticing, then steps back and lets the picture breathe.
-- narrate: people or events carry a small story; the narration says who does what and why it matters.
-- inform: the footage explains a subject; the narration adds the facts a viewer cannot see.
-- silent: the images and the original sound already carry the video; narration would only get in the way.
+Walking, moving vehicles, and people at work can be parts of a visit or a portrait of a place. Choose the approach for the whole video. In editorial_focus, give a specific throughline and a moment worth leaving to the picture. Describe atmosphere through visible cues. The frames contain no audio evidence. Use supplied context and visible facts for names, history, emotions, and other details.
 
-Judge only from what the pictures show. Do not invent a location, season, brand, event, or person. Write "unknown" when they do not show it.
-Return one JSON object:
-{{
-  "genre": "scenery",
-  "subject": "one short phrase",
-  "viewer": "one short phrase",
-  "intent": "one short phrase",
-  "tone": "one short phrase",
-  "narration_strategy": "observe",
-  "avoid": ["short habit", "short habit"],
-  "summary": "one plain sentence about the whole video"
-}}
+Choose editing_approach (how the picture should be organized) from scenic, travel_story, urban_observation, personal_vlog, documentary, news, sports, tutorial, explanation, montage. When a city routine or vehicle is the focus, choose urban_observation. Choose news only when the footage shows an event worth reporting and the supplied context or pictures support the report.
+Choose language_style (wording, independent of speaker or recording) from observational, conversational, storytelling, lyrical, documentary, explanatory, dry_humor, news, play_by_play, instructional. Name the style that would fit if a line were needed even if you choose silent. Use dry_humor when the creator asks for it or the pictures genuinely invite a playful contrast. Use news for an evidence-based broadcast, play_by_play for consequential competitive moves, and instructional for steps an audience can carry out.
+In editorial_reason, give one short reason for these two choices using a concrete visual cue. The style is a recommendation for this footage. A creator's explicit instructions have priority.
+
+Return a single JSON object with genre, subject, viewer, intent, tone, narration_strategy, editorial_focus, editing_approach, language_style, editorial_reason, avoid (an array of up to four habits), and summary.

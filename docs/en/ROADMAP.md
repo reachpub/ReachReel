@@ -215,7 +215,7 @@ The [video analysis and cutting development guide](VIDEO_ANALYSIS_AND_CUTTING.md
 
 ### P1-3 Script quality
 
-**Next:** resolve and show a video-specific narration plan using existing analysis and style controls; then add reusable narrator profiles. See [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md) for the implementation sequence and side-by-side editorial acceptance tests.
+**Initial implementation.** Whole-video analysis guides the approach, focus, text budget, and fallback for creator footage. Review results on real footage before refining the use of original speech and adding reusable narrator profiles. See [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md) for editorial acceptance tests.
 
 - Done. `--review-script` writes `script.md` with linked scene evidence and flags missing evidence before voiceover.
 - Done. Narration presets include `oral`, `casual`, `literary`, `documentary`, and `commentary`.
@@ -262,6 +262,7 @@ See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the three-
 
 - `reachreel scan <dir>` and `reachreel pick <catalog_dir>` (fast Tier 0 technical screening, duplicate grouping, Tier 1 semantic indexing, theme selection, and NLE/production handoff);
 - Shipped. `reachreel make` produces one narrated video per entry in a saved selection or a folder of footage. It reports progress and failures, reuses finished jobs, and resumes pending stages;
+- Implemented. `run` can join creator-selected files and ranges into one video or opt in to automatic grouping of related takes. See [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md).
 - watch folders and process new footage automatically;
 - project file (`project.json`) storing footage, script, style, BGM;
 - Background task queue and estimated time remaining.

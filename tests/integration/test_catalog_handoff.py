@@ -4,6 +4,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -24,11 +25,178 @@ from reachreel.core.util import (
     run,
 )
 from reachreel.domain.models import NarrationSegment
+from reachreel.domain.profile import VideoProfile
 
 
 @unittest.skipUnless(os.environ.get("REACHREEL_INTEGRATION") == "1", "set REACHREEL_INTEGRATION=1")
 @unittest.skipUnless(find_ffmpeg() and find_ffprobe(), "FFmpeg is required")
 class CatalogHandoffTests(unittest.TestCase):
+    def test_join_preview_suggests_audible_edges_and_edit_only_keeps_audible_join(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source = root / "footage"
+        source.mkdir()
+        work = root / "work"
+        first, second = source / "wide.mp4", source / "turn.mp4"
+        run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=red:s=320x180:r=30:d=2",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=1.8",
+             "-c:v", "libx264", "-c:a", "aac", first], timeout=20)
+        run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=blue:s=320x180:r=30:d=2",
+             "-f", "lavfi", "-i", "sine=frequency=520:duration=1.84", "-af", "adelay=160",
+             "-c:v", "libx264", "-c:a", "aac", second], timeout=20)
+
+        def cli(*extra: str) -> dict:
+            with (
+                patch("reachreel.pipeline.orchestrator.Pipeline.run", side_effect=AssertionError("ran narration")),
+                redirect_stdout(io.StringIO()) as stdout,
+            ):
+                rc = main(["run", str(source), "--workspace", str(work), "--join-audio-fade", "0.1", *extra, "--json"])
+            self.assertEqual(rc, 0, stdout.getvalue())
+            return json.loads(stdout.getvalue())
+
+        preview = cli("--join-clip", first.name, "--join-clip", second.name, "--preview-joins")
+        with_preview = preview["items"][0]
+        self.assertIsNone(with_preview["output"])
+        join = with_preview["join_previews"][0]
+        self.assertTrue(Path(join["path"]).is_file())
+        self.assertTrue(Path(join["detail_preview"]["path"]).is_file())
+        proposed = join["audio_trim_suggestion"]
+        self.assertLess(proposed["left_end_sec"], 1.8)
+        self.assertGreater(proposed["right_start_sec"], 0.16)
+
+        argv = ["--join-clip", first.name, "0", str(proposed["left_end_sec"]),
+                "--join-clip", second.name, str(proposed["right_start_sec"]), "2", "--edit-only",
+                "--join-detail", "1", "0.7", "0.7", "1.6", "0.8"]
+        final = cli(*argv)["items"][0]
+        self.assertEqual(cli(*argv)["counts"]["reused"], 1)
+        sequence = final["source_sequence"]
+        anchor = sequence["joins"][0]
+        self.assertEqual(anchor["detail"]["zoom"], 1.6)
+        joined = Path(final["output"])
+        streams = ffprobe_json(joined)["streams"]
+        self.assertEqual({stream["codec_type"] for stream in streams}, {"video", "audio"})
+        self.assertAlmostEqual(float(streams[0]["duration"]), float(streams[1]["duration"]), places=4)
+        volume = run([ffmpeg_bin(), "-hide_banner", "-ss", f'{anchor["time_sec"] - .05:.4f}', "-i", joined,
+                      "-vn", "-t", "0.1", "-af", "volumedetect", "-f", "null", "-"], timeout=15)
+        self.assertGreater(float(re.search(r"mean_volume: ([\d.-]+) dB", volume.stderr).group(1)), -40)
+        self.assertFalse((Path(final["workdir"]) / "script.json").exists())
+
+    def test_manual_join_previews_and_renders_one_job_with_aligned_source_audio(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source = root / "footage"
+        source.mkdir()
+        work = root / "work"
+        red, blue = source / "red wide.mp4", source / "blue tall.mp4"
+        run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=red:s=160x90:r=24:d=2",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
+             "-c:v", "libx264", "-c:a", "aac", red], timeout=20)
+        run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=blue:s=90x160:r=30:d=2",
+             "-c:v", "libx264", blue], timeout=20)
+        argv = ["run", str(source), "--workspace", str(work), "--skip-video-check", "--no-cache",
+                "--join-clip", red.name, "0.25", "1.5", "--join-clip", blue.name, "0.15", "0.76", "--json"]
+
+        def cli(*extra: str) -> dict:
+            with redirect_stdout(io.StringIO()) as stdout:
+                code = main([*argv, *extra])
+            self.assertEqual(code, 0, stdout.getvalue())
+            return json.loads(stdout.getvalue())
+
+        preview = cli("--dry-run")
+        planned = preview["items"][0]["source_sequence"]
+        self.assertFalse(work.exists())
+        self.assertEqual([row["relative_path"] for row in planned["clips"]], [red.name, blue.name])
+        self.assertEqual([(row["sequence_start_frame"], row["sequence_end_frame"]) for row in planned["clips"]],
+                         [(0, 30), (30, 45)])
+        self.assertEqual(planned["duration_sec"], 1.875)
+
+        with (
+            patch("reachreel.pipeline.orchestrator.analyze_profile",
+                  return_value=VideoProfile(summary="Two scenes.", narration_strategy="silent")) as profile,
+            patch("reachreel.pipeline.orchestrator.analyze_scenes", return_value=[]),
+        ):
+            first = cli()
+            retried = cli()
+        self.assertEqual(first["counts"]["complete"], 1)
+        self.assertEqual(retried["counts"]["reused"], 1)
+        profile.assert_called_once()
+        self.assertAlmostEqual(profile.call_args.kwargs["duration"], 1.875, delta=0.01)
+        item = first["items"][0]
+        self.assertEqual(item["narration_status"], "planned_silence")
+        manifest = json.loads((Path(item["workdir"]) / "manifest.json").read_text())
+        self.assertEqual(manifest["source_sequence"]["clips"], planned["clips"])
+        self.assertTrue(Path(item["output"]).is_file())
+
+        joined = Path(item["video"])
+        for when, chroma in (("1.2", "VAVG"), ("1.3", "UAVG")):
+            pixels = run([ffmpeg_bin(), "-v", "error", "-ss", when, "-i", joined, "-an",
+                          "-vf", "crop=2:2,signalstats,metadata=print:file=-",
+                          "-frames:v", "1", "-f", "null", "-"], timeout=15)
+            self.assertGreater(float(re.search(rf"{chroma}=([\d.]+)", pixels.stdout).group(1)), 200)
+        levels = []
+        for when in ("0.4", "1.5"):
+            measured = run([ffmpeg_bin(), "-hide_banner", "-ss", when, "-i", joined,
+                            "-vn", "-t", "0.2", "-af", "volumedetect", "-f", "null", "-"], timeout=15)
+            levels.append(float(re.search(r"mean_volume: ([\d.-]+) dB", measured.stderr).group(1)))
+        self.assertGreater(levels[0], -35)
+        self.assertLess(levels[1], -70)
+
+    def test_auto_join_cached_preview_finds_three_continuous_takes_and_leaves_other_visits(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source = root / "footage"
+        source.mkdir()
+        work = root / "work"
+        names = ["first.mp4", "second.mp4", "third.mp4", "later.mp4", "unknown.mp4", "other.mp4", "portrait.mp4"]
+        pictures = ("testsrc2", "smptebars", "testsrc", "smptehdbars", "yuvtestsrc", "rgbtestsrc", "testsrc2")
+        for name, picture in zip(names, pictures, strict=True):
+            size = "90x160" if name == "portrait.mp4" else "160x90"
+            run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
+                 f"{picture}=size={size}:rate=24", "-t", "2", "-pix_fmt", "yuv420p", source / name], timeout=20)
+        with redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(main(["scan", str(source), "--workspace", str(work), "--basic", "--json"]), 0)
+        catalog = Path(json.loads(stdout.getvalue())["catalog_dir"]) / "catalog.json"
+        data = json.loads(catalog.read_text())
+        times = dict(zip(names, ("00", "05", "09", "25", None, "10", "29"), strict=True))
+        for row in data["items"]:
+            name = row["source"]["relative_path"]
+            second = times[name]
+            row["source"]["captured_at"] = f"2025-01-01T12:00:{second}+00:00" if second else None
+            row["tier0_technical"]["duplicate_group"] = None
+            row["tier1_semantic"] = {
+                "vision_model": "fixture", "prompt_version": "fixture", "content_language": "en",
+                "title": "Street musicians" if name == "other.mp4" else "Cable car at the turntable",
+                "tags": ["street", "music"] if name == "other.mp4" else ["cable car", "turntable"],
+                "description": "", "shot_type": "", "mood": "", "has_people": None, "aesthetic_note": "",
+                "quality_tier": "pick",
+            }
+        catalog.write_text(json.dumps(data), encoding="utf-8")
+        with redirect_stdout(io.StringIO()) as stdout:
+            code = main(["run", str(source), "--workspace", str(work), "--preset", "all",
+                         "--auto-join", "--dry-run", "--json"])
+        self.assertEqual(code, 0, stdout.getvalue())
+        preview = json.loads(stdout.getvalue())
+        groups = [item["source_sequence"] for item in preview["items"] if "source_sequence" in item]
+        self.assertEqual(len(groups), 1)
+        self.assertEqual([clip["relative_path"] for clip in groups[0]["clips"]], names[:3])
+        self.assertEqual({item["relative_path"] for item in preview["items"] if "source_sequence" not in item},
+                         set(names[3:]))
+        self.assertFalse((work / "batches").exists())
+        self.assertFalse((catalog.parent / "selections" / "automatic.json").exists())
+        with (
+            patch("reachreel.pipeline.orchestrator.analyze_profile",
+                  return_value=VideoProfile(summary="A visit.", narration_strategy="silent")) as profile,
+            patch("reachreel.pipeline.orchestrator.analyze_scenes", return_value=[]),
+            redirect_stdout(io.StringIO()) as stdout,
+        ):
+            code = main(["run", str(source), "--workspace", str(work), "--preset", "all", "--auto-join",
+                         "--basic", "--no-cache", "--skip-video-check", "--json"])
+        self.assertEqual(code, 0, stdout.getvalue())
+        produced = json.loads(stdout.getvalue())
+        self.assertEqual(produced["counts"]["complete"], 5)
+        published = [item for item in produced["items"] if "source_sequence" in item]
+        self.assertEqual(len(published), 1)
+        self.assertEqual(published[0]["source_sequence"]["clips"], groups[0]["clips"])
+        self.assertTrue(Path(published[0]["output"]).is_file())
+        self.assertEqual(sorted(round(call.kwargs["duration"]) for call in profile.call_args_list), [2, 2, 2, 2, 6])
+
     def test_make_continues_the_same_single_video_or_job_folder(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         video = root / "one.mp4"
@@ -101,6 +269,10 @@ class CatalogHandoffTests(unittest.TestCase):
                 "--skip-video-check", "--no-cache", "--json"]
         with (
             patch("reachreel.pipeline.orchestrator.analyze_scenes", return_value=[]),
+            patch("reachreel.pipeline.orchestrator.analyze_profile", return_value=VideoProfile(
+                summary="An urban scene.", narration_strategy="silent", editing_approach="urban_observation",
+                language_style="observational", editorial_reason="The rhythm of the street is already visible.",
+            )),
             patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]) as writer,
         ):
             for expected in ("complete", "reused"):
@@ -112,6 +284,10 @@ class CatalogHandoffTests(unittest.TestCase):
                 self.assertTrue(Path(report["review"]).is_file())
                 self.assertTrue(Path(report["selection"]).is_file())
                 self.assertTrue(Path(report["items"][0]["output"]).is_file())
+                page = Path(report["batch_html"]).read_text(encoding="utf-8")
+                self.assertIn("<video ", page)
+                self.assertIn("The rhythm of the street is already visible.", page)
+                self.assertEqual(report["items"][0]["editorial"]["editing_approach"], "urban_observation")
             writer.assert_called_once()
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("say"), "macOS say is required")

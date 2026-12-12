@@ -6,7 +6,7 @@ import logging
 import math
 import re
 from collections.abc import Iterable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Literal, NamedTuple
 
 from ..core.util import clamp
@@ -35,6 +35,54 @@ from ..prompts import (
 LOG = logging.getLogger("reachreel.generation.script")
 _MIN_SPOKEN_SECONDS = 1.0
 _FIT_TOLERANCE_SECONDS = .001
+
+
+@dataclass(frozen=True)
+class NarrationPlan:
+    strategy: str
+    focus: str
+    target_chars: int
+    suggested_segments: int
+    editing_approach: str = ""
+    language_style: str = ""
+    reason: str = ""
+    audio_approach: str = ""
+    style_override: str = ""
+    version: int = 2
+
+    @property
+    def contextual(self) -> bool:
+        return self.strategy in {"observe", "narrate", "inform"}
+
+
+def resolve_narration_plan(
+    profile: VideoProfile | None, *, duration: float, cps: float, density: float,
+    start_offset: float, tail_padding: float,
+    style: str = "", style_preset: str = "oral", has_audio: bool = True,
+) -> NarrationPlan:
+    strategy = profile.narration_strategy if profile else "describe_action"
+    focus = (profile.editorial_focus or profile.intent or profile.subject) if profile else ""
+    available = max(0.0, duration - start_offset - tail_padding)
+    amount = clamp(density, 0.2, 1.0)
+    count = max(1, min(10, round(duration / 14)))
+    if strategy == "observe":
+        amount *= 0.55
+        count = max(1, count // 2)
+    elif strategy == "narrate":
+        amount *= 0.8
+    # Preserve the legacy budget for existing action workflows.
+    budget = int(available * cps * amount) if strategy != "describe_action" else int(duration * cps * amount)
+    audio = "source_first" if strategy in {"silent", "observe"} else "voice_with_source"
+    if not has_audio:
+        audio = "picture_only" if strategy == "silent" else "voice_without_source"
+    return NarrationPlan(
+        strategy, focus, 0 if strategy == "silent" else max(12, budget), 0 if strategy == "silent" else count,
+        editing_approach=profile.recommended_editing if profile else "",
+        language_style=profile.recommended_language if profile else "",
+        reason=(profile.editorial_reason or profile.intent) if profile else "",
+        audio_approach=audio,
+        style_override=style.strip() or (style_preset if style_preset != "oral" else ""),
+    )
 _CLAUSE_BOUNDARY = re.compile(r"[。！？；，!?;,]|\.\s+")
 
 
@@ -169,6 +217,8 @@ def _profile_block(profile: VideoProfile | None, content_language: str) -> str:
         ("script.profile.intent", profile.intent),
         ("script.profile.tone", profile.tone),
         ("script.profile.summary", profile.summary),
+        ("script.profile.focus", profile.editorial_focus),
+        ("script.profile.reason", profile.editorial_reason),
         ("script.profile.strategy", "" if strategy_name.startswith("script.") else strategy_name),
     )
     lines = [text(content_language, key, value=value) for key, value in rows if value.strip()]
@@ -929,7 +979,7 @@ def _verify_fact_pairs(
 
 def _grounded_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene],
-    brief: str, language: str, *, stage: str = "draft_review",
+    brief: str, language: str, *, contextual: bool = False, stage: str = "draft_review",
 ) -> list[NarrationSegment]:
     evidence: dict[int, set[str]] = {}
     action_facts: dict[int, set[str]] = {}
@@ -955,6 +1005,11 @@ def _grounded_segments(
             _rejected(stage, "missing_action_evidence", segment)
             continue
         sources = _scene_facts(segment.scene_ids, scenes)
+        if contextual:
+            for sid in segment.scene_ids:
+                scene = scenes[sid]
+                if _narratable(scene, scene.place) and scene.place not in sources:
+                    sources.append(scene.place)
         evidence[index] = set(sources)
         actions = list(dict.fromkeys(action for sid in segment.scene_ids for action in actions_by_scene[sid]))
         action_facts[index], cutting_facts[index] = set(actions), cut_sources
@@ -962,7 +1017,8 @@ def _grounded_segments(
         payload.append({"id": index, "text": segment.text, "scene_facts": sources, "confirmed_actions": actions})
     if not payload:
         return []
-    prompt = text(language, "script.grounding_instruction", brief=brief) + json.dumps(
+    grounding = "script.context_grounding" if contextual else "script.grounding_instruction"
+    prompt = text(language, grounding, brief=brief) + json.dumps(
         payload, ensure_ascii=False,
     )
     try:
@@ -1018,7 +1074,9 @@ def _grounded_segments(
             if len(clauses) != 1:
                 continue
             clause, = clauses
-            candidates = action_facts[index] & cutting_facts[index] if asserts_cut(clause) else action_facts[index]
+            candidates = (evidence[index] | action_facts[index]) if contextual else action_facts[index]
+            if asserts_cut(clause):
+                candidates = action_facts[index] & cutting_facts[index]
             for check, proof in SUPPORT_EVIDENCE:
                 if check(clause):
                     candidates = candidates & support_facts[index][proof]
@@ -1031,7 +1089,7 @@ def _grounded_segments(
 
     verified = _verify_fact_pairs(
         client, {pair for _, pairs, _ in proposals.values() for pair in pairs}, language,
-        instruction="script.paraphrase_check",
+        instruction="script.context_paraphrase_check" if contextual else "script.paraphrase_check",
     )
     accepted = set()
     for index, (quotes, pairs, local_witnesses) in proposals.items():
@@ -1178,7 +1236,7 @@ def _compact_scene_facts(
 
 def _condense_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene], *,
-    target_chars: int, language: str, fixed_ids: set[int] | None = None,
+    target_chars: int, language: str, fixed_ids: set[int] | None = None, editorial: str = "",
 ) -> list[NarrationSegment]:
     originals = {segment.id: segment for segment in segments}
     clauses_by_id = {
@@ -1197,7 +1255,9 @@ def _condense_segments(
             ],
         })
     prompt = (
-        text(language, "script.condense_instruction", target_chars=target_chars)
+        text(language, "script.context_condense" if editorial else "script.condense_instruction",
+             target_chars=target_chars)
+        + editorial + "\n"
         + json.dumps(payload, ensure_ascii=False)
         + text(language, "script.condense_ending")
     )
@@ -1303,27 +1363,32 @@ def generate_script(
     start_offset: float = 0.7,
     tail_padding: float = 0.8,
     min_gap_seconds: float = 0.28,
+    plan: NarrationPlan | None = None,
 ) -> list[NarrationSegment]:
     if start_offset + _MIN_SPOKEN_SECONDS > duration - tail_padding + _FIT_TOLERANCE_SECONDS:
         LOG.info("The available timeline is shorter than the minimum narration line")
         return []
-    if profile is not None and not profile.narrates:
-        LOG.info(
-            "The footage carries its own narration (%s: %s); writing no lines",
-            profile.genre, profile.summary or "no summary",
-        )
+    plan = plan or resolve_narration_plan(
+        profile, duration=duration, cps=cps, density=density,
+        start_offset=start_offset, tail_padding=tail_padding,
+        style=style, style_preset=style_preset,
+    )
+    if plan.strategy == "silent":
+        LOG.info("Whole-video narration plan selected silence")
         return []
-    target_chars = max(12, int(duration * cps * clamp(density, 0.2, 1.0)))
-    if not brief.strip() and not any(_facts_for_scene(scene, subjects=True) for scene in scenes):
+    target_chars = plan.target_chars
+    if not brief.strip() and not any(
+        _facts_for_scene(scene, subjects=True) or (plan.contextual and _narratable(scene, scene.place))
+        for scene in scenes
+    ):
         return []
-    min_segments = max(1, min(10, round(duration / 14)))
-    if profile is not None and profile.observes:
-        # Observation narration leaves room for the picture; asking for one line
-        # per 14 seconds is what turns scenery into a shot-by-shot inventory.
-        min_segments = max(1, min_segments // 2)
+    min_segments = plan.suggested_segments
     custom_style = bool(style.strip())
     if custom_style:
         resolved_style = style.strip()
+    elif plan.language_style and style_preset == "oral":
+        resolved_style = text(content_language, f"script.language_style.{plan.language_style}")
+        style_guidance = text(content_language, "script.adaptive_style_guidance")
     else:
         preset_key = f"styles.{style_preset}"
         preset_value = text(content_language, preset_key)
@@ -1352,8 +1417,7 @@ def generate_script(
         )
 
     catalog = {key: segment for key, segment in _draft_evidence_catalog(scenes, content_language).items()
-               if fit([segment])}
-    observations = profile is not None and profile.observes
+               if (plan.strategy != "observe" or not segment.action_evidence) and fit([segment])}
     evidence_rows = []
     for key, segment in catalog.items():
         scene = by_id[segment.scene_ids[0]]
@@ -1363,17 +1427,23 @@ def generate_script(
             "timed_fact": bool(segment.action_evidence),
         })
     table = json.dumps(evidence_rows, ensure_ascii=False)
-    if observations:
+    if profile is not None:
         table = _scene_table(scenes, content_language) + "\n" + table
+    profile_block = _profile_block(profile, content_language)
+    editorial = text(content_language, f"script.editorial.{plan.strategy}")
+    selection = text(content_language, "script.selection.contextual" if plan.contextual else "script.selection.literal",
+                     segments=min_segments)
+    output_format = text(content_language, "script.output_format.contextual" if plan.contextual
+                         else "script.output_format.literal")
     prompt = load_prompt(content_language, "script").format(
-        context=context, profile=_profile_block(profile, content_language),
+        context=context, profile=profile_block, editorial=editorial,
         evidence_rule=_evidence_rule(profile, content_language), table=table,
-        target_chars=target_chars, cps=cps, duration=duration, min_segments=min_segments,
-        style=resolved_style, style_guidance=style_guidance,
+        target_chars=target_chars, cps=cps, duration=duration, selection=selection,
+        style=resolved_style, style_guidance=style_guidance, output_format=output_format,
     )
 
     def finish(segments: list[NarrationSegment]) -> list[NarrationSegment]:
-        if segments and not brief.strip():
+        if segments and not plan.contextual and not brief.strip():
             missing, replacements = _short_action_lines(segments, scenes, content_language)
             for original, complete in replacements:
                 revised = fit([complete if segment is original else segment for segment in segments])
@@ -1390,7 +1460,7 @@ def generate_script(
 
     fallback = None
     verified_fallback = []
-    if not brief.strip() and not custom_style and style_preset == "oral":
+    if not plan.contextual and not brief.strip() and not custom_style and style_preset == "oral":
         fallback = _fallback_segments(scenes, content_language)
         verified_fallback = fit([
             segment for segment in fallback if segment.action_evidence
@@ -1430,11 +1500,11 @@ def generate_script(
         )
         condensed = _condense_segments(
             client, draft, by_id, target_chars=target_chars, language=content_language,
-            fixed_ids=set(direct),
+            fixed_ids=set(direct), editorial=profile_block + editorial if plan.contextual else "",
         )
         fitted = fit(condensed, stage="compression_fit")
         use_compression = len(fitted) >= max(1, len(segments))
-        if not use_compression and not observations and not brief.strip():
+        if not use_compression and not plan.contextual and not brief.strip():
             draft_ids = {segment.id for segment in segments}
             reselected = [segment for segment in fitted if segment.id in direct and segment.id not in draft_ids]
             if reselected:
@@ -1463,6 +1533,20 @@ def generate_script(
             for segment in fitted:
                 _rejected("compression_fit", "kept_longer_draft", segment)
 
+    if plan.contextual and draft and not segments:
+        draft_text = json.dumps([{"scene_ids": segment.scene_ids, "text": segment.text} for segment in draft],
+                                ensure_ascii=False)
+        shortened = _rewrite_segments(
+            client, text(content_language, "script.context_short_retry", target_chars=target_chars,
+                         style=resolved_style) + draft_text,
+            temperature=0.3, max_tokens=500, scenes=scenes, content_language=content_language,
+            stage="short_retry",
+        )
+        segments = fit(shortened or [], stage="short_retry_fit")
+        if segments:
+            direct.clear()
+            review_stage = "short_retry_review"
+
     unpolished = None
     if (
         oral_polish
@@ -1474,7 +1558,8 @@ def generate_script(
         LOG.info("Polishing script for natural spoken delivery (%s)...", style_preset)
         polished = _rewrite_segments(
             client,
-            _polish_prompt(segments, resolved_style, target_chars, content_language),
+            _polish_prompt(segments, resolved_style + "\n" + profile_block + editorial,
+                           target_chars, content_language),
             temperature=0.45,
             max_tokens=max(1200, target_chars * 3),
             scenes=scenes,
@@ -1494,8 +1579,6 @@ def generate_script(
                     segments = polished
 
     def review(candidates: list[NarrationSegment], stage: str) -> list[NarrationSegment]:
-        if observations:
-            return _observation_segments(candidates, by_id, stage=stage)
         selected = [candidate for candidate in candidates if candidate.id in direct]
         accepted = _observation_segments(selected, by_id, stage=stage)
         for candidate in accepted:
@@ -1503,7 +1586,7 @@ def generate_script(
                      stage, candidate.id, ",".join(map(str, candidate.scene_ids)))
         accepted.extend(_grounded_segments(
             client, [candidate for candidate in candidates if candidate.id not in direct],
-            by_id, brief, content_language, stage=stage,
+            by_id, brief, content_language, contextual=plan.contextual, stage=stage,
         ))
         accepted_ids = {candidate.id for candidate in accepted}
         return [candidate for candidate in candidates if candidate.id in accepted_ids]
@@ -1516,12 +1599,15 @@ def generate_script(
             checked = original
     if len(checked) != len(segments):
         LOG.warning("Narration evidence check retained %d of %d segments", len(checked), len(segments))
-    segments = fit(checked, stage="final_fit") if any(map(_has_timed_observations, scenes)) else checked
+    segments = fit(checked, stage="final_fit") if plan.contextual or any(map(_has_timed_observations, scenes)) else checked
     if not segments:
         reason = ("no_draft" if not draft else "final_fit_rejected" if checked
                   else "no_fitted_draft" if not fitted_draft
                   else "review_rejected")
         LOG.warning("Narration stage=fallback reason=%s", reason)
+        if plan.contextual:
+            LOG.info("Leaving the footage without narration because no editorial draft passed review")
+            return finish([])
         if fallback is None:
             fallback = _fallback_segments(scenes, content_language)
         segments = fit([segment for segment in fallback if segment.action_evidence], one_per_scene=True,

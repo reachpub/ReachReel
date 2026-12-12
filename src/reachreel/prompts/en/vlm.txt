@@ -9,10 +9,10 @@ Compare neighboring frames of the same subject. Look for changes in posture, ori
   "subjects": ["people, animals, or main objects in the frame"],
   "tracking": {{"target": "person with a blue striped sleeve", "anchor_frame": 1, "anchor_box": [120, 240, 220, 460], "observations": [{{"frame": 2, "state": "visible", "box": [140, 245, 240, 465]}}]}},
   "actions": [{{"from_frame": 1, "to_frame": 2, "subject": "person with a blue striped sleeve", "text": "The person lowers both hands from the railing."}}],
-  "details": ["stable visible position, color, or objects"],
+  "details": ["stable visible details of the setting, light, scale, color, or surroundings"],
   "frame_facts": [{{"from_frame": 2, "to_frame": 3, "text": "A red stamp is visible on the envelope."}}],
-  "mood": "",
-  "narration_hint": ""
+  "mood": "short visual atmosphere grounded in the setting or light, or empty",
+  "narration_hint": "concrete detail a viewer might otherwise miss, or empty"
 }}
 Put a state that changes within the clip only in frame_facts. This includes counts that may change, a mark appearing, and open or closed states. Use at most two useful states that are fully visible in both cited frames. When a state appears later, cite its later frames. Omit a state if only one frame supports it. Keep changing states and precise counts out of summary, details, subjects, and narration_hint.
 Do not invent names, places, brands, or events that are not visible. Write "unknown" when information is missing.

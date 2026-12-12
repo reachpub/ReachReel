@@ -215,7 +215,7 @@ Windows/桌面端待做：
 
 ### P1-3 写稿质量
 
-**下一步：** 用已有分析和风格控制生成逐条视频的旁白方案，先让方案可审校，再加可复用的叙述者人设。实施顺序与文案对照验收见[视频分析与裁剪开发文档](VIDEO_ANALYSIS_AND_CUTTING.md)。
+**初版已实施。** 用整片分析确定个人博主素材的讲法、重点、字数预算和回退方式。之后以真实素材审片完善原声用法，并加入可复用的叙述者人设。验收见[视频分析与裁剪开发文档](VIDEO_ANALYSIS_AND_CUTTING.md)。
 
 - 已完成配音前审校。`--review-script` 生成的 `script.md` 展示关联镜头的证据，并标出缺少证据的段落。
 - 已完成旁白风格预设，包括 `oral`、`casual`、`literary`、`documentary` 和 `commentary`。
@@ -262,6 +262,7 @@ Windows/桌面端待做：
 
 - `reachreel scan <dir>` 与 `reachreel pick <catalog_dir>`（Tier 0 极速体检、重复镜头分组、Tier 1 轻量语义索引、主题挑片与剪辑/成片交接）；
 - 已实现 `reachreel make`。从已保存的选片或素材文件夹逐条制作解说成片，显示进度和失败原因，复用已完成任务并续跑未完成阶段；
+- 已实现。`run` 可按创作者指定的文件和区间合剪，也可显式开启自动分组，将相关镜头剪成一条视频。见[视频分析与裁剪开发文档](VIDEO_ANALYSIS_AND_CUTTING.md)。
 - 监听文件夹，自动处理新素材；
 - 项目文件（`project.json`）保存素材、文案、样式、BGM；
 - 后台任务队列和剩余时间预估。

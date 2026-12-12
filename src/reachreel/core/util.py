@@ -11,12 +11,12 @@ import shutil
 import subprocess
 import sys
 import unicodedata
-from collections.abc import Iterable, Sequence
-from contextlib import nullcontext
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path, PureWindowsPath
 from tempfile import mkstemp
-from typing import Any
+from typing import IO, Any
 
 from ..i18n import t
 
@@ -228,18 +228,29 @@ def ffprobe_duration(path: Path) -> float:
     raise RuntimeError(t("error.cannot_read_duration", path=path))
 
 
-def atomic_write_json(path: Path, data: Any) -> None:
+@contextmanager
+def _atomic_utf8_writer(path: Path) -> Iterator[IO[str]]:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, name = mkstemp(dir=path.parent, prefix=f".{path.name}.")
     tmp = Path(name)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as file:
-            json.dump(data, file, ensure_ascii=False, indent=2)
+            yield file
             file.flush()
             os.fsync(file.fileno())
         tmp.replace(path)
     finally:
         tmp.unlink(missing_ok=True)
+
+
+def atomic_write_json(path: Path, data: Any) -> None:
+    with _atomic_utf8_writer(path) as file:
+        json.dump(data, file, ensure_ascii=False, indent=2)
+
+
+def atomic_write_text(path: Path, value: str) -> None:
+    with _atomic_utf8_writer(path) as file:
+        file.write(value)
 
 
 def read_json(path: Path, default: Any = None) -> Any:

@@ -246,7 +246,7 @@ Behavior:
 - Recursively discovers video files under `<source_dir>` (skipping hidden/system dirs and its own output dir; reporting skipped images and Live Photo companions).
 - Runs Tier 0 technical inspection, thumbnail extraction, and duplicate grouping.
 - Unless `--basic` is set, runs Tier 1 lightweight VLM indexing on surviving clips (incrementally skipping cached entries unless `--refresh`).
-- Writes `catalog.json` and renders a self-contained static `review.html` gallery (thumbnails, defect badges, duplicate group comparison, titles, descriptions, tags).
+- Writes `catalog.json` and a static `review.html` gallery with thumbnails, defect badges, duplicate group comparisons, titles, descriptions, and tags. Inline players point to available original files. Segmented entries link to the saved source time range.
 
 ### 7.2 `reachreel pick`
 
@@ -289,6 +289,14 @@ The offline HTML review lets the user check or uncheck clips and copy a producti
 ### 7.3 Batch production handoff
 
 `make` reads the saved selection in its original order, using the catalog to locate the source root and assist relinking. The relinker verifies each original's fingerprint and searches only inside the recorded root or the explicit `--source-root`. A selected range initializes the new job's ordinary `cuts.json` on the original source clock. The same `Pipeline` analyzes the original, reuses the shared analysis cache where eligible, and applies the cut to the script and finished video. Later manual cut edits are preserved. See the [batch command reference](USER_GUIDE.md#batch-production).
+
+### 7.4 Candidates for automatic joining
+
+With `--auto-join`, `run` can hand off an ordered group as one production job. Grouping uses the eligible clips from the existing scan and pick rules, including selected bounds and deduplication. The initial implementation looks for two or three distinct takes that appear to continue the same recording sequence or event.
+
+- Group within one source folder and picture orientation. Compare the next take's capture time with the previous take's end, allowing up to 12 seconds of gap and 1.5 seconds of overlap for imprecise timestamps. Require at least two shared semantic tags and one of those tags in both titles. In a three-take group, the semantic check applies to every pair. Missing capture time or semantic evidence leaves a clip independent. Audio corroboration and visual continuity across cameras remain follow-ups.
+- Keep distinct consecutive coverage and exclude redundant takes through the existing duplicate handling. Order by capture time and preserve the existing source ranges. The manual path uses explicitly selected order and bounds, including when no catalog exists.
+- Each proposal references existing source identities and ranges, rather than copying footage into the catalog. Carry the reason, proposed order and any range suggestion into production preview and the batch report. Batch orchestration owns grouping for production and failure recovery. The catalog supplies evidence and source relinking. See [multi-source edit and narration requirements](VIDEO_ANALYSIS_AND_CUTTING.md).
 
 ---
 

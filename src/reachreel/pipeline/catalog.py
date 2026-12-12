@@ -562,6 +562,32 @@ class CatalogPipeline:
         catalog = self.load()
         selection_path = self._selection_path(name)
         _catalog_path(self.directory, "review.html")
+        selection, picked = self._build_selection(catalog, options, name)
+        handoff = {}
+        if symlink_to is not None or copy_to is not None or export_edit is not None:
+            handoff = self._handoff(
+                catalog, picked, source_root, symlink_to, copy_to, export_edit, video_format
+            )
+        atomic_write_json(selection_path, asdict(selection))
+        review = self.write_review(catalog)
+        return {"ok": True, "output": str(selection_path), "review": str(review),
+                "count": len(selection.items), "reranked": selection.filters["reranked"], "handoff": handoff}
+
+    def preview_pick(
+        self, options: PickOptions, *, name: str, source_root: Path,
+    ) -> tuple[Path, list[SelectionEntry]] | None:
+        """Apply pick filters to the saved scan without writing a selection or calling a model."""
+        if not _catalog_path(self.directory, "catalog.json").is_file():
+            return None
+        catalog = self.load()
+        if Path(catalog.source_root).resolve() != source_root:
+            return None
+        selection, _ = self._build_selection(catalog, replace(options, rerank=False), name)
+        return self._selection_path(name), selection.items
+
+    def _build_selection(
+        self, catalog: Catalog, options: PickOptions, name: str,
+    ) -> tuple[SelectionResult, list[CatalogItem]]:
         ranked, reranked = self._pick_ranked(catalog, options)
         ranked = ranked[:options.top]
         selection = SelectionResult(
@@ -571,15 +597,7 @@ class CatalogPipeline:
             items=[SelectionEntry(item.video_key, item.source.relative_path, item.title, reason, *item.span)
                    for item, reason in ranked],
         )
-        handoff = {}
-        if symlink_to is not None or copy_to is not None or export_edit is not None:
-            handoff = self._handoff(
-                catalog, [item for item, _ in ranked], source_root, symlink_to, copy_to, export_edit, video_format
-            )
-        atomic_write_json(selection_path, asdict(selection))
-        review = self.write_review(catalog)
-        return {"ok": True, "output": str(selection_path), "review": str(review),
-                "count": len(selection.items), "reranked": reranked, "handoff": handoff}
+        return selection, [item for item, _ in ranked]
 
     def _pick_ranked(self, catalog: Catalog, options: PickOptions) -> tuple[list[tuple[CatalogItem, str]], bool]:
         candidates = rank_candidates(catalog, options)
@@ -732,7 +750,9 @@ class CatalogPipeline:
             item.tier0_technical.duplicate_group or "~", item.tier0_technical.group_rank or 0,
             item.source.relative_path, item.source.start_sec or 0,
         ))
-        cards = {_selection_key(item): self._review_card(item, groups[item.tier0_technical.duplicate_group])
+        source_root = Path(catalog.source_root).resolve()
+        cards = {_selection_key(item): self._review_card(item, groups[item.tier0_technical.duplicate_group],
+                                                        source_root)
                  for item in ordered}
         sections = []
         links = []
@@ -772,7 +792,7 @@ class CatalogPipeline:
         document = f"""<!doctype html>
 <html lang="{current_language()}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:;
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; media-src file:;
 style-src 'unsafe-inline'; script-src 'sha256-{script_hash}'">
 <title>{title}</title><style>
 body{{background:#16191d;color:#eceff4;font:16px/1.45 system-ui,sans-serif;max-width:1440px;margin:2rem auto;padding:0 1.25rem}}
@@ -782,6 +802,8 @@ article{{border:1px solid #505a66;border-radius:.65rem;padding:1rem;background:#
 figure{{margin:.2rem 0}} figcaption,.muted{{color:#bec9d7;font-size:.9rem}}
 .frames{{display:grid;gap:.35rem;grid-template-columns:repeat(3,minmax(0,1fr))}}
 img{{width:100%;height:110px;object-fit:contain;background:#101319}}
+video{{display:block;width:100%;max-height:360px;aspect-ratio:16/9;object-fit:contain;background:#101319;border-radius:.35rem}}
+.playback{{margin:.6rem 0}}
 .badge{{display:inline-block;background:#37475a;border-radius:.25rem;padding:.15rem .35rem;margin:0 .25rem .25rem 0}}
 section{{margin-bottom:2rem}} .review-controls{{margin-bottom:1rem}} button{{font:inherit;padding:.35rem .65rem}}
 textarea{{display:block;width:100%;box-sizing:border-box;margin-top:.5rem}}
@@ -793,7 +815,7 @@ textarea{{display:block;width:100%;box-sizing:border-box;margin-top:.5rem}}
         _atomic_bytes(path, document.encode("utf-8"))
         return path
 
-    def _review_card(self, item: CatalogItem, group_size: int) -> str:
+    def _review_card(self, item: CatalogItem, group_size: int, source_root: Path) -> str:
         metrics = item.tier0_technical
         semantic = item.tier1_semantic
         title, relative = escape(item.title), escape(item.source.relative_path)
@@ -817,6 +839,21 @@ textarea{{display:block;width:100%;box-sizing:border-box;margin-top:.5rem}}
         bounds = "" if item.source.start_sec is None else f" · {item.source.start_sec:.2f}–{item.source.end_sec:.2f}s"
         facts = t("catalog.metrics", duration=f"{metrics.duration:.2f}", width=metrics.width, height=metrics.height,
                   sharpness=metrics.sharpness, shake=metrics.shake)
-        return (f'<article><h2>{title}</h2><p class="muted">{relative}{bounds}</p>'
+        playback = ""
+        try:
+            source = _catalog_path(source_root, item.source.relative_path)
+            if source.is_file():
+                uri = source.as_uri()
+                if item.source.start_sec is not None:
+                    uri += f"#t={item.source.start_sec},{item.source.end_sec}"
+                label = escape(t("catalog.review_play", title=item.title))
+                frame = item.keyframes[len(item.keyframes) // 2] if item.keyframes else None
+                poster = f' poster="{quote(frame.path, safe="/")}"' if frame else ""
+                playback = (f'<div class="playback"><video controls preload="none" playsinline{poster} '
+                            f'aria-label="{label}" src="{escape(uri)}"></video>'
+                            f'<a href="{escape(uri)}">{escape(t("catalog.review_open_source"))}</a></div>')
+        except (OSError, RuntimeError, ValueError):
+            pass
+        return (f'<article><h2>{title}</h2><p class="muted">{relative}{bounds}</p>{playback}'
                 f'<div class="frames">{"".join(images)}</div><p class="muted">{escape(facts)}</p>'
                 f'<div>{badges}</div><p>{description}</p><p>{note}</p></article>')

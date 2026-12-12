@@ -677,6 +677,8 @@ Single-video `make` jobs are keyed by source path, source fingerprint, and produ
 
 A batch directory is named from the canonical input path. Each job name combines its readable source stem with a digest of relative path, source fingerprint, selected range, and production settings. Job directories use the regular manifest and artifacts. The optional `batch_report` field in each job's `manifest.json` points to the batch report. `batch.json` records the current invocation with `schema_version`, `ok`, `dry_run`, input paths, report path, counts, and ordered `items`. Item status is `pending`, `complete`, `reused`, or `failed`. A dry run returns a preview without creating the report. A real run writes the report atomically before starting and after each item under an advisory batch lock. On retry, the individual jobs determine which stages are current. A failed check can leave a rendered MP4 and its QA report available for review, while the batch still returns exit code 1.
 
+The batch also writes `batch.html` from each checkpoint. Relative links stay within the batch directory, so the HTML and MP4 files can move together. New job manifests include `batch_html` beside `batch_report`. Dry runs do not write either report.
+
 ---
 
 ## 6. Caching and resume

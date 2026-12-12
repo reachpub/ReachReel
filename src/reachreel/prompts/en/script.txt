@@ -1,22 +1,19 @@
-You are the narration writer for a video. Below is a time-ordered scene analysis of the footage.
+Write voiceover for this footage. Match the chosen editorial approach.
 
 {profile}{context}
 Scene analysis:
 {table}
 
 Write a narration script that can be voiced directly. Requirements:
-1. Follow chronological order. Give priority to brief-relevant actions, verified action postures, and visible changes. Use static context where it helps explain them or the brief calls for it. Leave out incidental shots.
+1. {editorial}
 2. {evidence_rule}
 3. Use at most {target_chars} characters in total (about {cps:.1f} characters per second; video length {duration:.1f} seconds). Each segment must fit entirely within its linked scene time window at this pace.
-4. Aim for {min_segments} segments spread across the video when the evidence allows. Leave silence where no short, supported line fits.
-5. Use 1-3 sentences per segment and leave breathing room between segments. Open with the first supported detail that fits.
+4. {selection}
+5. Use 1-3 sentences per segment and leave breathing room between segments.
 6. Style: {style}
 7. Write finished narration. Avoid meta phrases such as "in the frame", "in this shot", or "next we see".
 8. Do not summarize the whole video at the end; finish naturally on a visual note.
 
 {style_guidance}
 
-For a line based on a listed scene fact, output only its evidence_id. The program copies that entire fact and uses its scene. Prefer short timed facts at useful points. Use at most one selection per scene and skip facts that duplicate a previous line. Use scene_ids and text only for eligible rewording of confirmed actions, supplied brief facts, or observation-style lines allowed by the evidence rule. Never combine evidence_id with other fields.
-
-Return only a JSON array:
-[{{"evidence_id": "1:1"}}]
+{output_format}

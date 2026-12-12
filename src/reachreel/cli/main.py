@@ -23,6 +23,7 @@ from ..core.progress import path_progress, progress
 from ..core.util import LOG, media_filename, pad_display, read_json, setup_logging, sha1_text
 from ..domain.catalog import DEFECT_FLAGS, PRESETS, PickOptions
 from ..domain.cuts import parse_ranges, parse_timestamp
+from ..engines.tts import VOICE_DELIVERY_STYLES
 from ..i18n import current_language, negotiate_language, set_language, supported_languages, t
 from ..pipeline.orchestrator import (
     EDIT_FORMATS,
@@ -559,6 +560,21 @@ def build_parser() -> argparse.ArgumentParser:
     auto.add_argument("--theme", default="", help=t("catalog.theme"))
     auto.add_argument("--preset", choices=PRESETS, default="broll", help=t("catalog.preset"))
     auto.add_argument("--top", type=int, help=t("catalog.top"))
+    join_mode = auto.add_mutually_exclusive_group()
+    join_mode.add_argument("--auto-join", action="store_true", help=t("cli.auto_join"))
+    join_mode.add_argument("--join-clip", action="append", nargs="+", metavar="CLIP", help=t("cli.join_clip"))
+    edit_mode = auto.add_mutually_exclusive_group()
+    edit_mode.add_argument("--edit-only", action="store_true", help=t("cli.edit_only"))
+    edit_mode.add_argument("--preview-joins", action="store_true", help=t("cli.preview_joins"))
+    auto.add_argument("--join-audio-fade", type=float, default=0.0, metavar="SECONDS", help=t("cli.join_audio_fade"))
+    auto.add_argument("--join-detail", action="append", nargs=5, metavar=("JOIN", "X", "Y", "ZOOM", "SECONDS"),
+                      help=t("cli.join_detail"))
+    add_script_options(auto.add_argument_group(t("cli.group_script")))
+    run_voice = auto.add_argument_group(t("cli.group_voice"))
+    add_voice_options(run_voice)
+    add_voice_delivery_options(run_voice)
+    run_voice.add_argument("--voice-gender", choices=("female", "male"), help=t("cli.voice_gender"))
+    run_voice.add_argument("--voice-style", choices=tuple(VOICE_DELIVERY_STYLES), help=t("cli.voice_style"))
     auto.add_argument("--dry-run", action="store_true", help=t("cli.dry_run"))
     auto.add_argument("--skip-video-check", action="store_true", help=t("cli.skip_video_check"))
     auto.add_argument("--fail-on-warning", action="store_true", help=t("cli.fail_on_warning"))
@@ -819,6 +835,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=t("cli.voices_engine_filter"),
     )
     voices.add_argument("--preview", default=None, metavar="VOICE", help=t("cli.voices_preview"))
+    voices.add_argument("--gender", choices=("female", "male"), help=t("cli.voices_gender_filter"))
     voices.add_argument("--text", default=None, help=t("cli.voices_text"))
     voices.add_argument("--output-file", type=Path, metavar="FILE", help=t("cli.voices_output_file"))
     voices.add_argument("--no-play", action="store_true", help=t("cli.voices_no_play"))
@@ -958,8 +975,28 @@ def _subtitle_engine(args: argparse.Namespace, manifest: dict | None = None) -> 
     return (manifest or {}).get("subtitle_engine") or "mlx-whisper"
 
 
+def _choose_run_voice(args: argparse.Namespace, settings: Settings) -> dict[str, Any]:
+    from ..engines.tts import select_builtin_voice, voice_metadata
+    from ..prompts import text as prompt_text
+
+    gender, style = args.voice_gender, args.voice_style
+    if not any((gender, style, args.voice, args.voice_engine, args.voice_instructions, args.voice_speed)):
+        return {}
+    if args.voice and gender and voice_metadata(args.voice)["gender"] != gender:
+        raise ValueError(t("cli.voice_gender_conflict", voice=args.voice))
+    if (gender or style) and not args.voice:
+        settings.voice = select_builtin_voice(settings, gender=gender, style=style)
+    if style and settings.tts_engine == "qwen3" and not args.voice_instructions:
+        settings.tts_instruct = prompt_text(settings.content_language, f"voice_delivery.{style}")
+    name = settings.voice or (settings.resolved_say_voice() if settings.tts_engine == "say" else settings.resolved_voice())
+    return {"voiceover": {"engine": settings.tts_engine, "voice": name,
+                          "style": style, "gender": voice_metadata(name)["gender"]}}
+
+
 def _make_many(args: argparse.Namespace, parser: argparse.ArgumentParser, *, automatic: bool = False) -> int:
+    from ..media.assembly import JoinDetail
     from ..pipeline.batch import BatchOptions, BatchPipeline
+    from ..pipeline.batch_review import editorial_rows
     from ..pipeline.catalog import CatalogPipeline
 
     if not automatic and any((args.only, args.review_script, args.prepare_post,
@@ -971,6 +1008,13 @@ def _make_many(args: argparse.Namespace, parser: argparse.ArgumentParser, *, aut
         with _guard_json_stdout(args.json and not (automatic and args.dry_run)):
             settings = _settings(args)
             artifacts = {}
+            preview_selection = None
+            manual = getattr(args, "join_clip", None)
+            auto_join = getattr(args, "auto_join", False)
+            edit_only = getattr(args, "edit_only", False)
+            preview_joins = getattr(args, "preview_joins", False)
+            join_fade = getattr(args, "join_audio_fade", 0.0)
+            details = ()
             if automatic:
                 source = source.resolve()
                 if not source.is_dir() or any((source / name).is_file() for name in (
@@ -979,38 +1023,72 @@ def _make_many(args: argparse.Namespace, parser: argparse.ArgumentParser, *, aut
                     raise ValueError(t("cli.run_source", path=source))
                 if args.top is not None and args.top < 1:
                     raise ValueError(t("catalog.invalid_top"))
+                if manual and (args.basic or args.theme or args.top is not None or args.preset != "broll"):
+                    raise ValueError(t("cli.join_pick_options"))
+                if (preview_joins or join_fade) and not (auto_join or manual):
+                    raise ValueError(t("cli.join_mode_required"))
+                if not 0 <= join_fade <= 1:
+                    raise ValueError(t("batch.join_fade_bounds"))
+                if args.join_detail:
+                    if not manual:
+                        raise ValueError(t("cli.join_detail_manual"))
+                    details = tuple(JoinDetail(int(index), *map(float, values))
+                                    for index, *values in args.join_detail)
+                    for detail in details:
+                        detail.validate(len(manual))
+                    if len({detail.join for detail in details}) != len(details):
+                        raise ValueError(t("cli.join_detail_repeat"))
+                if not (edit_only or preview_joins):
+                    artifacts.update(_choose_run_voice(args, settings))
+            if automatic and not manual:
                 name = source.name or "root"
                 catalog_dir = _resolve_output_dir(
                     args, parser, settings, source, Path("catalogs") / name,
                 )
+                catalog = CatalogPipeline(catalog_dir, settings)
+                pick = PickOptions(theme=args.theme.strip(), preset=args.preset, best_per_group=True, top=args.top)
+                selection_name = "automatic"
+                production = "preview_joins" if preview_joins else "edit_only" if edit_only else "make"
+                actions = ["scan", "pick", *(["join"] if auto_join else []), production]
                 if args.dry_run:
+                    cached = catalog.preview_pick(pick, name=selection_name, source_root=source) if auto_join else None
+                else:
+                    cached = None
+                if args.dry_run and cached is None:
                     plan = {"ok": True, "dry_run": True, "source": str(source),
-                            "catalog_dir": str(catalog_dir), "actions": ["scan", "pick", "make"]}
+                            "catalog_dir": str(catalog_dir), "actions": actions, **artifacts}
+                    if auto_join:
+                        plan["grouping_status"] = "scan_required"
                     if args.json:
                         _emit_json(plan)
                     else:
-                        print(t("cli.run_preview", source=source, catalog=catalog_dir))
+                        key = "cli.run_join_preview" if auto_join else "cli.run_preview"
+                        print(t(key, source=source, catalog=catalog_dir))
                     return 0
-                catalog = CatalogPipeline(catalog_dir, settings)
-                catalog.scan(source, tier0_only=args.basic)
-                selection = catalog.pick(
-                    PickOptions(theme=args.theme.strip(), preset=args.preset, best_per_group=True, top=args.top),
-                    name="automatic",
-                )
-                if not selection["count"]:
-                    raise ValueError(t("cli.run_empty", review=selection["review"]))
-                artifacts = {"catalog_dir": str(catalog_dir), "selection": selection["output"],
-                             "review": selection["review"]}
-                source = Path(selection["output"])
+                if cached is not None:
+                    source, preview_selection = cached
+                    artifacts.update(catalog_dir=str(catalog_dir), actions=actions, grouping_status="cached_preview")
+                else:
+                    catalog.scan(source, tier0_only=args.basic or (edit_only and not auto_join and not args.theme))
+                    selection = catalog.pick(pick, name=selection_name)
+                    if not selection["count"]:
+                        raise ValueError(t("cli.run_empty", review=selection["review"]))
+                    artifacts.update(catalog_dir=str(catalog_dir), selection=selection["output"],
+                                     review=selection["review"])
+                    source = Path(selection["output"])
                 args = argparse.Namespace(**{**vars(args), "yes": True})
             elif source.is_dir() and ((source / "catalog.json").is_file() or (source / "batch.json").is_file()):
                 raise ValueError(t("cli.make_artifact_folder", path=source))
 
             batch = BatchPipeline(
                 source, settings, source_root=getattr(args, "source_root", None),
-                keep_clips=getattr(args, "keep_clips", None),
+                keep_clips=getattr(args, "keep_clips", None), auto_join=auto_join, join_clips=manual,
+                preview_selection=preview_selection,
             )
-            output = _resolve_output_dir(args, parser, settings, batch.source_root, batch.directory_name)
+            directory = batch.directory_name
+            if edit_only or preview_joins:
+                directory = directory.with_name(directory.name + ("-previews" if preview_joins else "-edit-only"))
+            output = _resolve_output_dir(args, parser, settings, batch.source_root, directory)
             music = getattr(args, "background_music", None)
             options = BatchOptions(
                 asr_engine=_subtitle_engine(args),
@@ -1018,6 +1096,10 @@ def _make_many(args: argparse.Namespace, parser: argparse.ArgumentParser, *, aut
                 no_bgm=getattr(args, "no_background_music", False),
                 qa=not args.skip_video_check,
                 qa_strict=args.fail_on_warning,
+                edit_only=edit_only,
+                preview_joins=preview_joins,
+                join_audio_fade=join_fade,
+                join_details=details,
             )
             result = {**batch.run(output, options, dry_run=args.dry_run), **artifacts}
     except (OSError, RuntimeError, ValueError) as exc:
@@ -1031,11 +1113,31 @@ def _make_many(args: argparse.Namespace, parser: argparse.ArgumentParser, *, aut
         print(t("batch.preview", path=result["batch_dir"], count=len(result["items"])))
         for item in result["items"]:
             print(f"  {path_progress(item['error'] or item['workdir'], item['relative_path'])}")
+            sequence = item.get("source_sequence")
+            if sequence and sequence["duration_sec"] is not None:
+                reason = t(f"batch.join_{sequence['reason']}")
+                print(f"    {t('batch.join_preview', reason=reason, duration=sequence['duration_sec'])}")
+                for clip in sequence["clips"]:
+                    print(f"      {t('batch.join_preview_clip', **clip)}")
+            for label, value in editorial_rows(item.get("editorial") or {}):
+                print(f"    {label} · {value}")
     else:
         print(t("batch.summary", **result["counts"]), file=sys.stderr)
+        if preview_joins and not result["items"]:
+            print(t("batch.no_join_previews"), file=sys.stderr)
         for item in result["items"]:
-            if item["status"] in {"complete", "reused"}:
+            if item["output"]:
                 print(item["output"])
+            for preview in item.get("join_previews", ()):
+                print(preview["path"])
+                if alternative := preview.get("detail_preview"):
+                    print(t("batch.detail_preview", path=alternative["path"]))
+                suggestion = preview["audio_trim_suggestion"]
+                if "left_end_sec" in suggestion:
+                    print(t("batch.suggest_left_end", id=preview["id"], time=suggestion["left_end_sec"]))
+                if "right_start_sec" in suggestion:
+                    print(t("batch.suggest_right_start", id=preview["id"], time=suggestion["right_start_sec"]))
+        print(result["batch_html"])
         print(result["report"])
     return 0 if result["ok"] else 1
 
@@ -1419,6 +1521,12 @@ def main(argv: list[str] | None = None) -> int:
         }
         if args.voice_engine != "all":
             payload["voices"] = {args.voice_engine: payload["voices"][args.voice_engine]}
+        if args.gender:
+            payload["voices"] = {
+                engine: {tag: [name for name in names if voice_metadata(name)["gender"] == args.gender]
+                         for tag, names in groups.items()}
+                for engine, groups in payload["voices"].items()
+            }
         details = {
             name: voice_metadata(name)
             for groups in payload["voices"].values()

@@ -6,11 +6,17 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from reachreel.domain.models import Scene, VideoInfo
 from reachreel.domain.profile import VideoProfile
 from reachreel.engines.profile import profile_frame_count, profile_timestamps
-from reachreel.generation.script import _evidence_rule, _profile_block, generate_script
+from reachreel.generation.script import (
+    _evidence_rule,
+    _profile_block,
+    generate_script,
+    resolve_narration_plan,
+)
 from reachreel.media.scenes import save_scenes
 
 
@@ -53,6 +59,10 @@ class VideoProfileModelTests(unittest.TestCase):
             narration_strategy="observe",
             avoid=["bright exclamations"],
             summary="A park fountain.",
+            editorial_focus="Sunlight across the water.",
+            editing_approach="scenic",
+            language_style="lyrical",
+            editorial_reason="The spray and the sunlight carry the scene.",
         )
         self.assertEqual(VideoProfile.from_dict(profile.to_dict()), profile)
 
@@ -105,13 +115,13 @@ class ProfileWordingTests(unittest.TestCase):
 class _StubClient:
     model = "stub"
 
-    def __init__(self, answer: str = "[]") -> None:
-        self.answer = answer
+    def __init__(self, *answers: str) -> None:
+        self.answers = iter(answers)
         self.prompts: list[str] = []
 
     def chat(self, messages: list[dict], **_kwargs) -> str:
         self.prompts.append(json.dumps(messages, ensure_ascii=False))
-        return self.answer
+        return next(self.answers, "[]")
 
 
 def _scenes() -> list[Scene]:
@@ -119,6 +129,24 @@ def _scenes() -> list[Scene]:
 
 
 class ProfileScriptTests(unittest.TestCase):
+    def test_automatic_wording_guidance_and_explicit_override(self) -> None:
+        profile = VideoProfile(
+            genre="city", subject="A fountain", narration_strategy="observe",
+            editing_approach="urban_observation", language_style="dry_humor",
+            editorial_reason="A little fountain draws a crowd.",
+        )
+        for style, expected in (("", "understated quip"), ("Formal brief chosen by the creator", "Formal brief chosen")):
+            with self.subTest(style=style):
+                client = _StubClient("[]")
+                generate_script(_scenes(), duration=10, client=client, style=style, profile=profile,
+                                content_language="en", oral_polish=False)
+                self.assertIn(expected, client.prompts[0])
+                self.assertIn(profile.editorial_reason, client.prompts[0])
+                self.assertIn("Look across all scenes", client.prompts[0])
+                self.assertIn("Each segment uses scene_ids and text", client.prompts[0])
+                if style:
+                    self.assertNotIn("understated quip", client.prompts[0])
+
     def test_silent_footage_writes_no_narration(self) -> None:
         client = _StubClient('[{"scene_ids": [1], "text": "The fountain sprays."}]')
         profile = VideoProfile.from_dict(
@@ -132,19 +160,62 @@ class ProfileScriptTests(unittest.TestCase):
         self.assertEqual(client.prompts, [])
 
     def test_observation_narration_reaches_the_prompt_and_survives_review(self) -> None:
-        client = _StubClient('[{"scene_ids": [1], "text": "The water catches the afternoon sun."}]')
-        profile = VideoProfile.from_dict(
-            {"genre": "scenery", "summary": "A park fountain.", "narration_strategy": "observe"}
+        claim = "The spray catches the light."
+        fact = "Sunlight glints on the fountain spray."
+        client = _StubClient(
+            json.dumps([{"scene_ids": [1], "text": claim}]),
+            json.dumps([{"id": 1, "evidence": [], "paraphrases": [{"claim": claim[:-1], "fact": fact}]}]),
+            '[{"id": 1, "supported": true}]',
         )
-        segments = generate_script(
-            _scenes(), duration=10.0, client=client, style="", profile=profile,
-            content_language="en", oral_polish=False, cps=14.5,
+        profile = VideoProfile(genre="scenery", summary="A park fountain.", narration_strategy="observe",
+                               editorial_focus="Light on the water")
+        scenes = _scenes()
+        scenes[0].details = [fact]
+        with patch("reachreel.generation.script._short_action_lines") as fill_actions:
+            segments = generate_script(
+                scenes, duration=10.0, client=client, style="", profile=profile,
+                content_language="en", oral_polish=False, cps=14.5,
+            )
+        self.assertEqual([segment.text for segment in segments], [claim])
+        fill_actions.assert_not_called()
+        self.assertIn("Light on the water", client.prompts[0])
+        self.assertIn("leave incidental movement", client.prompts[0])
+
+    def test_overlong_contextual_draft_retries_with_a_short_grounded_line(self) -> None:
+        claim = "The spray catches the light."
+        fact = "Sunlight glints on the fountain spray."
+        client = _StubClient(
+            '[{"scene_ids": [1], "text": "The fountain spray catches the sunlight across the entire park lake."}]',
+            '[{"id": 1, "clauses": [1]}]',
+            json.dumps([{"scene_ids": [1], "text": claim}]),
+            json.dumps([{"id": 1, "evidence": [], "paraphrases": [{"claim": claim[:-1], "fact": fact}]}]),
+            '[{"id": 1, "supported": true}]',
         )
-        self.assertEqual([segment.text.strip() for segment in segments],
-                         ["The water catches the afternoon sun."])
-        prompt = client.prompts[0]
-        self.assertIn("the picture plainly shows", prompt)
-        self.assertIn("observation", prompt)
+        scene = Scene(1, 0.0, 10.0, summary="A park fountain.", details=[fact])
+        profile = VideoProfile(genre="scenery", summary=scene.summary, narration_strategy="observe")
+        segments = generate_script([scene], duration=10.0, client=client, style="", profile=profile,
+                                   content_language="en", cps=14.5, oral_polish=False)
+        self.assertEqual([segment.text for segment in segments], [claim])
+        self.assertIn("one short spoken sentence", client.prompts[2])
+        self.assertIn("the picture plainly shows", client.prompts[0])
+
+    def test_travel_does_not_fall_back_to_action_copy_when_grounding_fails(self) -> None:
+        profile = VideoProfile(genre="travel", summary="A park visit.", narration_strategy="narrate")
+        client = _StubClient('[{"scene_ids": [1], "text": "This fountain was built in 1782."}]', "[]")
+        with patch("reachreel.generation.script._fallback_segments") as fallback:
+            segments = generate_script(
+                _scenes(), duration=10.0, client=client, style="", profile=profile,
+                content_language="en", oral_polish=False, cps=14.5,
+            )
+        self.assertEqual(segments, [])
+        fallback.assert_not_called()
+
+    def test_scenic_plan_uses_less_of_the_speaking_time(self) -> None:
+        timing = {"duration": 60, "cps": 14.5, "density": 0.62, "start_offset": 0.7, "tail_padding": 0.8}
+        observation = resolve_narration_plan(VideoProfile(narration_strategy="observe"), **timing)
+        demonstration = resolve_narration_plan(VideoProfile(narration_strategy="describe_action"), **timing)
+        self.assertLess(observation.target_chars, demonstration.target_chars)
+        self.assertLess(observation.suggested_segments, demonstration.suggested_segments)
 
 
 class _StubPipeline:

@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from reachreel.cli.main import main
+from reachreel.pipeline.batch_review import write_batch_html
 
 
 class BatchPlanningTest(unittest.TestCase):
@@ -18,6 +19,51 @@ class BatchPlanningTest(unittest.TestCase):
         self.source = self.root / "footage"
         self.source.mkdir()
         self.output = self.source / "generated"
+
+    def test_batch_html_uses_local_escaped_media_and_escapes_model_text(self) -> None:
+        batch = self.root / "batch"
+        job = batch / "jobs" / "first"
+        job.mkdir(parents=True)
+        movie = job / "街 角#.mp4"
+        movie.touch()
+        frames = job / "frames"
+        frames.mkdir()
+        (frames / "scene_0001_01.jpg").touch()
+        outside = self.root / "outside.mp4"
+        outside.touch()
+        linked = job / "outside.mp4"
+        linked.symlink_to(outside)
+        path = batch / "batch.html"
+        write_batch_html(path, {
+            "source_root": str(self.source),
+            "counts": {"pending": 0, "complete": 1, "reused": 0, "failed": 1},
+            "items": [
+                {"relative_path": "<script>untrusted</script>", "status": "complete", "workdir": str(job),
+                 "output": str(movie), "editorial": {"editing_approach": "urban_observation", "reason": "<model>"}},
+                {"relative_path": "outside.mp4", "status": "failed", "workdir": str(job), "output": str(linked)},
+            ],
+        })
+        page = path.read_text(encoding="utf-8")
+        self.assertIn('src="jobs/first/%E8%A1%97%20%E8%A7%92%23.mp4"', page)
+        self.assertIn('poster="jobs/first/frames/scene_0001_01.jpg"', page)
+        self.assertIn("&lt;script&gt;untrusted&lt;/script&gt;", page)
+        self.assertIn("&lt;model&gt;", page)
+        self.assertEqual(page.count("<video "), 1)
+
+    def test_run_resolves_gender_and_delivery_without_loading_models(self) -> None:
+        for gender, style, expected in (
+            ("male", "conversational", "zm_yunxi"),
+            ("female", "calm", "zf_xiaoyi"),
+        ):
+            with self.subTest(gender=gender), redirect_stdout(io.StringIO()) as stdout:
+                code = main(["run", str(self.source), "--workspace", str(self.output), "--language", "zh",
+                             "--voice-engine", "kokoro", "--voice-gender", gender, "--voice-style", style,
+                             "--dry-run", "--json"])
+            self.assertEqual(code, 0, stdout.getvalue())
+            self.assertEqual(json.loads(stdout.getvalue())["voiceover"], {
+                "engine": "kokoro", "voice": expected, "gender": gender, "style": style,
+            })
+        self.assertFalse(self.output.exists())
 
     def test_folder_preview_excludes_its_output_and_escaping_symlinks(self) -> None:
         for name in ("a/take.mp4", "b/take.mp4", "generated/old.mp4", "notes.txt"):
@@ -37,6 +83,7 @@ class BatchPlanningTest(unittest.TestCase):
         self.assertEqual([row["relative_path"] for row in report["items"]], ["a/take.mp4", "b/take.mp4"])
         self.assertEqual(len({Path(row["workdir"]) for row in report["items"]}), 2)
         self.assertFalse(Path(report["batch_dir"]).exists())
+        self.assertFalse(Path(report["batch_html"]).exists())
 
     def test_saved_selection_rejects_an_entry_that_escapes_the_source_root(self) -> None:
         selection = self.root / "catalog" / "selections" / "shortlist.json"

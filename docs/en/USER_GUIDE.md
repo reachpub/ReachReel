@@ -306,6 +306,14 @@ reachreel voices --preview zf_xiaoxiao
 reachreel make video.mp4 --language zh --voice zf_xiaoxiao
 ```
 
+Use `voices --gender female` or `voices --gender male` to narrow the list. In a folder run, pass `--voice-gender female` or `--voice-gender male` to select a compatible built-in voice. Once you find one you like, pass its exact name with `--voice` for consistent casting across videos.
+
+```bash
+reachreel voices --voice-engine kokoro --gender male
+reachreel run "$HOME/Movies/videos" --language zh --voice-engine kokoro \
+  --voice-gender male --voice-style conversational
+```
+
 To keep the sample as a WAV file, add `--output-file`. Add `--no-play` to save it without automatically playing it.
 
 ```bash
@@ -336,6 +344,8 @@ reachreel make output/my-job
 `--voice-speed` sets the base speech rate. `1.0` is normal, `0.9` is slower, and `1.1` is faster. `--max-speedup` limits the automatic acceleration ReachReel can apply when the narration is too long to fit the video.
 
 With Qwen3 CustomVoice, use `--voice-instructions` to describe how the script should sound when read. Use `--narration-style` when writing the script to choose its wording and point of view.
+
+On `run`, `--voice-style` offers `conversational` for casual speech, `calm` for gentle and measured delivery, `documentary` for a steady narration, and `energetic` for a livelier reading. Kokoro chooses a stock speaker with matching tone hints. An explicit `--voice` keeps that speaker. Qwen3 CustomVoice also receives delivery instructions for the preset, which `--voice-instructions` can override. `--voice-speed` controls how fast the text is read.
 
 ```bash
 reachreel voiceover output/my-job --voice-engine qwen3 --voice-instructions "Calm and conversational, like telling a friend a story"
@@ -726,7 +736,7 @@ reachreel scan ~/Footage/Trip --basic
 reachreel scan ~/Footage/Trip --workspace ~/Editing --content-language en
 ```
 
-Open `review.html` in the catalog directory to compare timed thumbnails, defect flags, repeated takes, and semantic summaries. The page works offline. ReachReel reads the original media without modifying it, skips photos, and marks short videos paired with a same-stem photo as Live Photo companions.
+Open `review.html` in the catalog directory to play available originals and compare timed thumbnails, defect flags, repeated takes, and semantic summaries. Saved thumbnails remain available offline. Video playback requires the original file and a browser that supports its format. ReachReel reads the original media without modifying it, skips photos, and marks short videos paired with a same-stem photo as Live Photo companions.
 
 | Option | Behavior |
 |---|---|
@@ -805,7 +815,7 @@ The production command carries your choices. The original videos and saved selec
 
 #### Find your finished videos
 
-Each clip gets its own narrated MP4. The command prints the video paths and the path to the batch report, `batch.json`. By default, you can find them under `output/batches/`.
+Each clip gets its own MP4. Open `batch.html` in a browser to see a poster from the job's saved frames when available and play the finished video. The page also shows suggested video approaches and wording, available script and quality reports, omitted narration, errors, and join previews. The command prints its path alongside the video paths and `batch.json`, which contains the machine-readable results. By default, these files are under `output/batches/`.
 
 #### Other options and rework
 
@@ -829,7 +839,81 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 reachreel run "$HOME/Movies/videos"
 ```
 
-`run` accepts a source video folder only; use `reachreel make` for a single video or an existing job folder. To keep the one-step command focused, `run` exposes picking options (`--basic`, `--theme`, `--preset`, `--top`) alongside language, workspace, cache, and video-check flags. To customize voiceover, subtitles, background music, vision analysis, or video output settings, pass `--config FILE` or follow [Pick, review, then produce](#batch-production) (`scan` -> `pick` -> `make`). Use `--dry-run` to preview the steps and catalog location.
+`run` accepts a source video folder. Use `reachreel make` for a single video or to continue an existing job. Use `--dry-run` to preview the steps. Whole-video analysis recommends a video approach and wording style, explains the choice, and suggests how to share space between the voiceover and the footage. The recommendation appears in `batch.html` and guides automatic drafting. Pass `--video-context` to supply factual background or your own impressions. Use `--narration-style` to override the wording and perspective, and `--narration-amount` to adjust how much is said. For voice, subtitles, music, and analysis settings, use `--config FILE`.
+
+The automatic wording style guides drafting. Use `--narration-style` to change the writing and `--voice-style` to change how the voice delivers it.
+
+| Wording style | When it fits |
+| --- | --- |
+| Restrained observation | Landscape, light, weather, or street life with room for the footage |
+| Friend-to-friend conversation | Casual travel and everyday vlog footage |
+| Storytelling | A visit or event with a clear thread across the footage |
+| Restrained lyricism | A scenic clip where specific details carry the mood |
+| Documentary | People, places, or events that call for a measured account |
+| Plain-language explanation | A viewer question the available evidence can answer |
+| Dry humor | A visible playful contrast or an explicit request from the creator |
+| Formal news copy | A reportable event with verified facts |
+| Play-by-play | Consequential moments in a competition |
+| Step-by-step instruction | A technique or procedure the audience can follow |
+
+ReachReel can leave a clip without added narration when the picture and original sound carry it, or when a grounded line cannot fit.
+
+#### Make one video from related clips
+
+Preview automatic joining, then run it with the same workspace.
+
+```bash
+reachreel run "$HOME/Movies/videos" --auto-join --dry-run
+reachreel run "$HOME/Movies/videos" --auto-join
+```
+
+`--auto-join` groups two or three selected takes when their recording times are close and their catalog descriptions point to the same subject. Clips with insufficient evidence get their own videos. Joining uses each selected source range. If the folder has a saved scan, the preview displays the group, order, source ranges and expected duration. Without a saved scan, it shows the steps that will run.
+
+To choose the clips yourself, repeat `--join-clip FILE` in the order you want. Use paths relative to the footage folder. Add both a start and an end to keep only part of a file. Times accept seconds or `MM:SS` / `HH:MM:SS`. The following command keeps all of the street-corner clip and seconds 2.5 to 9 of the cable-car clip. Use `--dry-run` to preview that edit.
+
+```bash
+reachreel run "$HOME/Movies/videos" \
+  --join-clip "street corner.mp4" \
+  --join-clip "cable car turn.mp4" 2.5 9
+```
+
+Each narrated group gets one analysis, one script, and one finished video. Open the printed `batch.html` for playback and editorial suggestions. In a joined job, `manifest.json` records the original files, their kept ranges, and where each range appears in the joined video. You can continue a joined job with `reachreel make <workdir>` or use the [existing editing controls](#edit-job) on that job.
+
+#### Preview the joins and keep the original sound
+
+Add `--preview-joins` to save playable excerpts of the picture and original sound at each join. When a short silent edge is detected, the report can suggest an earlier exit or a later entry. For suitable clips it also saves a separate proposed detail shot. Compare the preview options before changing the edit.
+
+```bash
+reachreel run "$HOME/Movies/videos" \
+  --join-clip "street corner.mp4" --join-clip "cable car turn.mp4" \
+  --join-audio-fade 0.1 --preview-joins
+```
+
+Use `--edit-only` to save the edited MP4 with original sound. This skips script, voiceover, subtitles, and music. Manual joining with this option needs only the original files and FFmpeg. Use `--join-audio-fade SECONDS` to overlap original sound on both sides of a join. The range is 0 to 1 second and the default is 0. Picture cuts stay at their selected frame. If the preview suggests changing a silent edge, pass the new bounds with `--join-clip`.
+
+Apply a detail shot explicitly with `--join-detail JOIN X Y ZOOM SECONDS` on a manual join. Join numbering starts at 1. `X` and `Y` are the focus point in the output canvas from 0 to 1. The zoom must be above 1 and at most 3, for up to 3 seconds at the start of the next retained clip.
+
+```bash
+reachreel run "$HOME/Movies/videos" \
+  --join-clip "street corner.mp4" 1.1 10.8 --join-clip "cable car turn.mp4" 0.2 9.033 \
+  --edit-only --join-audio-fade 0.1 --join-detail 1 0.74 0.71 1.714 0.933
+```
+
+#### Editing options at a glance
+
+| What you want to do | Command and options |
+|---|---|
+| Let ReachReel group related clips | `run SOURCE --auto-join --dry-run` previews the groups when a saved scan is available. Remove `--dry-run` to make the videos. |
+| Choose the source files, order, and in/out points | `run SOURCE --join-clip FILE [START END] ...`. Repeat `--join-clip` for each range. Choose either `--join-clip` or `--auto-join` for a run. |
+| Play or smooth a join | `run --preview-joins` saves short review clips. `--join-audio-fade` overlaps the original sound. `--join-detail` applies a chosen detail shot at a manual join. |
+| Export the edit with just original sound | `run --edit-only` returns an MP4. |
+| Keep or remove parts of an existing job | `edit WORKDIR --keep-ranges RANGES`, `--remove-ranges RANGES`, or `--trim-black-edges`. Use `--reset-cuts` to restore the full job source. |
+| Find and check possible cuts | `edit WORKDIR --suggest-cuts --json` lists suggestions. Use `evidence WORKDIR --cut-suggestions-file FILE --cut-id ID` to watch the before and after, then use the same file with `edit --accept-cut ID` to save a selected cut. |
+| Preview, apply, or undo an edit | `edit --dry-run` shows the proposed changes. `--update-video` renders the saved edit. `--undo` restores the previous edit snapshot. |
+| Adjust wording or original sound | Use `--narration-style`, `--narration-amount`, and `--video-context` at drafting time. On an existing job, use `mix --original-audio-volume` and `--no-background-music` as needed, then use `make` to update the video. |
+| Refine a join in an editor | `export WORKDIR` prepares an [editing bundle](#editor-export) for further work. |
+
+Joining uses picture cuts. Automatic groups use the same picture orientation. In a manual edit, the assembled source takes its canvas from the first clip and fits other clips proportionally with padding as needed. `run --dry-run` shows the edit plan. On a joined job, `edit` ranges use the assembled source's time before any further cuts. Use `manifest.json` to look up the corresponding time in an individual original.
 
 ## 8. Output directory
 

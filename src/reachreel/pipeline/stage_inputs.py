@@ -31,6 +31,7 @@ LEGACY_RENDER_NAME = "final.mp4"
 NARRATION_STAGES = ("vlm", "tts")
 RENDER_STAGES = (*NARRATION_STAGES, "subtitles", "mix")
 NARRATION_OMITTED = "no_grounded_narration"
+NARRATION_SILENT = "planned_silence"
 
 _INPUT_FILES = {
     # The script wording depends on the whole-video analysis, never the other way round.
@@ -44,12 +45,23 @@ _SOURCE_STAGES = {"profile", "vlm", "tts", "mix", "render"}
 _CUTS_STAGES = {"tts", "mix", "render"}
 
 
-def script_omits_narration(data: Any) -> bool:
+def script_narration_status(data: Any) -> str | None:
     if not isinstance(data, dict) or data.get("segments") != []:
-        return False
+        return None
     generation = data.get("generation")
-    return (isinstance(generation, dict) and generation.get("status") == NARRATION_OMITTED
-            and generation.get("segments_key") == sha1_text("[]"))
+    if isinstance(generation, dict) and generation.get("segments_key") == sha1_text("[]"):
+        status = generation.get("status")
+        if status in (NARRATION_OMITTED, NARRATION_SILENT):
+            return status
+    return None
+
+
+def script_omits_narration(data: Any) -> bool:
+    return script_narration_status(data) is not None
+
+
+def narration_status_text(status: str) -> str:
+    return t("status.narration_silent" if status == NARRATION_SILENT else "status.narration_omitted")
 
 
 def is_empty_timeline(data: Any) -> bool:

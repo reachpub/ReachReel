@@ -17,14 +17,20 @@ import json
 from typing import Any
 
 from ..core.util import LOG
-from ..domain.profile import GENRES, NARRATION_STRATEGIES, VideoProfile
+from ..domain.profile import (
+    EDITING_APPROACHES,
+    GENRES,
+    LANGUAGE_STYLES,
+    NARRATION_STRATEGIES,
+    VideoProfile,
+)
 from ..prompts import load_prompt, text
 from .vlm import OllamaClient, OllamaError
 
 # Bump when the prompt or the answer schema changes so saved profiles expire.
-PROFILE_VERSION = 1
+PROFILE_VERSION = 3
 
-MAX_PROFILE_ANSWER_CHARS = 400
+MAX_PROFILE_ANSWER_TOKENS = 800
 MIN_PROFILE_FRAMES = 6
 MAX_PROFILE_FRAMES = 12
 
@@ -55,6 +61,10 @@ def analyze_profile(
             "narration_strategy": {"enum": list(NARRATION_STRATEGIES)},
             "avoid": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
             "summary": {"type": "string"},
+            "editorial_focus": {"type": "string"},
+            "editing_approach": {"enum": list(EDITING_APPROACHES)},
+            "language_style": {"enum": list(LANGUAGE_STYLES)},
+            "editorial_reason": {"type": "string"},
         },
     }
     schema.update(required=list(schema["properties"]), additionalProperties=False)
@@ -75,7 +85,7 @@ def analyze_profile(
         raw = client.chat(
             [{"role": "user", "content": content}],
             temperature=0.0,
-            max_tokens=MAX_PROFILE_ANSWER_CHARS,
+            max_tokens=MAX_PROFILE_ANSWER_TOKENS,
             retries=1,
             response_schema=schema,
         )

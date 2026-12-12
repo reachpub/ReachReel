@@ -72,6 +72,7 @@ from ..generation.script import (
     generate_script,
     lost_narration_claims,
     narration_witness_ranges,
+    resolve_narration_plan,
     scene_claim_conflicts,
 )
 from ..i18n import t
@@ -110,15 +111,19 @@ from ..media.scenes import (
 )
 from ..media.subtitles import build_subtitles, validate_srt, write_ass, write_srt
 from ..prompts import SUPPORTED_LANGUAGES, load_content, load_prompt
+from .batch_review import editorial_rows
 from .narration_timing import forecast_narration_issues, narration_windows
 from .stage_inputs import (
     NARRATION_OMITTED,
+    NARRATION_SILENT,
     NARRATION_STAGES,
     RENDER_STAGES,
     STAGE_COMMANDS,
     StageInputs,
     is_empty_timeline,
+    narration_status_text,
     render_destination,
+    script_narration_status,
     script_omits_narration,
 )
 
@@ -595,7 +600,9 @@ class Pipeline:
 
     @property
     def narration_status(self) -> str | None:
-        return NARRATION_OMITTED if self._segments == [] else None
+        if self._segments != []:
+            return None
+        return script_narration_status(_read_dict_json(self.script_path)) or NARRATION_OMITTED
 
     def effective_scenes(self) -> list[Scene]:
         assert self._scenes is not None
@@ -624,6 +631,12 @@ class Pipeline:
         active_scenes = [scene for scene in self.effective_scenes() if scene.id not in degraded]
         duration = self.effective_duration()
         profile = self.load_profile()
+        cps = settings.resolved_speech_chars_per_second()
+        plan = resolve_narration_plan(
+            profile, duration=duration, cps=cps, density=settings.narration_density,
+            start_offset=settings.start_offset, tail_padding=settings.tail_padding,
+            style=settings.style, style_preset=settings.resolved_style_preset(), has_audio=self.load_video().has_audio,
+        )
         options = {
             "duration": duration,
             "style": settings.style,
@@ -632,7 +645,7 @@ class Pipeline:
             "oral_polish": settings.script_oral_polish,
             "brief": settings.brief,
             "profile": profile,
-            "cps": settings.resolved_speech_chars_per_second(),
+            "cps": cps,
             "density": settings.narration_density,
             "start_offset": settings.start_offset,
             "tail_padding": settings.tail_padding,
@@ -641,9 +654,10 @@ class Pipeline:
             "content_language": language,
         }
         # The profile object is passed to the writer, but the fingerprint needs its data.
-        options_key = {**options, "profile": profile.to_dict() if profile is not None else None}
+        options_key = {**options, "profile": profile.to_dict() if profile is not None else None,
+                       "plan": asdict(plan)}
         inputs_key = _data_key((
-            "whole-video-profile-24",
+            "whole-video-profile-25",
             options_key, settings.ollama_url, settings.llm_model,
             load_prompt(language, "script"), load_content(language), load_prompt(language, "profile"),
             load_prompt(language, "short_scene_fact"), load_prompt(language, "short_fact_scope"),
@@ -683,8 +697,10 @@ class Pipeline:
         if not active_scenes:
             raise RuntimeError("No usable scene analysis. Rerun visual analysis or import a script.")
         client = OllamaClient(settings.ollama_url, settings.llm_model)
-        segments = generate_script(active_scenes, client=client, **options)
+        segments = generate_script(active_scenes, client=client, plan=plan, **options)
         serialized = [segment.to_dict() for segment in segments]
+        narrated = {sid for segment in segments for sid in segment.scene_ids}
+        omission = NARRATION_SILENT if plan.strategy == "silent" else NARRATION_OMITTED
         atomic_write_json(
             self.script_path,
             {
@@ -692,16 +708,21 @@ class Pipeline:
                 "style_preset": settings.resolved_style_preset(),
                 "style": settings.resolved_style(),
                 **({"video_profile": profile.to_dict()} if profile is not None else {}),
+                "narration_plan": {
+                    **asdict(plan),
+                    "narrated_scene_ids": sorted(narrated),
+                    "unvoiced_scene_ids": [scene.id for scene in active_scenes if scene.id not in narrated],
+                },
                 "segments": serialized,
                 "generation": {
                     "inputs_key": inputs_key, "segments_key": _data_key(serialized),
-                    **({"status": NARRATION_OMITTED} if not segments else {}),
+                    **({"status": omission} if not segments else {}),
                 },
             },
         )
         self._segments = segments
         if not segments:
-            LOG.info(t("status.narration_omitted"))
+            LOG.info(narration_status_text(omission))
 
     def make_voice(self, *, report: Callable[[str], None] | None = None) -> None:
         assert self._segments is not None
@@ -2752,6 +2773,14 @@ class Pipeline:
                 estimates, scenes, duration, self.settings, estimate_only=True,
                 evidence_windows=narration_windows(self.video, estimates, scenes, self.load_cuts()),
             )
+        plan = _read_dict_json(self.script_path).get("narration_plan")
+        plan_lines = []
+        if isinstance(plan, dict) and plan.get("strategy"):
+            strategy = str(plan["strategy"])
+            plan_lines.append(t("script_md.approach", value=t(f"script_md.strategy_{strategy}")))
+            plan_lines.extend(f"- **{label}** {value}" for label, value in editorial_rows(plan))
+            if type(budget := plan.get("target_chars")) is int:
+                plan_lines.append(t("script_md.budget", count=budget))
         lines = [
             f"# {t('script_md.title', name=self.video.stem)}",
             "",
@@ -2759,7 +2788,8 @@ class Pipeline:
             t("script_md.language", language=self.settings.content_language),
             t("script_md.scenes", count=len(scenes)),
             t("script_md.segments", count=len(segments)),
-            *([t("status.narration_omitted")] if self.narration_status else []),
+            *plan_lines,
+            *([narration_status_text(omission)] if (omission := self.narration_status) else []),
             t("script_md.characters", count=sum(len(s.text) for s in segments if s.enabled)),
             t(
                 "script_md.estimated",
@@ -2854,7 +2884,7 @@ class Pipeline:
                 segments=len(segments),
                 characters=sum(len(s.text) for s in segments),
             ),
-            *([t("status.narration_omitted")] if self.narration_status else []),
+            *([narration_status_text(omission)] if (omission := self.narration_status) else []),
             t("review.bgm", path=self.bgm_path)
             if self.bgm_source and self.bgm_path.exists()
             else t("review.bgm_none"),
@@ -2925,7 +2955,8 @@ class Pipeline:
             "video": asdict(info),
             "workdir": str(self.workdir),
             "output": str(output),
-            **({"batch_report": str(self.batch_report)} if self.batch_report is not None else {}),
+            **({"batch_report": str(self.batch_report), "batch_html": str(self.batch_report.with_suffix(".html"))}
+               if self.batch_report is not None else {}),
             "cuts": cuts.to_dict() if cuts is not None else None,
             "settings": {
                 "vision_model": self.settings.vision_model,
@@ -3308,7 +3339,8 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     )
 
     script_segments = _load_segments(script_data)
-    narration_omitted = script_omits_narration(script_data)
+    omission = script_narration_status(script_data)
+    narration_omitted = omission is not None
     generation = script_data.get("generation")
     script_edited = bool(
         script_segments
@@ -3492,7 +3524,8 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
         "settings": summary_settings,
         "cuts": cuts_info,
         "script_edited": script_edited,
-        **({"narration_status": NARRATION_OMITTED} if narration_omitted else {}),
+        **({"narration_status": omission} if narration_omitted else {}),
+        **({"source_sequence": sequence} if isinstance(sequence := manifest.get("source_sequence"), dict) else {}),
         "stages": stage_entries,
         "artifacts": artifacts,
         "quality_flags": quality_flags,
@@ -3523,8 +3556,8 @@ def print_status(report: dict[str, Any]) -> None:
     ]
     if report["script_edited"]:
         lines.append(t("status.script_edited"))
-    if report.get("narration_status") == NARRATION_OMITTED:
-        lines.append(t("status.narration_omitted"))
+    if omission := report.get("narration_status"):
+        lines.append(narration_status_text(omission))
     lines += ["", t("status.stages")]
     labels = {
         "ok": t("status.state_ok"),

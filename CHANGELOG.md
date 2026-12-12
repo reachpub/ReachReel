@@ -4,9 +4,20 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-12
+
+### Added
+
+- Let `run` join related takes automatically or assemble specific files and ranges in creator-selected order. Preview the edit and trace joined times to the originals.
+- Export playable join comparisons and original-sound edits. Apply optional sound overlaps and creator-selected detail shots at joins.
+- Choose a built-in voice and speaking style directly on `run`. Filter the voice catalog by gender.
+- Recommend a video approach and wording style from whole-video analysis. Play finished batch videos and inspect these decisions in `batch.html`.
+- Play originals from the catalog review and use existing job frames as posters in batch previews.
+
 ### Fixed
 
 - End editing-export audio exactly on the last picture frame so the exported movie keeps the timeline duration on every frame rate and FFmpeg build.
+- Honor the whole-video narration approach through drafting, compression and fallback. Give scenic and travel footage room to breathe and show the narration plan in script review.
 
 ## [0.9.0] - 2026-12-11
 

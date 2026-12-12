@@ -9,10 +9,10 @@
   "subjects": ["画面里的人、动物或主要物体"],
   "tracking": {{"target": "穿蓝色条纹袖的人", "anchor_frame": 1, "anchor_box": [120, 240, 220, 460], "observations": [{{"frame": 2, "state": "visible", "box": [140, 245, 240, 465]}}]}},
   "actions": [{{"from_frame": 1, "to_frame": 2, "subject": "穿蓝色条纹袖的人", "text": "人物把双手从栏杆上放下。"}}],
-  "details": ["稳定可见的位置、颜色和物件"],
+  "details": ["稳定可见的环境、光线、尺度、颜色或周围事物"],
   "frame_facts": [{{"from_frame": 2, "to_frame": 3, "text": "信封上能看到一枚红色邮票。"}}],
-  "mood": "",
-  "narration_hint": ""
+  "mood": "地点和光线带来的简短视觉氛围，或留空",
+  "narration_hint": "值得观众留意的具体画面细节，或留空"
 }}
 会在片段中变化的状态只写在 frame_facts，例如可能变化的数量、新出现的标记或开合状态。最多选两个有用的状态，且引用的两张图都能完整看清。状态晚些才出现时，引用靠后的两张图。只有一张图支持时省略该状态。不要在 summary、details、subjects 或 narration_hint 写入会变化的状态或精确数量。
 不要编造画面中不存在的人名、地名、品牌或事件。信息不足就写“未知”。

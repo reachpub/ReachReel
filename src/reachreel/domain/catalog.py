@@ -8,7 +8,8 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Any
 
 CATALOG_SCHEMA_VERSION = 1
@@ -237,6 +238,54 @@ def _capture_time(item: CatalogItem) -> datetime | None:
     except ValueError:
         return None
     return parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _share_subject(left: CatalogItem, right: CatalogItem) -> bool:
+    a, b = left.tier1_semantic, right.tier1_semantic
+    if a is None or b is None:
+        return False
+    previous, current = left.tier0_technical, right.tier0_technical
+    if ((previous.width > previous.height, previous.width < previous.height)
+            != (current.width > current.height, current.width < current.height)):
+        return False
+
+    def normalized(value: str) -> str:
+        return unicodedata.normalize("NFKC", value).strip().casefold()
+
+    common = {normalized(tag) for tag in a.tags} & {normalized(tag) for tag in b.tags}
+    common = {tag for tag in common if len(tag) >= 2}
+    title_a, title_b = normalized(a.title), normalized(b.title)
+    return len(common) >= 2 and any(tag in title_a and tag in title_b for tag in common)
+
+
+def continuous_takes(items: list[CatalogItem | None]) -> list[tuple[int, ...]]:
+    """Find closely timed, distinct clips about the same subject in one folder."""
+    folders: dict[PurePosixPath, list[tuple[datetime, int, CatalogItem]]] = {}
+    for index, item in enumerate(items):
+        if item is not None and (captured := _capture_time(item)) is not None:
+            folder = PurePosixPath(item.source.relative_path).parent
+            start = captured + timedelta(seconds=item.source.start_sec or 0)
+            folders.setdefault(folder, []).append((start, index, item))
+
+    groups: list[tuple[int, ...]] = []
+    for takes in folders.values():
+        takes.sort(key=lambda row: (row[0], row[1]))
+        group: list[tuple[datetime, int, CatalogItem]] = []
+        for start, index, item in takes:
+            if group:
+                previous_start, _, previous = group[-1]
+                gap = (start - previous_start).total_seconds() - previous.tier0_technical.duration
+                duplicate = item.tier0_technical.duplicate_group
+                if (len(group) == 3 or start <= previous_start or not -1.5 <= gap <= 12
+                        or any(peer.video_key == item.video_key or (
+                            duplicate and peer.tier0_technical.duplicate_group == duplicate
+                        ) or not _share_subject(peer, item) for _, _, peer in group)):
+                    groups.append(tuple(member for _, member, _ in group))
+                    group = []
+            group.append((start, index, item))
+        if group:
+            groups.append(tuple(member for _, member, _ in group))
+    return sorted((group for group in groups if len(group) >= 2), key=min)
 
 
 def _visual_bytes(item: CatalogItem) -> bytes:

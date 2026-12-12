@@ -90,6 +90,13 @@ QWEN3_EN_VOICES = [
     "Aiden",
 ]
 
+VOICE_DELIVERY_STYLES = {
+    "conversational": ("conversational", "casual", "natural", "friendly", "relaxed"),
+    "calm": ("calm", "gentle", "soft", "mellow", "warm", "steady", "measured"),
+    "documentary": ("documentary", "narrative", "storyteller", "measured", "steady"),
+    "energetic": ("energetic", "lively", "bright", "expressive", "sunny"),
+}
+
 # Concise voice traits for discovery (`reachreel voices` and `--json`).
 VOICE_METADATA: dict[str, dict[str, str]] = {
     # Kokoro zh-CN
@@ -135,9 +142,48 @@ def voice_metadata(name: str) -> dict[str, str]:
     if name in VOICE_METADATA:
         return dict(VOICE_METADATA[name])
     lower = name.lower()
+    for known, metadata in VOICE_METADATA.items():
+        if known.lower() == lower:
+            return dict(metadata)
     if len(lower) >= 3 and lower[2] == "_" and lower[1] in {"f", "m"}:
         return {"gender": "female" if lower[1] == "f" else "male", "tone": "built-in"}
     return {"gender": "unknown", "tone": "built-in"}
+
+
+def select_builtin_voice(settings: Settings, *, gender: str | None, style: str | None) -> str:
+    """Pick a language-compatible stock speaker using the same metadata as the voice catalog."""
+    profile = resolve_tts_language(tts_language=settings.tts_language, content_language=settings.content_language)
+    if settings.tts_engine == "kokoro":
+        names = {
+            "zh-CN": KOKORO_ZH_VOICES, "en-US": KOKORO_EN_US_VOICES, "en-GB": KOKORO_EN_GB_VOICES,
+        }.get(profile.tag, [])
+        default = profile.default_voice
+    elif settings.tts_engine == "qwen3" and not settings.tts_ref_audio:
+        names = {"zh": QWEN3_ZH_VOICES, "en": QWEN3_EN_VOICES}.get(profile.primary, [])
+        default = profile.default_qwen3_voice
+    else:
+        names, default = [], ""
+    candidates = [(name, voice_metadata(name)) for name in names]
+    matches = [(name, meta) for name, meta in candidates if not gender or meta["gender"] == gender]
+    if not matches:
+        raise ValueError(t("voices.no_matching_voice", engine=settings.tts_engine, language=profile.tag,
+                           gender=gender or t("voices.any_gender")))
+    keywords = VOICE_DELIVERY_STYLES.get(style or "", ())
+    ranked = sorted(matches, key=lambda row: (
+        next((i for i, word in enumerate(keywords) if word in row[1]["tone"]), len(keywords)),
+        row[0] != default,
+    ))
+    return ranked[0][0]
+
+
+def _mlx_audio_loader(install_hint: str):
+    try:
+        from mlx_audio.tts.utils import load_model
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(f"A voiceover dependency is missing ({exc.name}). Run: {install_hint}") from exc
+    except ImportError as exc:
+        raise RuntimeError(f"Could not initialize the MLX voiceover backend: {exc}") from exc
+    return load_model
 
 
 def _pack_whitespace_pieces(pieces: list[str], limit: int) -> list[str]:
@@ -398,12 +444,7 @@ class KokoroEngine:
     def _load(self):
         if self._model is not None:
             return self._model
-        try:
-            from mlx_audio.tts.utils import load_model
-        except ImportError as exc:
-            raise RuntimeError(
-                "mlx-audio is not installed. Run: uv pip install mlx-audio 'misaki[zh]'"
-            ) from exc
+        load_model = _mlx_audio_loader("uv pip install mlx-audio 'misaki[zh]'")
         LOG.info("Loading Kokoro model %s ...", self.settings.kokoro_model)
         resolved = local_hf_model(self.settings.kokoro_model)
         with contextlib.redirect_stdout(sys.stderr):
@@ -498,12 +539,7 @@ class Qwen3TTSEngine:
     def _load(self):
         if self._model is not None:
             return self._model
-        try:
-            from mlx_audio.tts.utils import load_model
-        except ImportError as exc:
-            raise RuntimeError(
-                "mlx-audio is not installed. Run: uv pip install 'mlx-audio>=0.6.7'"
-            ) from exc
+        load_model = _mlx_audio_loader("uv pip install 'mlx-audio>=0.6.7'")
         model_id = self.settings.resolved_qwen3_model()
         LOG.info("Loading Qwen3-TTS model %s ...", model_id)
         resolved = local_hf_model(model_id)

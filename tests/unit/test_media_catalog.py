@@ -353,6 +353,9 @@ class CatalogScanTests(unittest.TestCase):
         ids = re.findall(r'data-keep-clip value="([0-9a-f]+)"', page)
         self.assertEqual(len(ids), 2)
         self.assertIn("Copy production command", page)
+        self.assertIn("media-src file:", page)
+        self.assertIn('<video controls preload="none" playsinline poster="thumbs/', page)
+        self.assertIn(f'src="{(self.source / "beach.mp4").resolve().as_uri()}"', page)
         keep, remove = selection["selection"]["items"]
         (self.source / remove["relative_path"]).unlink()
 
