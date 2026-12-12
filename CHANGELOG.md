@@ -2,7 +2,19 @@
 
 # Changelog
 
-## [Unreleased]
+## [0.10.1] - 2026-12-12
+
+### Added
+
+- Let the installer take a custom FFmpeg source through `REACHREEL_FFMPEG_URL`; the pinned SHA-256 still decides whether the file is accepted.
+- Find the FFmpeg that the installer places in ReachReel's default binary search path.
+
+### Changed
+
+- Install the local toolchain without requiring Homebrew: uv manages Python 3.12, Ollama uses its official installer, and FFmpeg falls back to a checksum-verified build (GitHub first, then a mirror) when Homebrew is absent or cannot provide `ffmpeg-full`.
+- Check macOS 14 or newer and the available disk space before downloading models, retry interrupted downloads, and list any model that still needs `ollama pull` when the run ends.
+- Warn when an existing `reachreel` command points to another installation, and name the binary this run installed.
+- Point the `doctor` FFmpeg hints at rerunning the installer instead of Homebrew.
 
 ## [0.10.0] - 2026-12-12
 

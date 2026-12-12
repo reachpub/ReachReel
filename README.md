@@ -26,7 +26,7 @@ Give ReachReel a clip or a folder of footage. It can watch the footage, pick and
 
 ## Make your first video
 
-**1. Install.** You'll need an Apple silicon Mac with [Homebrew](https://brew.sh/). Open Terminal and paste this line. Choose your video language during installation. Select the English voice pack for English voiceover.
+**1. Install.** You'll need an Apple silicon Mac. Open Terminal and paste this one line — the installer downloads everything else it needs (FFmpeg, Python, Ollama and the local models) and only asks for your password when the Ollama app requires it. Choose your video language during installation. Select the English voice pack for English voiceover.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash

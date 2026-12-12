@@ -131,12 +131,18 @@ def run(
     return proc
 
 
+def _user_ffmpeg_bin(name: str) -> str:
+    """ReachReel's installer keeps verified FFmpeg binaries in the user's home."""
+    return str(Path.home() / ".local" / "share" / "reachreel" / "bin" / name)
+
+
 def find_ffmpeg() -> str | None:
     """Locate an installed ffmpeg binary, checking keg-only ffmpeg-full first."""
     candidates = [
         os.environ.get("FFMPEG_FULL"),
         "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
         "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
+        _user_ffmpeg_bin("ffmpeg"),
     ]
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
@@ -153,6 +159,7 @@ def find_ffprobe() -> str | None:
     candidates.extend([
         "/opt/homebrew/opt/ffmpeg-full/bin/ffprobe",
         "/usr/local/opt/ffmpeg-full/bin/ffprobe",
+        _user_ffmpeg_bin("ffprobe"),
     ])
     for candidate in candidates:
         if candidate and Path(candidate).is_file():
@@ -208,6 +215,7 @@ def ffmpeg_full() -> str | None:
         os.environ.get("FFMPEG_FULL"),
         "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
         "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
+        _user_ffmpeg_bin("ffmpeg"),
     ]
     for candidate in candidates:
         if candidate and Path(candidate).is_file() and "subtitles" in ffmpeg_filters(candidate):

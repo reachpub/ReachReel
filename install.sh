@@ -20,6 +20,13 @@ LINK_GLOBAL=""
 TOTAL_STEPS=7
 CURRENT_STEP=0
 
+UV_INSTALL_URL="https://astral.sh/uv/install.sh"
+OLLAMA_INSTALL_URL="https://ollama.com/install.sh"
+FFMPEG_STATIC_URL="https://github.com/aagedal/ffmpeg-apple-silicon/releases/download/v9.0.2-1/ffmpeg-9.0.2-full-macos-arm64.zip"
+# The checksum below makes every mirror safe: wrong bytes are rejected, not installed.
+FFMPEG_STATIC_MIRROR="https://ghfast.top/https://github.com/aagedal/ffmpeg-apple-silicon/releases/download/v9.0.2-1/ffmpeg-9.0.2-full-macos-arm64.zip"
+FFMPEG_STATIC_SHA256="004ed3719259c9ce973b82ae399ada187bba62b2eba0c09e7751524b15cbaec3"
+
 # ---------- terminal styling ----------
 
 if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
@@ -240,6 +247,225 @@ prompt_yes_no() {
   esac
 }
 
+# ---------- dependency helpers ----------
+
+available_gb() {
+  local kb
+  kb="$(df -Pk "$1" 2>/dev/null | awk 'NR==2 {print $4}')"
+  if [[ -z "$kb" ]]; then
+    printf '0'
+    return 0
+  fi
+  printf '%s' "$(( kb / 1024 / 1024 ))"
+}
+
+model_size_gb() {
+  case "$1" in
+    qwen3-vl:4b*) printf '4' ;;
+    qwen3-vl:8b*) printf '7' ;;
+    qwen3.5:9b*) printf '8' ;;
+    qwen3:30b*) printf '19' ;;
+    *) printf '8' ;;
+  esac
+}
+
+prepend_user_bin() {
+  case ":$PATH:" in
+    *":$HOME/.local/bin:"*) ;;
+    *) export PATH="$HOME/.local/bin:$PATH" ;;
+  esac
+}
+
+link_homebrew() {
+  if [[ -x "/opt/homebrew/bin/brew" ]]; then
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+  fi
+  if [[ -x "/usr/local/bin/brew" ]]; then
+    eval "$(/usr/local/bin/brew shellenv)"
+  fi
+}
+
+ensure_uv() {
+  prepend_user_bin
+  if command -v uv >/dev/null 2>&1; then
+    ok "$(msg "uv found: $(command -v uv)" "已检测到 uv：$(command -v uv)")"
+    return 0
+  fi
+  if (( DRY_RUN )); then
+    info "[dry-run] uv missing; would install it from https://astral.sh/uv"
+    return 0
+  fi
+  info "$(msg \
+    'Installing uv (downloads and manages Python 3.12; no administrator password needed)...' \
+    '正在安装 uv（用于下载和管理 Python 3.12，不需要管理员密码）...')"
+  if ! curl -LsSf "$UV_INSTALL_URL" | sh; then
+    fail "$(msg \
+      'Could not install uv. Check the network or proxy, then run this installer again.' \
+      'uv 安装失败。请检查网络或代理，然后重新运行安装器。')"
+  fi
+  prepend_user_bin
+  if ! command -v uv >/dev/null 2>&1; then
+    fail "$(msg \
+      'uv was installed but is not on PATH yet. Open a new Terminal window and run this installer again.' \
+      'uv 已安装，但尚未加入 PATH。请新开一个终端窗口后重新运行安装器。')"
+  fi
+  ok "$(msg "uv installed: $(command -v uv)" "uv 安装完成：$(command -v uv)")"
+}
+
+ffmpeg_has_subtitles() {
+  local binary="$1"
+  [[ -x "$binary" ]] || return 1
+  # No grep -q: it closes the pipe early and pipefail would report ffmpeg's SIGPIPE as failure.
+  "$binary" -hide_banner -filters 2>/dev/null | grep -E '^ *[A-Z.]+ +subtitles +' >/dev/null
+}
+
+ensure_ffmpeg() {
+  # Fixed user-level location so ReachReel can find the binaries regardless of --dir.
+  local tool_dir="$HOME/.local/share/reachreel"
+  local bundled="$tool_dir/bin/ffmpeg"
+  if ffmpeg_has_subtitles "$bundled" && [[ -x "$tool_dir/bin/ffprobe" ]]; then
+    ok "$(msg "FFmpeg (libass) ready: ${bundled}" "FFmpeg（含 libass 硬字幕）已就绪：${bundled}")"
+    return 0
+  fi
+  local candidate
+  for candidate in \
+    "${FFMPEG_FULL:-}" \
+    "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg" \
+    "/usr/local/opt/ffmpeg-full/bin/ffmpeg" \
+    "$(command -v ffmpeg 2>/dev/null || true)"; do
+    [[ -n "$candidate" ]] || continue
+    if ffmpeg_has_subtitles "$candidate" && [[ -x "$(dirname "$candidate")/ffprobe" ]]; then
+      ok "$(msg "FFmpeg (libass) ready: ${candidate}" "FFmpeg（含 libass 硬字幕）已就绪：${candidate}")"
+      return 0
+    fi
+  done
+  if (( DRY_RUN )); then
+    info "[dry-run] Install a checksum-verified FFmpeg build into ${tool_dir}/bin"
+    return 0
+  fi
+  # Homebrew is optional: use it only when the user already has it.
+  link_homebrew
+  if command -v brew >/dev/null 2>&1; then
+    local keg_ffmpeg="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+    if [[ ! -x "$keg_ffmpeg" ]]; then
+      keg_ffmpeg="/usr/local/opt/ffmpeg-full/bin/ffmpeg"
+    fi
+    if run_with_spinner "$(msg 'Installing ffmpeg-full via Homebrew (this may take a few minutes)' '正在通过 Homebrew 安装 ffmpeg-full（可能需要几分钟）')" \
+      brew install ffmpeg-full \
+      && ffmpeg_has_subtitles "$keg_ffmpeg" \
+      && [[ -x "$(dirname "$keg_ffmpeg")/ffprobe" ]]; then
+      return 0
+    fi
+    warn "$(msg \
+      'Homebrew could not provide ffmpeg-full; downloading the verified build instead.' \
+      'Homebrew 未能提供 ffmpeg-full，改用经过校验的构建。')"
+  fi
+  install_static_ffmpeg "$tool_dir"
+}
+
+install_static_ffmpeg() {
+  local tool_dir="$1"
+  info "$(msg 'Downloading a checksum-verified FFmpeg build (with libass)...' '正在下载经过校验的 FFmpeg（含 libass）...')"
+  local cache="$tool_dir/.cache"
+  local archive="$cache/ffmpeg-static.zip"
+  mkdir -p "$cache" "$tool_dir/bin"
+  local source downloaded=0 actual
+  for source in "${REACHREEL_FFMPEG_URL:-}" "$FFMPEG_STATIC_URL" "$FFMPEG_STATIC_MIRROR"; do
+    [[ -n "$source" ]] || continue
+    if ! curl -fL --retry 3 --progress-bar -o "$archive" "$source"; then
+      warn "$(msg "Could not download from ${source}" "无法从 ${source} 下载")"
+      continue
+    fi
+    actual="$(shasum -a 256 "$archive" | awk '{print $1}')"
+    if [[ "$actual" == "$FFMPEG_STATIC_SHA256" ]]; then
+      downloaded=1
+      break
+    fi
+    rm -f "$archive"
+    warn "$(msg \
+      "Checksum mismatch from ${source}; trying the next source." \
+      "${source} 的校验值不符，尝试下一个来源。")"
+  done
+  if (( downloaded == 0 )); then
+    fail "$(msg \
+      'Could not download a verified FFmpeg build. Check the network or proxy, then run this installer again.' \
+      '未能下载经过校验的 FFmpeg。请检查网络或代理，然后重新运行安装器。')"
+  fi
+  rm -rf "$cache/package"
+  unzip -q "$archive" -d "$cache/package" \
+    || fail "$(msg 'Could not unpack FFmpeg.' 'FFmpeg 解压失败。')"
+  local extracted
+  extracted="$(find "$cache/package" -maxdepth 1 -type d -name 'ffmpeg-*' | head -n 1 || true)"
+  if [[ -z "$extracted" ]]; then
+    extracted="$(dirname "$(find "$cache/package" -maxdepth 3 -type f -name ffmpeg | head -n 1 || true)")"
+  fi
+  if [[ -z "$extracted" || ! -x "$extracted/ffmpeg" || ! -x "$extracted/ffprobe" ]]; then
+    fail "$(msg 'The FFmpeg package is missing its binaries.' 'FFmpeg 压缩包中缺少可执行文件。')"
+  fi
+  cp "$extracted/ffmpeg" "$extracted/ffprobe" "$tool_dir/bin/"
+  chmod +x "$tool_dir/bin/ffmpeg" "$tool_dir/bin/ffprobe"
+  rm -rf "$cache/package" "$archive"
+  xattr -d com.apple.quarantine "$tool_dir/bin/ffmpeg" "$tool_dir/bin/ffprobe" 2>/dev/null || true
+  ok "$(msg "FFmpeg (libass) installed: ${tool_dir}/bin/ffmpeg" "FFmpeg（含 libass）安装完成：${tool_dir}/bin/ffmpeg")"
+}
+
+ensure_ollama() {
+  prepend_user_bin
+  if command -v ollama >/dev/null 2>&1; then
+    ok "$(msg "Ollama found: $(command -v ollama)" "已检测到 Ollama：$(command -v ollama)")"
+    return 0
+  fi
+  if (( DRY_RUN )); then
+    info "[dry-run] Ollama missing; would run the official installer from https://ollama.com"
+    return 0
+  fi
+  if ! prompt_yes_no "$(msg \
+    'Ollama runs the local models. Install it now? The installer may ask for your administrator password.' \
+    'Ollama 用于运行本地模型。现在安装吗？安装过程可能请求管理员密码。')" "y"; then
+    warn "$(msg \
+      'Skipping Ollama. Local analysis will not work until it is installed (https://ollama.com).' \
+      '已跳过 Ollama。安装之前无法进行本地分析（https://ollama.com）。')"
+    return 1
+  fi
+  info "$(msg 'Installing Ollama (official installer)...' '正在安装 Ollama（官方安装器）...')"
+  # The official installer needs the terminal for its sudo prompt, so it is not run behind the spinner.
+  if ! curl -fsSL "$OLLAMA_INSTALL_URL" | sh; then
+    fail "$(msg \
+      'Ollama installation did not finish. Install it from https://ollama.com, then run this installer again.' \
+      'Ollama 安装未完成。请从 https://ollama.com 安装后重新运行安装器。')"
+  fi
+  prepend_user_bin
+  if ! command -v ollama >/dev/null 2>&1; then
+    local app_cli="/Applications/Ollama.app/Contents/Resources/ollama"
+    if [[ -x "$app_cli" ]]; then
+      mkdir -p "$HOME/.local/bin"
+      ln -sf "$app_cli" "$HOME/.local/bin/ollama"
+      ok "$(msg "Linked the ollama command into ~/.local/bin" "已将 ollama 命令链接到 ~/.local/bin")"
+    else
+      fail "$(msg \
+        'Ollama was installed but its command is not available. Open the Ollama app once, then run this installer again.' \
+        'Ollama 已安装，但命令行不可用。请先打开一次 Ollama 应用，然后重新运行安装器。')"
+    fi
+  fi
+  ok "$(msg "Ollama installed: $(command -v ollama)" "Ollama 安装完成：$(command -v ollama)")"
+}
+
+pull_ollama_model() {
+  local model="$1"
+  local attempt=1
+  while (( attempt <= 3 )); do
+    if ollama pull "$model"; then
+      return 0
+    fi
+    warn "$(msg \
+      "Download interrupted (attempt ${attempt}/3); resuming ${model}..." \
+      "下载中断（第 ${attempt}/3 次），正在续传 ${model}...")"
+    sleep $(( attempt * 5 ))
+    attempt=$(( attempt + 1 ))
+  done
+  return 1
+}
+
 # ---------- argument parsing ----------
 
 usage() {
@@ -268,6 +494,10 @@ Options:
   -y, --yes                  Non-interactive mode using smart defaults
   --dry-run                  Preview every step without modifying the system
   -h, --help                 Show this help message
+
+Environment:
+  REACHREEL_FFMPEG_URL       Optional source for the verified FFmpeg build. The
+                             file must still match the pinned SHA-256.
 EOF
 }
 
@@ -369,6 +599,14 @@ main() {
     fail "$(msg \
       "ReachReel requires macOS on Apple Silicon (M1/M2/M3/M4). Detected: ${os_name}/${arch_name}." \
       "ReachReel 目前仅支持 Apple Silicon Mac（M1/M2/M3/M4）。当前环境：${os_name}/${arch_name}。")"
+  fi
+  local macos_version macos_major
+  macos_version="$(sw_vers -productVersion 2>/dev/null || echo 0)"
+  macos_major="${macos_version%%.*}"
+  if [[ "$macos_major" =~ ^[0-9]+$ ]] && (( macos_major < 14 )); then
+    fail "$(msg \
+      "Local models need macOS 14 (Sonoma) or newer. Detected macOS ${macos_version}." \
+      "本地模型需要 macOS 14（Sonoma）或更高版本。当前系统：macOS ${macos_version}。")"
   fi
   ram_bytes="$(sysctl -n hw.memsize 2>/dev/null || echo 0)"
   ram_gb=$(( ram_bytes / 1024 / 1024 / 1024 ))
@@ -504,66 +742,19 @@ else:
   fi
   ok "$(msg "Package environment: ${venv}" "软件虚拟环境：${venv}")"
 
-  # ---- Step 4: Homebrew & ffmpeg-full ----
-  step_header "Checking Homebrew & FFmpeg (with libass)" "检查 Homebrew 与 FFmpeg（含 libass 字幕引擎）"
+  # ---- Step 4: FFmpeg (with libass) ----
+  step_header "Preparing FFmpeg (with libass)" "准备 FFmpeg（含 libass 字幕引擎）"
 
-  if [[ -x "/opt/homebrew/bin/brew" ]] && ! command -v brew >/dev/null 2>&1; then
-    eval "$(/opt/homebrew/bin/brew shellenv)"
-  fi
-  if ! command -v brew >/dev/null 2>&1 && (( ! DRY_RUN )); then
-    fail "$(msg \
-      'Homebrew is required. Install it from https://brew.sh and run the ReachReel installer again' \
-      '未检测到 Homebrew。请先访问 https://brew.sh 安装 Homebrew，再运行 ReachReel 安装器')"
-  fi
-  if command -v brew >/dev/null 2>&1; then
-    ok "$(msg "Homebrew found: $(command -v brew)" "已检测到 Homebrew：$(command -v brew)")"
-  else
-    info "[dry-run] Homebrew required: https://brew.sh"
-  fi
-
-  local ffmpeg_full_bin="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
-  local ffmpeg_filters=""
-  if [[ -x "$ffmpeg_full_bin" ]]; then
-    ffmpeg_filters="$("$ffmpeg_full_bin" -hide_banner -filters 2>/dev/null || true)"
-  fi
-  if [[ -n "$ffmpeg_filters" && "$ffmpeg_filters" == *" subtitles "* ]]; then
-    ok "$(msg "ffmpeg-full (libass) ready: ${ffmpeg_full_bin}" "ffmpeg-full（含 libass 硬字幕）已就绪：${ffmpeg_full_bin}")"
-  else
-    run_with_spinner "$(msg 'Installing ffmpeg-full via Homebrew (this may take a few minutes)' '正在通过 Homebrew 安装 ffmpeg-full（首次编译/下载可能需要几分钟）')" \
-      brew install ffmpeg-full
-  fi
+  ensure_ffmpeg
 
   # ---- Step 5: Python 3.12 venv & ReachReel ----
   step_header "Setting up Python 3.12 environment & ReachReel" "配置 Python 3.12 虚拟环境并安装 ReachReel"
 
-  local py_bin=""
-  local use_uv=0
-  if command -v uv >/dev/null 2>&1; then
-    use_uv=1
-    ok "$(msg "Using uv for fast installation: $(command -v uv)" "检测到 uv，将加速依赖安装：$(command -v uv)")"
-  else
-    for cand in python3.12 python3.11 /opt/homebrew/bin/python3.12 /opt/homebrew/bin/python3.11; do
-      if command -v "$cand" >/dev/null 2>&1; then
-        py_bin="$(command -v "$cand")"
-        break
-      fi
-    done
-    if [[ -z "$py_bin" ]]; then
-      run_with_spinner "$(msg 'Installing Python 3.12 via Homebrew' '正在通过 Homebrew 安装 Python 3.12')" \
-        brew install python@3.12
-      py_bin="/opt/homebrew/bin/python3.12"
-    fi
-    ok "$(msg "Python found: ${py_bin}" "已检测到 Python：${py_bin}")"
-  fi
+  ensure_uv
 
   if [[ ! -d "$venv" ]]; then
-    if (( use_uv )); then
-      run_with_spinner "$(msg 'Creating a Python 3.12 virtual environment with uv' '正在使用 uv 创建 Python 3.12 虚拟环境')" \
-        uv venv --python 3.12 "$venv"
-    else
-      run_with_spinner "$(msg 'Creating a Python virtual environment' '正在创建 Python 虚拟环境')" \
-        "$py_bin" -m venv "$venv"
-    fi
+    run_with_spinner "$(msg 'Creating a Python 3.12 virtual environment with uv' '正在使用 uv 创建 Python 3.12 虚拟环境')" \
+      uv venv --python 3.12 "$venv"
     if (( ! DRY_RUN )); then
       touch "$managed_marker"
     fi
@@ -575,17 +766,8 @@ else:
   [[ "$INSTALL_TTS_EN" == "yes" ]] && pkg_spec="reachreel[tts-en]"
   local install_label
   install_label="$(msg "Installing ${pkg_spec} from PyPI" "正在从 PyPI 安装 ${pkg_spec}")"
-  if (( use_uv )); then
-    run_with_spinner "$install_label" \
-      uv --no-config pip install --python "$venv_python" --index-url https://pypi.org/simple --upgrade-package reachreel "$pkg_spec"
-  else
-    # uv creates environments without pip. Bootstrap it when switching to pip.
-    if (( DRY_RUN )) || ! "$venv_python" -I -m pip --version >/dev/null 2>&1; then
-      run_with_spinner "$(msg 'Preparing pip' '正在准备 pip')" "$venv_python" -I -m ensurepip --upgrade
-    fi
-    run_with_spinner "$install_label" \
-      "$venv_python" -I -m pip --isolated install --index-url https://pypi.org/simple --upgrade "$pkg_spec"
-  fi
+  run_with_spinner "$install_label" \
+    uv --no-config pip install --python "$venv_python" --index-url https://pypi.org/simple --upgrade-package reachreel "$pkg_spec"
 
   if [[ "$INSTALL_TTS_EN" == "yes" ]]; then
     if (( ! DRY_RUN )) && "$venv_python" -I -c "import spacy; spacy.load('en_core_web_sm')" 2>/dev/null; then
@@ -602,34 +784,44 @@ else:
   if (( SKIP_OLLAMA )); then
     warn "$(msg 'Skipping Ollama setup (--skip-ollama).' '已跳过 Ollama 配置（--skip-ollama）。')"
   else
-    if ! command -v ollama >/dev/null 2>&1; then
-      if prompt_yes_no "$(msg 'Ollama is not installed. Install it via Homebrew now?' '未检测到 Ollama，是否现在通过 Homebrew 安装？')" "y"; then
-        run_with_spinner "$(msg 'Installing Ollama via Homebrew' '正在通过 Homebrew 安装 Ollama')" \
-          brew install ollama
-      else
-        warn "$(msg 'Skipping Ollama installation; install it from https://ollama.com later.' '已跳过 Ollama 安装，稍后可前往 https://ollama.com 安装。')"
-      fi
-    else
-      ok "$(msg "Ollama found: $(command -v ollama)" "已检测到 Ollama：$(command -v ollama)")"
+    if ! ensure_ollama; then
+      info "$(msg 'Local analysis is unavailable until Ollama is installed.' '在安装 Ollama 之前，本地分析不可用。')"
     fi
 
     if (( DRY_RUN )) || command -v ollama >/dev/null 2>&1; then
-      if (( DRY_RUN )) || ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
-        if (( DRY_RUN )); then
-          info "[dry-run] Starting Ollama service (ollama serve)"
-        else
-          info "$(msg 'Starting Ollama background service...' '正在启动 Ollama 本地服务...')"
-          nohup ollama serve >/tmp/reachreel-ollama.log 2>&1 &
-          local waited=0
-          while ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; do
-            sleep 1
-            waited=$(( waited + 1 ))
-            if (( waited >= 15 )); then
-              warn "$(msg 'Ollama did not respond within 15s; please run `ollama serve` manually.' 'Ollama 15 秒内未响应，请手动运行 `ollama serve`。')"
-              break
-            fi
-          done
+      if (( DRY_RUN )); then
+        info "[dry-run] Start Ollama (the app starts itself after installation; otherwise ollama serve)"
+      elif ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; then
+        info "$(msg 'Starting the Ollama service...' '正在启动 Ollama 本地服务...')"
+        local registered=0
+        if command -v brew >/dev/null 2>&1 && brew services start ollama >/dev/null 2>&1; then
+          registered=1
+          ok "$(msg \
+            'Ollama registered as a background service; it starts again after a reboot.' \
+            'Ollama 已注册为后台服务，重启电脑后会自动运行。')"
+        elif [[ -d "/Applications/Ollama.app" ]] && open -a Ollama --args hidden >/dev/null 2>&1; then
+          registered=1
+          ok "$(msg \
+            'Started the Ollama app; it runs in the menu bar and starts again after you log in.' \
+            '已启动 Ollama 应用；它会常驻菜单栏，登录后自动运行。')"
         fi
+        if (( registered == 0 )); then
+          nohup ollama serve >/tmp/reachreel-ollama.log 2>&1 &
+          info "$(msg \
+            'Started Ollama for this session only. Open the Ollama app to keep it running after a restart.' \
+            '已临时启动 Ollama，本次可用；如需重启后自动运行，请打开 Ollama 应用。')"
+        fi
+        local waited=0
+        while ! curl -fsS http://127.0.0.1:11434/api/tags >/dev/null 2>&1; do
+          sleep 1
+          waited=$(( waited + 1 ))
+          if (( waited >= 30 )); then
+            warn "$(msg \
+              'Ollama did not respond within 30s. Run `ollama serve` in another Terminal, then run this installer again.' \
+              'Ollama 30 秒内未响应。请在另一个终端运行 `ollama serve`，然后重新运行安装器。')"
+            break
+          fi
+        done
       fi
 
       if [[ "$MODEL_PROFILE" == "skip" ]]; then
@@ -641,15 +833,37 @@ else:
         local installed_models
         installed_models="$(ollama list 2>/dev/null | awk '{print $1}' || true)"
         local model
+        local missing_models=()
         for model in "$vlm_model" "$llm_model"; do
           if printf "%s\n" "$installed_models" | grep -Fx "$model" >/dev/null 2>&1; then
             ok "$(msg "Model already present: ${model}" "模型已存在：${model}")"
           else
+            local need free
+            need="$(model_size_gb "$model")"
+            free="$(available_gb "$HOME")"
+            if (( need + 2 > free )); then
+              warn "$(msg \
+                "Not enough disk space for ${model}: about ${need} GB needed, ${free} GB available." \
+                "磁盘空间不足以安装 ${model}：需要约 ${need} GB，当前可用 ${free} GB。")"
+              missing_models+=("$model")
+              continue
+            fi
             info "$(msg "Pulling model ${model} (streaming live download progress)..." "正在下载模型 ${model}（下方显示实时进度）...")"
-            ollama pull "$model"
-            ok "$(msg "Model ready: ${model}" "模型下载完成：${model}")"
+            if pull_ollama_model "$model"; then
+              ok "$(msg "Model ready: ${model}" "模型下载完成：${model}")"
+            else
+              missing_models+=("$model")
+            fi
           fi
         done
+        if (( ${#missing_models[@]} )); then
+          warn "$(msg \
+            "Some models were not installed. Retry later with:" \
+            "部分模型未能安装。之后可手动重试：")"
+          for model in "${missing_models[@]}"; do
+            warn "  ollama pull ${model}"
+          done
+        fi
       fi
     fi
   fi
@@ -719,7 +933,9 @@ PYTHON
     if [[ -L "$global_bin" && "$global_bin" -ef "$reachreel_bin" ]]; then
       ok "$(msg "Command already linked: ${global_bin}" "命令链接已存在：${global_bin}")"
     elif [[ -e "$global_bin" || -L "$global_bin" ]]; then
-      warn "$(msg "Keeping the existing command at ${global_bin}. Use ${reachreel_bin} for this installation." "已保留 ${global_bin} 中的现有命令。本次安装请使用 ${reachreel_bin}。")"
+      warn "$(msg \
+        "Typing 'reachreel' still runs the existing command at ${global_bin}. Run ${reachreel_bin} to use this installation." \
+        "在终端输入 'reachreel' 仍会运行 ${global_bin} 中的旧命令。要使用本次安装，请运行 ${reachreel_bin}。")"
     else
       run_with_spinner "$(msg 'Preparing ~/.local/bin' '正在准备 ~/.local/bin')" mkdir -p "${global_bin%/*}"
       run_with_spinner "$(msg 'Linking the reachreel command' '正在链接 reachreel 命令')" ln -s "$reachreel_bin" "$global_bin"

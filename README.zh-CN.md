@@ -26,7 +26,7 @@
 
 ## 做出第一条视频
 
-**1. 安装。** 需要一台 Apple 芯片 Mac 和 [Homebrew](https://brew.sh/)。打开「终端」，粘贴并运行下面这行。安装时可选择成片语言，要做英文配音就选装英文配音包。
+**1. 安装。** 只需要一台 Apple 芯片 Mac。打开「终端」，粘贴并运行下面这行——FFmpeg、Python、Ollama 和本地模型都由安装器自动下载；只有安装 Ollama 应用时才可能要求输入密码。安装时可选择成片语言，要做英文配音就选装英文配音包。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash

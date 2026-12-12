@@ -3646,7 +3646,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
         "ffmpeg",
         ffmpeg_path or t("doctor.missing"),
         bool(ffmpeg_path),
-        hint="brew install ffmpeg-full",
+        hint="rerun install.sh",
     )
     ffprobe_path = find_ffprobe()
     add(
@@ -3654,7 +3654,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
         "ffprobe",
         ffprobe_path or t("doctor.missing"),
         bool(ffprobe_path),
-        hint="brew install ffmpeg-full",
+        hint="rerun install.sh",
     )
     full = ffmpeg_full()
     add(
@@ -3662,7 +3662,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
         t("doctor.ffmpeg_full"),
         full or t("doctor.ffmpeg_full_missing"),
         bool(full),
-        hint="brew install ffmpeg-full",
+        hint="rerun install.sh",
     )
     try:
         from ..core.util import ffmpeg_filters
@@ -3674,7 +3674,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
                 t("doctor.filter", name=name),
                 t("doctor.present") if name in filters else t("doctor.missing"),
                 name in filters,
-                hint="brew install ffmpeg-full",
+                hint="rerun install.sh",
             )
     except Exception as exc:  # noqa: BLE001
         add("filter_check", t("doctor.filter_check"), str(exc), False)

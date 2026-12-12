@@ -2,7 +2,19 @@
 
 # 变更记录
 
-## [Unreleased]
+## [0.10.1] - 2026-12-12
+
+### 新增
+
+- 安装器可通过 `REACHREEL_FFMPEG_URL` 指定 FFmpeg 下载来源；文件是否可用仍由固定的 SHA-256 决定。
+- ReachReel 的默认查找路径现在会包含安装器放置的 FFmpeg。
+
+### 变更
+
+- 安装器不再要求预装 Homebrew：由 uv 管理 Python 3.12，Ollama 改用官方安装器；缺少 Homebrew 或 Homebrew 无法提供 `ffmpeg-full` 时，改用经过校验的 FFmpeg 构建（先 GitHub，再镜像）。
+- 下载模型前检查 macOS 14 及以上版本与可用磁盘空间；下载中断会重试，结束时列出仍需执行 `ollama pull` 的模型。
+- 当已有的 `reachreel` 命令指向其他安装时给出提示，并说明本次安装所用的可执行文件。
+- `doctor` 的 FFmpeg 提示改为重新运行安装器，不再提示 Homebrew。
 
 ## [0.10.0] - 2026-12-12
 

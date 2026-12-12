@@ -111,6 +111,34 @@ class BinaryDiscoveryAndAlignmentTests(unittest.TestCase):
                 self.assertEqual(find_ffmpeg(), str(fake_ffmpeg))
                 self.assertEqual(find_ffprobe(), str(fake_ffprobe))
 
+    def test_find_ffmpeg_from_installer_bin(self) -> None:
+        real_is_file = Path.is_file
+        brew_paths = {
+            "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg",
+            "/opt/homebrew/opt/ffmpeg-full/bin/ffprobe",
+            "/usr/local/opt/ffmpeg-full/bin/ffmpeg",
+            "/usr/local/opt/ffmpeg-full/bin/ffprobe",
+        }
+
+        def is_file(path: Path) -> bool:
+            return False if str(path) in brew_paths else real_is_file(path)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / ".local" / "share" / "reachreel" / "bin"
+            bindir.mkdir(parents=True)
+            fake_ffmpeg = bindir / "ffmpeg"
+            fake_ffprobe = bindir / "ffprobe"
+            fake_ffmpeg.write_text("#!/bin/sh\n", encoding="utf-8")
+            fake_ffprobe.write_text("#!/bin/sh\n", encoding="utf-8")
+            with (
+                patch.dict("os.environ", {}, clear=True),
+                patch("pathlib.Path.home", return_value=Path(tmp)),
+                patch("pathlib.Path.is_file", is_file),
+                patch("shutil.which", return_value=None),
+            ):
+                self.assertEqual(find_ffmpeg(), str(fake_ffmpeg))
+                self.assertEqual(find_ffprobe(), str(fake_ffprobe))
+
     def test_doctor_report_includes_fix_hints_on_missing_items(self) -> None:
         settings = Settings()
         with (
@@ -123,8 +151,8 @@ class BinaryDiscoveryAndAlignmentTests(unittest.TestCase):
             report = doctor_report(settings)
         self.assertFalse(report["ok"])
         by_id = {c["id"]: c for c in report["checks"]}
-        self.assertEqual(by_id["ffmpeg"]["hint"], "brew install ffmpeg-full")
-        self.assertEqual(by_id["ffprobe"]["hint"], "brew install ffmpeg-full")
+        self.assertEqual(by_id["ffmpeg"]["hint"], "rerun install.sh")
+        self.assertEqual(by_id["ffprobe"]["hint"], "rerun install.sh")
         self.assertEqual(by_id["ollama"]["hint"], "ollama serve")
 
     def test_display_width_and_pad_display_handle_cjk(self) -> None:

@@ -53,7 +53,7 @@
 
 ## 3. 安装
 
-在装有 Homebrew 的 Apple 芯片 Mac 上，从任意目录运行安装器。
+在 Apple 芯片 Mac 上，从任意目录运行安装器。FFmpeg、Python、Ollama 和所选模型均由安装器自动安装。
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash

@@ -53,7 +53,7 @@ Intel Macs are **not supported**. `mlx-audio` / `mlx-whisper` publish no x86_64 
 
 ## 3. Installation
 
-On a Mac with Apple silicon and Homebrew, run the installer from any folder.
+On a Mac with Apple silicon, run the installer from any folder. It installs FFmpeg, Python, Ollama and the selected models itself.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh | bash
