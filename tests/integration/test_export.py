@@ -112,7 +112,7 @@ class EditExportTest(unittest.TestCase):
                     if extension == "mov":
                         (workdir / "mix.wav").unlink()
                     out = workdir / folder
-                    options = [] if extension == "mp4" else ["--video-format", "mov", "--output-dir", out]
+                    options = ["--format", "json"] if extension == "mp4" else ["--video-format", "mov", "--output-dir", out, "--format", "json"]
                     result = run([*cli, *options], timeout=30, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(Path(json.loads(result.stdout)["output"]), out)

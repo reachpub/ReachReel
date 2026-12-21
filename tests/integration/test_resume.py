@@ -721,7 +721,7 @@ class ResumeTest(unittest.TestCase):
 
         work_root = self.job.parent / "contract"
         preview_file = self.job.parent / "approved-preview.json"
-        discovered = {item["id"] for item in json.loads(self.cli("inspect", "list", "--format", "json"))}
+        discovered = {item["command"] for item in json.loads(self.cli("inspect", "list", "--format", "json"))}
         for cap in ("analyze", "evidence", "suggest-cuts", "edit", "script", "make", "check-video", "undo"):
             self.assertIn(cap, discovered)
         steps = {
@@ -1376,7 +1376,10 @@ class ResumeTest(unittest.TestCase):
         self.assertTrue(all(call.args[0].model == "changed" for call in self.analyze_scene.call_args_list))
 
     def test_resume_from_script_to_quality_check(self) -> None:
-        self.assertEqual(Path(json.loads(self.start_script("--only", "analyze,script"))["output"]), self.job / "script.json")
+        self.assertEqual(
+            Path(json.loads(self.start_script("--only", "analyze,script", "--format", "json"))["output"]),
+            self.job / "script.json",
+        )
         self.assertTrue((self.job / "script.json").is_file())
         self.assertTrue((self.job / "script.md").is_file())
         manifest = read_json(self.job / "manifest.json")
@@ -1387,7 +1390,7 @@ class ResumeTest(unittest.TestCase):
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
         self.cli("mix", self.job, "--no-bgm")
-        render_res = json.loads(self.cli("render", self.job, "--subtitle-mode", "selectable"))
+        render_res = json.loads(self.cli("render", self.job, "--subtitle-mode", "selectable", "--format", "json"))
         self.assertEqual((Path(render_res["output"]), render_res["burned_subtitles"]), (final, False))
         self.cli("check-video", self.job)
 
@@ -1402,25 +1405,25 @@ class ResumeTest(unittest.TestCase):
 
         result = json.loads(self.job_cli(
             "make", self.source, self.job, "--only", "render",
-            "--height", "120", "--subtitle-mode", "selectable",
+            "--height", "120", "--subtitle-mode", "selectable", "--format", "json",
         ))
         self.assertEqual(Path(result["output"]), final)
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(manifest["render_settings"]["output_height"], 120)
         self.assertNotIn("qa", manifest)
 
-        result = json.loads(self.job_cli("make", self.source, self.job, "--only", "check-video"))
+        result = json.loads(self.job_cli("make", self.source, self.job, "--only", "check-video", "--format", "json"))
         self.assertEqual(Path(result["output"]), qa)
         self.assertEqual(read_json(qa)["summary"]["fail"], 0)
 
     def test_analyze_hands_off_to_script(self) -> None:
         self.assertEqual(
-            Path(json.loads(self.job_cli("analyze", self.source, self.job))["output"]),
+            Path(json.loads(self.job_cli("analyze", self.source, self.job, "--format", "json"))["output"]),
             self.job / "scenes.json",
         )
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(Path(manifest["video"]["path"]), self.source)
-        self.assertEqual(Path(json.loads(self.cli("script", self.job))["output"]), self.job / "script.json")
+        self.assertEqual(Path(json.loads(self.cli("script", self.job, "--format", "json"))["output"]), self.job / "script.json")
         self.assertTrue((self.job / "script.json").is_file())
 
     def test_shared_language_keeps_voiceover_linked_to_the_saved_script(self) -> None:
