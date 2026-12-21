@@ -154,9 +154,9 @@ The official 0.7.0 release already uses the platform settings file and `data_roo
 3. Run `status` and preview the working copy. A job without `profile.json` needs whole-video analysis, and the preview lists subsequent pending stages. Save a separate copy of any hand-edited `script.json` before continuing. Stop and keep both copies if the paths, music, or planned stages differ from your expectations, or if the edited script changes during the run.
 
 ```bash
-reachreel status "/path/to/job-copy" --json
-reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --dry-run --json
-reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --json
+reachreel status "/path/to/job-copy" --format json
+reachreel plan "/path/to/job-copy" --config "/path/to/converted.toml" --format json
+reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --format json
 ```
 
 Use the checked settings copy for early source installations or when the saved music has moved. A job with a valid saved absolute music path can continue with plain `reachreel make`. Check the preview to confirm which track will be used. After the run, check the music, edited script, output location, and `qa.json`. To roll back, use the old installation with a copy of the pre-upgrade backup. Check that it can still read the source and music and pass the backed-up settings explicitly when continuing.
@@ -233,7 +233,7 @@ reachreel make video.mp4 --background-music ~/reach-workspace/reachreel/inputs/b
 To make a video without background music, run this command.
 
 ```bash
-reachreel make video.mp4 --no-background-music
+reachreel make video.mp4 --no-bgm
 ```
 
 Use `--background-music-dir` to choose a folder of tracks. See the [background music guide](BGM.md) for volume and fade-out settings.
@@ -285,10 +285,10 @@ Use `--language en` for English or `--language zh` for Chinese. The interface an
 reachreel make video.mp4 --language en
 ```
 
-Use `--ui-language` for the interface, `--content-language` for the script and subtitles, or `--voice-language` for the voiceover. Each option overrides just that setting, regardless of its position in the command. Here are a Chinese interface with an English video, and an English video with a British voiceover.
+Use `--ui-language` on the root `reachreel` command for the interface, `--content-language` for the script and subtitles, or `--voice-language` for the voiceover. Here are a Chinese interface with an English video, and an English video with a British voiceover.
 
 ```bash
-reachreel make video.mp4 --language en --ui-language zh
+reachreel --ui-language zh make video.mp4 --language en
 reachreel make video.mp4 --language en --voice-language en-GB
 ```
 
@@ -314,10 +314,10 @@ reachreel run "$HOME/Movies/videos" --language zh --voice-engine kokoro \
   --voice-gender male --voice-style conversational
 ```
 
-To keep the sample as a WAV file, add `--output-file`. Add `--no-play` to save it without automatically playing it.
+To keep the sample as a WAV file, add `--output-path`. Add `--no-play` to save it without automatically playing it.
 
 ```bash
-reachreel voices --preview zf_xiaoxiao --output-file voice-sample.wav --no-play
+reachreel voices --preview zf_xiaoxiao --output-path voice-sample.wav --no-play
 ```
 
 Kokoro is the default voice engine. For Qwen3 voices such as `Serena`, choose `--voice-engine qwen3`. Pick a voice that matches both the engine and the voiceover language.
@@ -406,7 +406,7 @@ reachreel make <source> [options]
 | `--background-music FILE` | Random | Use this audio file as background music |
 | `--background-music-dir DIR` | `~/reach-workspace/reachreel/inputs/bgm` | Choose background music from this folder |
 | `--background-music-fade-out SECONDS` | `2.0` | Fade out the background music over the final seconds |
-| `--no-background-music` | Off | Leave background music out of the video |
+| `--no-bgm` | Off | Leave background music out of the video |
 | `--voice NAME` | Follows language and voice engine | Choose who reads the narration. List voices with `reachreel voices` and listen with `reachreel voices --preview NAME` |
 | `--voice-engine ENGINE` | `kokoro` | Choose how to generate voiceover. Use `qwen3` for Qwen3 voices or `say` for macOS testing |
 | `--voice-speed X` | `1.0` | Base speech rate. Use a lower value to slow down or a higher value to speed up |
@@ -441,9 +441,9 @@ reachreel make <source> [options]
 | `--skip-video-check` | Off | Skip the finished video check |
 | `--fail-on-warning` | Off | Return exit code 1 if the video check reports a warning |
 | `--only STAGES` | All | Run only the specified stages, comma-separated, e.g. `analyze,script` (single video or job folder only) |
-| `--dry-run` | Off | Only print the stages that would run and their cache status; do not call models or write files |
+| `plan` / `batch-plan` | — | Dedicated read-only preview commands: print the stages and cache status without calling models or writing files |
 | `--review-script` | Off | Stop after the script stage and write `script.md` for review (single video or job folder only) |
-| `--json` | Off | Print a machine-readable JSON plan (`--dry-run`) or execution summary (including `workdir`, artifacts, QA report, and `next_command`) to stdout |
+| `--format json` | `text` | Print a machine-readable JSON plan (`plan` / `batch-plan`) or execution summary (including `workdir`, artifacts, QA report, and `next_command`) to stdout |
 | `--rebuild` | Off | Regenerate the selected stages and bypass work directory and shared cache reads (single video or job folder only) |
 | `--redo-scenes-and-script` | Off | Detect scenes and write the script again. Cached analysis and voiceover can still be reused (single video or job folder only) |
 | `--verbose` | Off | Debug logging |
@@ -463,15 +463,15 @@ Option scope:
 
 Repeating `make` with the same original and production settings reuses the job. Pass the existing job folder directly after editing the script or to continue a job made earlier. `make` runs only the missing or stale stages. In the examples below, `output/xxx` stands for an existing job folder.
 
-While a command runs, progress appears on stderr. `scan` shows the current relative video path, the number of files processed out of the phase total, and the number of failed files when there are failures. File identification and technical inspection count discovered videos. Content analysis counts videos with catalog entries, even when a video is split into several clips. While grouping duplicate videos, `scan` shows the phase and elapsed time. Single-video jobs show the source path and stage. Analysis and voiceover show scene and segment counts, including reused results. Analysis counts partial scenes separately from failed scenes. Rendering reports input preparation and validation before showing the encoded percentage. It reaches 100% once the finished video is saved. During a long step with no status changes, the CLI repeats the current status and elapsed time about every 15 seconds. `--quiet` and `--json` hide routine progress.
+While a command runs, progress appears on stderr. `scan` shows the current relative video path, the number of files processed out of the phase total, and the number of failed files when there are failures. File identification and technical inspection count discovered videos. Content analysis counts videos with catalog entries, even when a video is split into several clips. While grouping duplicate videos, `scan` shows the phase and elapsed time. Single-video jobs show the source path and stage. Analysis and voiceover show scene and segment counts, including reused results. Analysis counts partial scenes separately from failed scenes. Rendering reports input preparation and validation before showing the encoded percentage. It reaches 100% once the finished video is saved. During a long step with no status changes, the CLI repeats the current status and elapsed time about every 15 seconds. `--quiet` and `--format json` hide routine progress.
 
-**Migrating old commands.** `make`, `analyze`, and `scan` removed `--out`. `make` and `analyze` also removed the deprecated `--workdir` alias. For a new job, pass its parent with `--workspace` and read `workdir` from the actual command’s `--json` result. To rerun, pass the existing directory from the old `--out` or `--workdir` as the positional argument.
+**Migrating old commands.** `make`, `analyze`, and `scan` removed `--out`. `make` and `analyze` also removed the deprecated `--workdir` alias. For a new job, pass its parent with `--workspace` and read `workdir` from the actual command’s `--format json` result. To rerun, pass the existing directory from the old `--out` or `--workdir` as the positional argument.
 
 Common patterns:
 
 ```bash
 # First confirm which stages would run
-reachreel make output/xxx --only analyze,script --dry-run
+reachreel plan output/xxx --only analyze,script
 
 # Redo the analysis and the script only, without re-voicing
 reachreel make output/xxx --only analyze,script
@@ -480,7 +480,7 @@ reachreel make output/xxx --only analyze,script
 reachreel make output/xxx --only subtitle,mix,render
 
 # Generate the script, review script.md, then continue in one command
-reachreel make video.mp4 --workspace output --review-script --json
+reachreel make video.mp4 --workspace output --review-script --format json
 # Use the returned workdir in place of output/xxx after editing script.json.
 reachreel make output/xxx
 
@@ -502,12 +502,12 @@ reachreel analyze video.mp4 --workspace output
 
 The whole-video pass is what keeps narration from turning into a shot-by-shot description. It decides the genre, the intended viewer, the mood, and the narration approach: step-by-step action, observation, story, explanation, or no narration at all. `script.json` records the answer under `video_profile`, and every narration line follows it. If the judgement is wrong, edit `profile.json` and run `reachreel make <workdir> --only script` again; the script is rewritten because the profile changed. Pass `--video-context "..."` to give the model background it cannot see.
 
-The work directory's `manifest.json` saves the latest successful analysis time in `analysis_elapsed_seconds`, covering both passes. With `--json`, the command also returns that value as `elapsed_seconds` and the saved whole-video analysis path as `profile`. It includes time spent checking or reusing cached results. Generating `--suggest-cuts` suggestions is a separate step.
+The work directory's `manifest.json` saves the latest successful analysis time in `analysis_elapsed_seconds`, covering both passes. With `--format json`, the command also returns that value as `elapsed_seconds` and the saved whole-video analysis path as `profile`. It includes time spent checking or reusing cached results. Generating `--suggest-cuts` suggestions is a separate step.
 
 Use the directory containing `scenes.json` and a scene ID to export the original frames behind the analysis. Replace `output/analysis` with the directory reported by `analyze`.
 
 ```bash
-reachreel evidence output/analysis --scene 1 --json
+reachreel evidence output/analysis --scene 1 --format json
 ```
 
 Open the images listed in the JSON report and use the original timecodes to find the same moments in the source video. Compare the pictures with the action description before using it in a script or a cut. Exporting evidence reuses the saved analysis without calling a model. [Scene analysis and evidence fields](VIDEO_ANALYSIS_AND_CUTTING.md#scene-evidence-fields)
@@ -524,17 +524,17 @@ Good for:
 #### Calling analysis from an agent
 
 ```bash
-reachreel contract --json
-reachreel contract --command edit --json
+reachreel inspect list --format json
+reachreel inspect describe reel.editing.edit --format json
 ```
 
-The first command lists the installed CLI commands and their JSON flags. `workflows.analyze_and_deliver` provides ordered steps, argument templates, and the result fields to read. Replace each `<placeholder>` with one argument value. For `analyze`, supply the parent directory as `<workspace>`. Use the returned `workdir` for `<workdir>` in all later steps. The second command reports the selected command's positional arguments, flags, choices, and repeatable entries. A nested command such as `cache info` takes one quoted name.
+The first command lists all registered CLI capabilities and metadata. The second command returns the JSON Schema for inputs and outputs, annotations, and examples of a single capability (use `reachreel inspect validate <capability_id>` to validate an input payload before running it).
 
-Generate the script before saving a cut preview so its revision is part of the selection check. Use IDs from `cut_suggestions` to preview or accept a selection. The suggestion and selection preview steps leave the work directory untouched. Accepting a selection saves it. With no selected IDs, continue directly to `make`. The recipe runs `check-video --fail-on-warning` after rendering. Check the process exit code and the QA result at `summary.exit_code`.
+Generate the script before saving a cut preview so its revision is part of the selection check. Use IDs from `cut_suggestions` to preview or accept a selection. The `suggest-cuts` and `edit --preview` steps leave the work directory untouched. Accepting a selection saves it. With no selected IDs, continue directly to `make`. Check the process exit code and the QA result at `summary.exit_code`.
 
 #### Install the agent workflow
 
-The [ReachReel skill](https://github.com/reachpub/ReachReel/blob/main/skills/reachreel/SKILL.md) covers environment checks, script review, resuming jobs, and quality checks. When connecting an agent, first check that it can run `reachreel doctor --json`. From the repository root, link the skill for the tool you use.
+The [ReachReel skill](https://github.com/reachpub/ReachReel/blob/main/skills/reachreel/SKILL.md) covers environment checks, script review, resuming jobs, and quality checks. When connecting an agent, first check that it can run `reachreel doctor --format json`. From the repository root, link the skill for the tool you use.
 
 Codex
 
@@ -578,10 +578,10 @@ Checks the environment:
 
 ```bash
 reachreel doctor
-reachreel doctor --json
+reachreel doctor --format json
 ```
 
-`--json` prints a machine-readable report: `{"ok": true, "checks": [{"id", "label", "value", "status", "required", "ok"}]}`.
+`--format json` prints a machine-readable report: `{"ok": true, "checks": [{"id", "label", "value", "status", "required", "ok"}]}`.
 
 Checks:
 
@@ -609,7 +609,7 @@ reachreel config edit                      # open the file in $EDITOR
 reachreel config init --data-dir ~/reels   # create it (same starter install.sh writes)
 ```
 
-`config set` checks the key and the value before writing, keeps your comments and every other key intact, and prints the value that is actually in effect. `config list --json` and `config get --json` are there for scripts.
+`config set` checks the key and the value before writing, keeps your comments and every other key intact, and prints the value that is actually in effect. `config list --format json` and `config get --format json` are there for scripts.
 
 ### 7.5 Stage commands
 
@@ -626,7 +626,7 @@ reachreel subtitle output/xxx --subtitle-timing segments
 
 # Redo mixing only. An automatic pick can be reused from the same directory.
 reachreel mix output/xxx
-reachreel mix output/xxx --no-background-music
+reachreel mix output/xxx --no-bgm
 reachreel mix output/xxx --background-music inputs/bgm/another.mp3
 
 # Re-render only
@@ -647,7 +647,7 @@ Use `reachreel check-video` with your job folder to check the picture, sound, an
 ```bash
 reachreel check-video output/my-job
 reachreel check-video output/my-job --fail-on-warning
-reachreel check-video output/my-job --json
+reachreel check-video output/my-job --format json
 reachreel check-video output/my-job --config config.toml
 ```
 
@@ -684,7 +684,7 @@ Export the BGM license list for a work directory:
 
 ```bash
 reachreel licenses output/xxx
-reachreel licenses output/xxx --output-file /tmp/licenses.md
+reachreel licenses output/xxx --output-path /tmp/licenses.md
 ```
 
 The command reads `bgm_metadata` from `manifest.json` (populated from `inputs/bgm/manifest.json` during `mix`) and writes `licenses.md`. If the work directory was mixed before the catalog existed, run `reachreel mix output/xxx` again first.
@@ -695,11 +695,11 @@ The shared cache lives in the platform cache directory (`~/Library/Caches/reachr
 
 ```bash
 reachreel cache info
-reachreel cache clean --dry-run
+reachreel cache clean --preview
 reachreel cache clean --yes
 ```
 
-`cache info` prints the location, file count, and size. `cache clean` refuses to delete without `--yes`; `--dry-run` only reports what would be removed.
+`cache info` prints the location, file count, and size. `cache clean` refuses to delete without `--yes`; `--preview` only reports what would be removed.
 
 Disable the shared cache for one run with the global flag before the subcommand:
 
@@ -714,10 +714,10 @@ Inspect an existing work directory to see which stages are `ok`, `stale` (inputs
 
 ```bash
 reachreel status output/xxx
-reachreel status output/xxx --json
+reachreel status output/xxx --format json
 ```
 
-`--json` emits a machine-readable report containing `complete`, `video`, `settings`, `script_edited`, `stages`, `artifacts`, `quality_flags`, `qa`, `next_stage`, and `next_command`. This is useful for scripting and AI coding agents resuming or troubleshooting an existing job.
+`--format json` emits a machine-readable report containing `complete`, `video`, `settings`, `script_edited`, `stages`, `artifacts`, `quality_flags`, `qa`, `next_stage`, and `next_command`. This is useful for scripting and AI coding agents resuming or troubleshooting an existing job.
 
 ---
 
@@ -746,11 +746,11 @@ Open `review.html` in the catalog directory to play available originals and comp
 | `--long-clip-split-seconds N` | Optionally index scenes inside clips longer than `N` seconds. The default is one entry per video |
 | `--content-language zh\|en`, `--vision-model MODEL` | Choose the semantic description language and Ollama model |
 | `--refresh` | Refresh cached analysis while preserving `user_curation` in `catalog.json` |
-| `-y`, `-q`, `--json` | Skip confirmation, hide routine logs, or return paths, counts, and timings as JSON, respectively |
+| `-q`, `--format json` | Hide routine logs or return paths, counts, and timings as JSON |
 
 Open the catalog's `catalog.json` to see the latest scan timings in seconds. In `summary`, `video_elapsed_seconds` lists the time spent on each source video by its relative path, and `elapsed_seconds` gives the batch total. The total includes directory discovery and shared scan work. It ends before ReachReel saves `catalog.json` and `review.html` and excludes time spent waiting for confirmation. Each rescan records the actual time for that run, including cache lookups.
 
-Read `catalog_dir` from the `--json` result in scan scripts. Existing custom catalogs still work with `pick`. To rescan and preserve curation, move the whole catalog into `DIR/catalogs/<source_name>/` and rescan with `scan --workspace DIR`.
+Read `catalog_dir` from the `--format json` result in scan scripts. Existing custom catalogs still work with `pick`. To rescan and preserve curation, move the whole catalog into `DIR/catalogs/<source_name>/` and rescan with `scan --workspace DIR`.
 
 For a catalog stored with your footage, use `reachreel scan ./Trip --workspace ./Trip`. It creates `./Trip/catalogs/Trip/`. To migrate from `--in-place` and keep your curation, move the existing `./Trip/.reachreel/` directory to `./Trip/catalogs/Trip/` before rescanning.
 
@@ -758,13 +758,13 @@ For a catalog stored with your footage, use `reachreel scan ./Trip --workspace .
 
 ### 7.11 `reachreel pick`
 
-Query a saved catalog even after disconnecting the source drive. Open the `review.html` path printed by `pick` to see each saved selection and the reasons beside its thumbnails. Use `--name` to keep multiple selections. For scripts, `--json` returns the saved selection path in `output`.
+Query a saved catalog even after disconnecting the source drive. Open the `review.html` path printed by `pick` to see each saved selection and the reasons beside its thumbnails. Use `--name` to keep multiple selections. For scripts, `--format json` returns the saved selection path in `output`.
 
 ```bash
 reachreel pick ~/Editing/catalogs/Trip --theme "sunset seaside" --best-per-group --top 12 --name sunset
 reachreel pick ~/Editing/catalogs/Trip --theme "sunset seaside" --export-for-editing ~/Editing/bundle
 reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-root /Volumes/TravelSSD/Trip \
-  --copy-to ~/Editing/shortlist --export-for-editing ~/Editing/bundle --format mov
+  --handoff-mode copy --handoff-dir ~/Editing/shortlist --export-for-editing ~/Editing/bundle --video-format mov
 ```
 
 | Option | Behavior |
@@ -775,12 +775,12 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 | `--exclude-flags FLAGS` | Exclude specified flags such as `blurry,severe_shake,too_short` |
 | `--best-per-group`, `--top N` | Choose the highest-ranked eligible take per repeated-take group and cap the final count |
 | `--orientation vertical\|horizontal`, `--no-people` | Match display orientation or require a saved summary that found no people |
-| `--has-speech`, `--no-speech` | Filter by the saved speech estimate. Unknown values match neither flag |
+| `--speech`, `--no-speech` | Filter by the saved speech estimate. Unknown values match neither flag |
 | `--rerank` | Rank up to 24 candidates using saved metadata. With `--best-per-group`, shortlist one take per group before ranking. If the model is unavailable, use the regular filters |
 
 Human `user_curation` takes priority over the model recommendation, and a human rejection excludes the item. Live Photo companions stay out unless the catalog was scanned with `--include-live-photos`.
 
-`--symlink-to DIR` links originals. `--copy-to DIR` copies them. Both preserve relative paths and hand off each original once when multiple segments are selected. Pass `--source-root DIR` after remounting the footage. ReachReel checks the content fingerprint, including when it needs to locate a renamed file under that root.
+`--handoff-mode symlink --handoff-dir DIR` links originals. `--handoff-mode copy --handoff-dir DIR` copies them. Both preserve relative paths and hand off each original once when multiple segments are selected. Pass `--source-root DIR` after remounting the footage. ReachReel checks the content fingerprint, including when it needs to locate a renamed file under that root.
 
 `--export-for-editing DIR` encodes each selected clip or segment, preserves source sound when present, and strips location metadata. Its `timeline.xml` is for Premiere Pro and DaVinci Resolve, and `timeline.fcpxml` is for Final Cut Pro. You can import the individual files under `clips/` into Jianying or CapCut. Names such as `0001_Dunes.mp4` combine selection order with the original source name recorded in the catalog. The default format is MP4 (H.264/AAC). MOV uses ProRes 422 and PCM. Each handoff destination must be a new or empty directory outside the source tree. Use a plain `pick` to browse without opening or decoding any source video.
 
@@ -798,7 +798,7 @@ Replace `$HOME/Movies/videos` with the folder that holds your original videos.
 reachreel make "$HOME/Movies/videos"
 ```
 
-If your originals are already in another folder, type `reachreel make` in Terminal, press Space once, and drag that folder from Finder into Terminal. ReachReel automatically uses the settings saved during installation. Add `--dry-run` to preview which videos will be processed.
+If your originals are already in another folder, type `reachreel make` in Terminal, press Space once, and drag that folder from Finder into Terminal. ReachReel automatically uses the settings saved during installation. Use `reachreel plan` to preview which videos will be processed.
 
 #### Pick, review, then produce
 
@@ -811,7 +811,7 @@ reachreel pick "$HOME/reach-workspace/reachreel/output/catalogs/videos" --best-p
 
 If you chose a different workspace, pass the catalog folder inside that workspace to `pick`. Open the `review.html` path it prints. Uncheck any clips you want to leave out, click **Copy production command**, and run the command in Terminal. ReachReel processes the checked clips in selection order and keeps each selected range.
 
-The production command carries your choices. The original videos and saved selection stay on disk. If ReachReel cannot find the original for a checked clip, it reports that clip as failed and continues with the others. To review exported copies in Finder, use `pick --copy-to shortlist`, move unwanted copies out of `shortlist`, then run `reachreel make shortlist`. Use the browser review to keep ranges selected from a longer original.
+The production command carries your choices. The original videos and saved selection stay on disk. If ReachReel cannot find the original for a checked clip, it reports that clip as failed and continues with the others. To review exported copies in Finder, use `pick --handoff-mode copy --handoff-dir shortlist`, move unwanted copies out of `shortlist`, then run `reachreel make shortlist`. Use the browser review to keep ranges selected from a longer original.
 
 #### Find your finished videos
 
@@ -820,10 +820,10 @@ Each clip gets its own MP4. Open `batch.html` in a browser to see a poster from 
 #### Other options and rework
 
 - When you pass a folder, ReachReel also searches its subfolders and skips symbolic links and existing ReachReel job folders. If the drive for a saved selection moved, add `--source-root /Volumes/TravelSSD/Trip` to relink the originals by fingerprint.
-- Use `--config FILE` to choose another settings file, or set options for the whole batch with flags such as `--language en`, `--voice`, `--subtitle-mode selectable`, and `--no-background-music`. Run `reachreel make --help` for all options. Use `--workspace DIR` to choose the workspace for this run.
+- Use `--config FILE` to choose another settings file, or set options for the whole batch with flags such as `--content-language en`, `--voice`, `--subtitle-mode selectable`, and `--no-bgm`. Run `reachreel make --help` for all options. Use `--workspace DIR` to choose the workspace for this run.
 - Production options such as `--video-context` or `--background-music FILE` apply to every clip in the batch. Single-job workflow flags (`--only`, `--review-script`, `--prepare-post`, `--rebuild`, and `--redo-scenes-and-script`) cannot be used on a folder or saved selection; to review the script or rerun stages for one clip, run `reachreel make` on its individual job directory under `<batch_dir>/jobs/`.
 - The batch report lists each job's `workdir`, finished MP4 path in `output`, quality-check summary, and any error. If the automatic evidence check leaves a clip without a narration, the report marks it `no_grounded_narration`. The MP4s are stored in their separate job folders under `jobs/`. You can open them together with `reachreel studio --workspace <batch_dir>/jobs --open`.
-- If a clip fails, the batch continues with the other clips and returns exit code 1. Use the report to locate the job and fix its input or settings, then rerun the same batch command. Current results are reused and missing or outdated stages are picked up from each job. Changing shared production settings creates separate jobs and keeps the earlier results on disk. Use `--fail-on-warning` to treat quality warnings as failures, or `--json` for the report on stdout.
+- If a clip fails, the batch continues with the other clips and returns exit code 1. Use the report to locate the job and fix its input or settings, then rerun the same batch command. Current results are reused and missing or outdated stages are picked up from each job. Changing shared production settings creates separate jobs and keeps the earlier results on disk. Use `--fail-on-warning` to treat quality warnings as failures, or `--format json` for the report on stdout.
 
 <a name="automatic-production"></a>
 
@@ -839,7 +839,7 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 reachreel run "$HOME/Movies/videos"
 ```
 
-`run` accepts a source video folder. Use `reachreel make` for a single video or to continue an existing job. Use `--dry-run` to preview the steps. Whole-video analysis recommends a video approach and wording style, explains the choice, and suggests how to share space between the voiceover and the footage. The recommendation appears in `batch.html` and guides automatic drafting. Pass `--video-context` to supply factual background or your own impressions. Use `--narration-style` to override the wording and perspective, and `--narration-amount` to adjust how much is said. For voice, subtitles, music, and analysis settings, use `--config FILE`.
+`run` accepts a source video folder. Use `reachreel make` for a single video or to continue an existing job. Use `reachreel batch-plan` to preview the steps. Whole-video analysis recommends a video approach and wording style, explains the choice, and suggests how to share space between the voiceover and the footage. The recommendation appears in `batch.html` and guides automatic drafting. Pass `--video-context` to supply factual background or your own impressions. Use `--narration-style` to override the wording and perspective, and `--narration-amount` to adjust how much is said. For voice, subtitles, music, and analysis settings, use `--config FILE`.
 
 The automatic wording style guides drafting. Use `--narration-style` to change the writing and `--voice-style` to change how the voice delivers it.
 
@@ -863,18 +863,18 @@ ReachReel can leave a clip without added narration when the picture and original
 Preview automatic joining, then run it with the same workspace.
 
 ```bash
-reachreel run "$HOME/Movies/videos" --auto-join --dry-run
+reachreel batch-plan "$HOME/Movies/videos" --auto-join
 reachreel run "$HOME/Movies/videos" --auto-join
 ```
 
 `--auto-join` groups two or three selected takes when their recording times are close and their catalog descriptions point to the same subject. Clips with insufficient evidence get their own videos. Joining uses each selected source range. If the folder has a saved scan, the preview displays the group, order, source ranges and expected duration. Without a saved scan, it shows the steps that will run.
 
-To choose the clips yourself, repeat `--join-clip FILE` in the order you want. Use paths relative to the footage folder. Add both a start and an end to keep only part of a file. Times accept seconds or `MM:SS` / `HH:MM:SS`. The following command keeps all of the street-corner clip and seconds 2.5 to 9 of the cable-car clip. Use `--dry-run` to preview that edit.
+To choose the clips yourself, repeat `--join-clip FILE[:START-END]` in the order you want. Use paths relative to the footage folder. Add both a start and an end to keep only part of a file. Times accept seconds or `MM:SS` / `HH:MM:SS`. The following command keeps all of the street-corner clip and seconds 2.5 to 9 of the cable-car clip. Use `reachreel batch-plan` to preview that edit.
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
   --join-clip "street corner.mp4" \
-  --join-clip "cable car turn.mp4" 2.5 9
+  --join-clip "cable car turn.mp4:2.5-9"
 ```
 
 Each narrated group gets one analysis, one script, and one finished video. Open the printed `batch.html` for playback and editorial suggestions. In a joined job, `manifest.json` records the original files, their kept ranges, and where each range appears in the joined video. You can continue a joined job with `reachreel make <workdir>` or use the [existing editing controls](#edit-job) on that job.
@@ -891,29 +891,30 @@ reachreel run "$HOME/Movies/videos" \
 
 Use `--edit-only` to save the edited MP4 with original sound. This skips script, voiceover, subtitles, and music. Manual joining with this option needs only the original files and FFmpeg. Use `--join-audio-fade SECONDS` to overlap original sound on both sides of a join. The range is 0 to 1 second and the default is 0. Picture cuts stay at their selected frame. If the preview suggests changing a silent edge, pass the new bounds with `--join-clip`.
 
-Apply a detail shot explicitly with `--join-detail JOIN X Y ZOOM SECONDS` on a manual join. Join numbering starts at 1. `X` and `Y` are the focus point in the output canvas from 0 to 1. The zoom must be above 1 and at most 3, for up to 3 seconds at the start of the next retained clip.
+Apply a detail shot explicitly with `--join-details` JSON on a manual join. Join numbering starts at 1. `x` and `y` are the focus point in the output canvas from 0 to 1. `zoom` must be above 1 and at most 3, and `duration` up to 3 seconds at the start of the next retained clip.
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4" 1.1 10.8 --join-clip "cable car turn.mp4" 0.2 9.033 \
-  --edit-only --join-audio-fade 0.1 --join-detail 1 0.74 0.71 1.714 0.933
+  --join-clip "street corner.mp4:1.1-10.8" --join-clip "cable car turn.mp4:0.2-9.033" \
+  --edit-only --join-audio-fade 0.1 \
+  --join-details '[{"join":1,"x":0.74,"y":0.71,"zoom":1.714,"seconds":0.933}]'
 ```
 
 #### Editing options at a glance
 
 | What you want to do | Command and options |
 |---|---|
-| Let ReachReel group related clips | `run SOURCE --auto-join --dry-run` previews the groups when a saved scan is available. Remove `--dry-run` to make the videos. |
-| Choose the source files, order, and in/out points | `run SOURCE --join-clip FILE [START END] ...`. Repeat `--join-clip` for each range. Choose either `--join-clip` or `--auto-join` for a run. |
-| Play or smooth a join | `run --preview-joins` saves short review clips. `--join-audio-fade` overlaps the original sound. `--join-detail` applies a chosen detail shot at a manual join. |
+| Let ReachReel group related clips | `batch-plan SOURCE --auto-join` previews the groups when a saved scan is available. Run `run SOURCE --auto-join` to make the videos. |
+| Choose the source files, order, and in/out points | `run SOURCE --join-clips FILE[:START-END] ...`. Repeat `--join-clips` for each range. Choose either `--join-clips` or `--auto-join` for a run. |
+| Play or smooth a join | `run --preview-joins` saves short review clips. `--join-audio-fade` overlaps the original sound. `--join-details` applies a chosen detail shot at a manual join. |
 | Export the edit with just original sound | `run --edit-only` returns an MP4. |
 | Keep or remove parts of an existing job | `edit WORKDIR --keep-ranges RANGES`, `--remove-ranges RANGES`, or `--trim-black-edges`. Use `--reset-cuts` to restore the full job source. |
-| Find and check possible cuts | `edit WORKDIR --suggest-cuts --json` lists suggestions. Use `evidence WORKDIR --cut-suggestions-file FILE --cut-id ID` to watch the before and after, then use the same file with `edit --accept-cut ID` to save a selected cut. |
-| Preview, apply, or undo an edit | `edit --dry-run` shows the proposed changes. `--update-video` renders the saved edit. `--undo` restores the previous edit snapshot. |
-| Adjust wording or original sound | Use `--narration-style`, `--narration-amount`, and `--video-context` at drafting time. On an existing job, use `mix --original-audio-volume` and `--no-background-music` as needed, then use `make` to update the video. |
+| Find and check possible cuts | `suggest-cuts WORKDIR --format json` lists suggestions. Use `evidence WORKDIR --mode cut --cut-suggestions-path FILE --cut-id ID` to watch the before and after, then use the same file with `edit --cut-suggestions-path FILE --accept-cuts ID` to save a selected cut. |
+| Preview, apply, or undo an edit | `edit --preview-only` shows the proposed changes. `--update-video` renders the saved edit. `undo WORKDIR` restores the previous edit snapshot. |
+| Adjust wording or original sound | Use `--narration-style`, `--narration-amount`, and `--video-context` at drafting time. On an existing job, use `mix --original-audio-volume` and `--no-bgm` as needed, then use `make` to update the video. |
 | Refine a join in an editor | `export WORKDIR` prepares an [editing bundle](#editor-export) for further work. |
 
-Joining uses picture cuts. Automatic groups use the same picture orientation. In a manual edit, the assembled source takes its canvas from the first clip and fits other clips proportionally with padding as needed. `run --dry-run` shows the edit plan. On a joined job, `edit` ranges use the assembled source's time before any further cuts. Use `manifest.json` to look up the corresponding time in an individual original.
+Joining uses picture cuts. Automatic groups use the same picture orientation. In a manual edit, the assembled source takes its canvas from the first clip and fits other clips proportionally with padding as needed. `batch-plan` shows the edit plan. On a joined job, `edit` ranges use the assembled source's time before any further cuts. Use `manifest.json` to look up the corresponding time in an individual original.
 
 ## 8. Output directory
 
@@ -940,7 +941,7 @@ output/<video-name>_<job-id>/
 └── tts/               # per-segment voiceover wav
 ```
 
-ReachReel names the rendered video `<source_stem>_narrated.mp4`. For example, `video.mov` renders to `video_narrated.mp4`. Scripts can read `output` in `manifest.json` or `artifacts.output` from `status --json`. Existing jobs can still read `final.mp4`. When you render them again, the manifest points to the new filename.
+ReachReel names the rendered video `<source_stem>_narrated.mp4`. For example, `video.mov` renders to `video_narrated.mp4`. Scripts can read `output` in `manifest.json` or `artifacts.output` from `status --format json`. Existing jobs can still read `final.mp4`. When you render them again, the manifest points to the new filename.
 
 ### `script.json`
 
@@ -1016,7 +1017,7 @@ reachreel make video.mp4 \
 ### 9.6 Make a video without background music
 
 ```bash
-reachreel make video.mp4 --no-background-music
+reachreel make video.mp4 --no-bgm
 ```
 
 The work directory remembers this choice for `make` and `edit --update-video`. Run `reachreel mix output/xxx --background-music track.wav` or import a BGM track to enable music again.
@@ -1066,7 +1067,7 @@ The program will:
 
 After rendering, `review.md` shows the measured output narration times next to their original scene timecodes.
 
-When a short edit leaves too little time for a full scene description, ReachReel can use a shorter fact that stands on its own. It can also shorten one existing observation and independently check that the shorter wording retains its meaning. If no supported line fits the available time, `reachreel script --json` and `reachreel status --json` report `narration_status: no_grounded_narration`. Use `reachreel make` to render that edit without voiceover or narration subtitles. Original audio and any selected music still follow the usual mix settings.
+When a short edit leaves too little time for a full scene description, ReachReel can use a shorter fact that stands on its own. It can also shorten one existing observation and independently check that the shorter wording retains its meaning. If no supported line fits the available time, `reachreel script --format json` and `reachreel status --format json` report `narration_status: no_grounded_narration`. Use `reachreel make` to render that edit without voiceover or narration subtitles. Original audio and any selected music still follow the usual mix settings.
 
 You can also do it step by step instead of running the whole pipeline at once:
 
@@ -1156,7 +1157,7 @@ The XML timelines use the movie's picture and place the narration separately. Im
 Use these options when the editor needs MOV or a specific frame rate, or when you want to replace an existing bundle.
 
 ```bash
-reachreel export output/my-job --format mov --output-dir output/my-job-prores
+reachreel export output/my-job --video-format mov --output-dir output/my-job-prores
 reachreel export output/my-job --fps 30 --output-dir output/my-job-30fps
 reachreel export output/my-job --overwrite
 ```
@@ -1169,38 +1170,38 @@ Before handing off a bundle, verify the import in the receiving editor. Check cl
 
 ### 10.7 Edit narration or cut the source video
 
-`reachreel edit` saves changes to an existing job. Add `--update-video` to update the finished video in the same command, or run `reachreel make` after making several changes. Use `--dry-run` to preview an edit before saving it.
+`reachreel edit` saves changes to an existing job. Add `--update-video` to update the finished video in the same command, or run `reachreel make` after making several changes. Use `--preview` to preview an edit before saving it.
 
 In these examples, `output/my-job` is the path to an existing job. If you run the command from inside `output`, use `my-job` as the path.
 
 `edit` and `import` use the job's saved narration and voice languages by default. Set `--ui-language` to change the terminal messages. With `--update-video`, use `--cache-dir` to choose a shared cache folder or `--no-cache` to skip the shared cache.
 
-To change a line, find its segment ID in `script.md` or `script.json` and pass it with `--narration-segment`. Use `-s` for `--narration-segment` and `-u` for `--update-video` when you edit frequently.
+To change a line, find its segment ID in `script.md` or `script.json` and pass it with `--segment-id`.
 
 ```bash
-reachreel edit output/my-job --narration-segment 3 --text "We follow the river." --update-video
+reachreel edit output/my-job --segment-id 3 --text "We follow the river." --update-video
 ```
 
 To remove the first two seconds, give `--remove-ranges` the interval on the **source video**. `--keep-ranges` selects just the intervals you want to retain. ReachReel saves these choices in the job's `cuts.json`.
 
 ```bash
-reachreel edit output/my-job --remove-ranges "0-2" --dry-run
+reachreel edit output/my-job --remove-ranges "0-2" --preview
 reachreel edit output/my-job --remove-ranges "0-2" --update-video
 ```
 
 #### Skip or restore a narration segment
 
-Use the segment ID to leave a line out of the voiceover and subtitles. To put the line back, use `--restore-segment` with the same ID.
+Use the segment ID with `--no-enabled` to leave a line out of the voiceover and subtitles. To put the line back, use `--enabled` with the same ID.
 
 ```bash
-reachreel edit output/my-job --narration-segment 6 --skip-segment --update-video
-reachreel edit output/my-job --narration-segment 6 --restore-segment --update-video
+reachreel edit output/my-job --segment-id 6 --no-enabled --update-video
+reachreel edit output/my-job --segment-id 6 --enabled --update-video
 ```
 
 If you imported a recording for one segment, use `--use-generated-voiceover` to switch that segment back to generated speech. ReachReel uses the segment's text and voice settings.
 
 ```bash
-reachreel edit output/my-job --narration-segment 3 --use-generated-voiceover --update-video
+reachreel edit output/my-job --segment-id 3 --use-generated-voiceover --update-video
 ```
 
 #### More editing options
@@ -1210,54 +1211,54 @@ reachreel edit output/my-job --narration-segment 3 --use-generated-voiceover --u
 ```bash
 # Change the voice, speed, start time, and volume in an American English Kokoro job
 reachreel edit output/my-job \
-  --narration-segment 3 \
+  --segment-id 3 \
   --voice af_bella --voice-speed 1.05 --segment-start 14.5 --voice-volume-db 1.5 \
   --update-video
 
 # Restore automatic timing for segment 3
-reachreel edit output/my-job --narration-segment 3 --segment-start auto --update-video
+reachreel edit output/my-job --segment-id 3 --segment-start auto --update-video
 
 # Keep two source ranges, or restore the full source video
 reachreel edit output/my-job --keep-ranges 2.0-34.5,41.0-88.0 --update-video
 reachreel edit output/my-job --reset-cuts --update-video
 
 # Undo the previous fine-tuning edit (restores script.json and cuts.json from .history/)
-reachreel edit output/my-job --undo --update-video
+reachreel undo output/my-job --update-video
 ```
 
 #### Trim black from the start or end
 
 ```bash
-reachreel edit output/my-job --trim-black-edges --dry-run
+reachreel edit output/my-job --trim-black-edges --preview-only
 reachreel edit output/my-job --trim-black-edges --update-video
 ```
 
-`--trim-black-edges` detects black spans of at least 0.5 seconds at the start or end of the source. It keeps detected fades and trims the remaining black padding at the edges. It works after probing and preserves existing cuts and interior footage. Add `--json` to the preview to get the source time ranges and reasons in `cut_suggestions`. Saving the edit writes the resulting keep ranges to `cuts.json`.
+`--trim-black-edges` detects black spans of at least 0.5 seconds at the start or end of the source. It keeps detected fades and trims the remaining black padding at the edges. It works after probing and preserves existing cuts and interior footage. Add `--format json` to the preview to get the source time ranges and reasons in `cut_suggestions`. Saving the edit writes the resulting keep ranges to `cuts.json`.
 
 #### Review and accept cut suggestions
 
-`--suggest-cuts` proposes removals for quiet, still intervals before, after, or between confirmed actions. Save the suggestions as JSON, preview the cut you want, then accept it and update the video. Replace `head` with an ID from your suggestions file.
+`reachreel suggest-cuts` proposes removals for quiet, still intervals before, after, or between confirmed actions. Save the suggestions as JSON, preview the cut you want, then accept it and update the video. Replace `head` with an ID from your suggestions file.
 
 ```bash
-reachreel edit output/my-job --suggest-cuts --json > cut-suggestions.json
-reachreel edit output/my-job --cut-suggestions-file cut-suggestions.json --accept-cut head --dry-run
-reachreel edit output/my-job --cut-suggestions-file cut-suggestions.json --accept-cut head --update-video
+reachreel suggest-cuts output/my-job --format json > cut-suggestions.json
+reachreel edit output/my-job --cut-suggestions-path cut-suggestions.json --accept-cuts head --preview-only
+reachreel edit output/my-job --cut-suggestions-path cut-suggestions.json --accept-cuts head --update-video
 ```
 
 To watch the original span and the proposed join before accepting, export the comparison clips using the same suggestions file and ID.
 
 ```bash
-reachreel evidence output/my-job --cut-suggestions-file cut-suggestions.json --cut-id head --json
+reachreel evidence output/my-job --mode cut --cut-suggestions-path cut-suggestions.json --cut-id head --format json
 ```
 
-For a new video, `reachreel analyze input.mp4 --workspace output --suggest-cuts --json` includes suggestions in the analysis result. Use the returned `workdir` in place of `output/my-job` in the commands above.
+For a new video, `reachreel analyze input.mp4 --workspace output --suggest-cuts --format json` includes suggestions in the analysis result. Use the returned `workdir` in place of `output/my-job` in the commands above.
 
-Play both comparison clips before accepting a suggestion. They include the original audio so you can check that the proposed join keeps the action and sound you want. Repeat `--accept-cut` with a different ID to select another cut from the same suggestions file. If the preview reports a narration timing conflict, regenerate or import the affected voiceover and preview again. Generate fresh suggestions after modifying the script or cuts, or after accepting a suggestion.
+Play both comparison clips before accepting a suggestion. They include the original audio so you can check that the proposed join keeps the action and sound you want. Repeat `--accept-cuts` with a different ID to select another cut from the same suggestions file. If the preview reports a narration timing conflict, regenerate or import the affected voiceover and preview again. Generate fresh suggestions after modifying the script or cuts, or after accepting a suggestion.
 
 After rendering an accepted edit, export the actual picture and mix around its joins and trimmed edges:
 
 ```bash
-reachreel evidence output/my-job --rendered-cuts --json
+reachreel evidence output/my-job --mode rendered_cuts --format json
 ```
 
 Play the excerpts listed in the report to check the joins in the finished video. Run `reachreel check-video output/my-job` to check the complete render. [Cut suggestion and evidence fields](VIDEO_ANALYSIS_AND_CUTTING.md#cut-evidence-fields)
@@ -1268,44 +1269,44 @@ Use `reachreel make output/my-job --subtitle-size 52 --background-music-volume 0
 
 ### 10.8 Import subtitles, audio, or an editing timeline
 
-`reachreel import` saves files edited elsewhere to a job. Add `--update-video` or `-u` to use the imported changes in the finished video. Here is how to import a corrected SRT file and update the video.
+`reachreel import` saves files edited elsewhere to a job. Add `--update-video` to use the imported changes in the finished video. Here is how to import a corrected SRT file and update the video.
 
 ```bash
-reachreel import output/my-job --subtitles edited.srt --update-video
+reachreel import output/my-job --subtitles-path edited.srt --update-video
 ```
 
 To bring back an edited timeline, export it from the editing software as `.xml` (Premiere Pro or DaVinci Resolve) or `.fcpxml` (Final Cut Pro). Preview what will be imported first.
 
 ```bash
-reachreel import output/my-job --timeline edited.fcpxml --dry-run
-reachreel import output/my-job --timeline edited.fcpxml --update-video
+reachreel import output/my-job --timeline-path edited.fcpxml --preview-only
+reachreel import output/my-job --timeline-path edited.fcpxml --update-video
 ```
 
 Timeline imports extract hard cuts from the primary video track into `cuts.json`, map moved or deleted segment clips back to `start_override` and `enabled` in `script.json`, and warn explicitly when unsupported NLE transitions or speed ramps are detected.
 
 #### Replace narration audio
 
-Use `--narration-audio` for a full recording or `--narration-segment-audio ID=FILE` for one segment. Find the segment ID in `script.md` or `script.json`. Repeat `--narration-segment-audio` to replace several segments.
+Use `--narration-audio-path` for a full recording or `--segment-audio ID=FILE` for one segment. Find the segment ID in `script.md` or `script.json`. Repeat `--segment-audio` to replace several segments.
 
 ```bash
-reachreel import output/my-job --narration-audio voiceover.wav --update-video
-reachreel import output/my-job --narration-segment-audio "3=recordings/line 3.wav" --update-video
+reachreel import output/my-job --narration-audio-path voiceover.wav --update-video
+reachreel import output/my-job --segment-audio "3=recordings/line 3.wav" --update-video
 ```
 
 #### Reuse a cut list from the same source video
 
-Use `--cut-list` with a copy of a ReachReel `cuts.json` file. It lists the parts of the original video to keep. Preview the import first, then save it to the job and update the video.
+Use `--cut-list-path` with a copy of a ReachReel `cuts.json` file. It lists the parts of the original video to keep. Preview the import first, then save it to the job and update the video.
 
 ```bash
-reachreel import output/my-job --cut-list saved-cuts.json --dry-run
-reachreel import output/my-job --cut-list saved-cuts.json --update-video
+reachreel import output/my-job --cut-list-path saved-cuts.json --preview-only
+reachreel import output/my-job --cut-list-path saved-cuts.json --update-video
 ```
 
 #### Import a script or background music
 
 ```bash
-reachreel import output/my-job --script script.md --update-video
-reachreel import output/my-job --background-music new-bgm.mp3 --update-video
+reachreel import output/my-job --script-path script.md --update-video
+reachreel import output/my-job --background-music-path new-bgm.mp3 --update-video
 ```
 
 <a name="open-studio"></a>
@@ -1337,13 +1338,13 @@ Use `reachreel prepare-post` once ReachReel has analyzed the footage. It saves a
 
 ```bash
 reachreel prepare-post output/my-job
-reachreel prepare-post output/my-job --content-language en --json
+reachreel prepare-post output/my-job --content-language en --format json
 reachreel make video.mp4 --workspace output --prepare-post
 ```
 
 The package lives under `publish/<draft-id>/` inside the work directory. `cover.jpg` is a still sampled from the source ranges kept by the saved cuts, or from the full source if there are no cuts. ReachReel ranks sample frames for sharpness and exposure, then uses saved scene evidence to pick one that represents the subject of the draft. `metadata.json` records the cover's source timestamp and scene ID when available. It also includes two or three title options and an editable description drafted from the saved scene evidence and `--video-context` using the configured Ollama text model. Review the copy and cover before publishing.
 
-`prepare-post` uses the saved analysis and can run before rendering. Each successful invocation creates a new draft and records its paths and source, analysis, and cut fingerprints in `manifest.json` under `publishing_package`. Generate a new draft after changing the cuts. The command prints the metadata path, and `--json` reports both file paths. For `make --prepare-post --json`, those paths appear under `publishing_package`.
+`prepare-post` uses the saved analysis and can run before rendering. Each successful invocation creates a new draft and records its paths and source, analysis, and cut fingerprints in `manifest.json` under `publishing_package`. Generate a new draft after changing the cuts. The command prints the metadata path, and `--format json` reports both file paths. For `make --prepare-post --format json`, those paths appear under `publishing_package`.
 
 ### Check the finished video before publishing
 

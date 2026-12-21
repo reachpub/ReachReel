@@ -9,7 +9,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from reachreel.cli.main import main
+from reachreel.cli.root import build_cli, main
 from reachreel.core.config import (
     parse_setting_value,
     read_config_file,
@@ -92,12 +92,12 @@ class ConfigCommandTests(unittest.TestCase):
     def _run(self, *argv: str) -> str:
         buffer = io.StringIO()
         with redirect_stdout(buffer):
-            self.assertEqual(main(["--ui-language", "en", "config", *argv]), 0)
+            self.assertEqual(main(["config", *argv]), 0)
         return buffer.getvalue()
 
     def test_path_prints_the_platform_settings_file(self) -> None:
         expected = Path("/tmp/platform/config.toml")
-        with patch("reachreel.cli.main.default_config_path", return_value=expected):
+        with patch("reachreel.cli.local_commands.default_config_path", return_value=expected):
             self.assertEqual(self._run("path").strip(), str(expected))
 
     def test_init_then_set_get_unset_round_trip(self) -> None:
@@ -123,14 +123,19 @@ class ConfigCommandTests(unittest.TestCase):
             self.assertNotIn("quality", read_config_file(path))
 
     def test_list_json_reports_effective_paths(self) -> None:
+        from click.testing import CliRunner
+
         with tempfile.TemporaryDirectory() as tmp:
             media = Path(tmp) / "media"
             path = Path(tmp) / "config.toml"
             path.write_text(f'data_root = "{media}"\n', encoding="utf-8")
-            buffer = io.StringIO()
-            with redirect_stdout(buffer):
-                self.assertEqual(main(["--ui-language", "en", "config", "list", "--config", str(path), "--json"]), 0)
-            payload = json.loads(buffer.getvalue())
+            cli, runtime = build_cli()
+            try:
+                res = CliRunner().invoke(cli, ["config", "list", "--config", str(path), "--format", "json"])
+            finally:
+                runtime.close()
+            self.assertEqual(res.exit_code, 0, msg=res.output)
+            payload = json.loads(res.output)
             self.assertTrue(payload["exists"])
             self.assertEqual(payload["settings"]["data_root"], str(media))
             self.assertEqual(payload["settings"]["workspace"], str(media / "output"))

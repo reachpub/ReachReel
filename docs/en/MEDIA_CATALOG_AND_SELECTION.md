@@ -260,26 +260,25 @@ reachreel pick <catalog_dir> \
   [--best-per-group] \
   [--orientation vertical|horizontal] \
   [--no-people] \
-  [--has-speech | --no-speech] \
+  [--speech | --no-speech] \
   [--top 15] \
   [--rerank] \
   [--name sunset_broll] \
   [--source-root <dir>] \
-  [--symlink-to <dir> | --copy-to <dir>] \
-  [--export-for-editing <dir> [--format mp4|mov]] \
-  [-q | --quiet] \
-  [--json]
+  [--handoff-mode symlink|copy --handoff-dir <dir>] \
+  [--export-for-editing <dir> [--video-format mp4|mov]] \
+  [--format text|json]
 ```
 
 Behavior:
 - Reads `catalog.json` only (seconds; no video decoding).
-- Applies deterministic structured filters (`--preset`, `--quality`, `--exclude-flags`, `--best-per-group`, `--orientation`, `--no-people`, `--has-speech/--no-speech`).
+- Applies deterministic structured filters (`--preset`, `--quality`, `--exclude-flags`, `--best-per-group`, `--orientation`, `--no-people`, `--speech/--no-speech`).
 - Matches `--theme` against the saved text and paths. With `--rerank`, the LLM receives the same catalog fields and records a per-clip `selection_reason`. When combined with `--best-per-group`, the shortlist includes one eligible take per duplicate group.
 - Persists `selections/<name>.json` and updates a filtered view in `review.html`.
 - Supports four handoff targets:
   1. **Offline visual review**: inspect `review.html` in any browser.
-  2. **Folder handoff**: `--symlink-to <dir>` (zero extra disk space on local volumes) or `--copy-to <dir>` (copies only selected winners off an external SD card/SSD; supports `--source-root <dir>` relink when drive paths change).
-  3. **NLE handoff**: `--export-for-editing <dir>` reuses `media/edit_export.py` to export a unified editing bundle (Premiere Pro / DaVinci Resolve XML, FCPXML, and Jianying/CapCut assets, with optional `--format mp4|mov`). Clip filenames combine selection order and the catalog source name, for example `clips/0001_Dunes.mp4`. The timelines and bundle manifest reference the actual files.
+  2. **Folder handoff**: `--handoff-mode symlink --handoff-dir <dir>` (zero extra disk space on local volumes) or `--handoff-mode copy --handoff-dir <dir>` (copies only selected winners off an external SD card/SSD; supports `--source-root <dir>` relink when drive paths change).
+  3. **NLE handoff**: `--export-for-editing <dir>` reuses `media/edit_export.py` to export a unified editing bundle (Premiere Pro / DaVinci Resolve XML, FCPXML, and Jianying/CapCut assets, with optional `--video-format mp4|mov`). Clip filenames combine selection order and the catalog source name, for example `clips/0001_Dunes.mp4`. The timelines and bundle manifest reference the actual files.
   4. **ReachReel production handoff**: pass the saved selection to `reachreel make` for one narrated video per entry (Tier 2).
 
 Named selections store item identities, source bounds, filters, and reasons under `selections/`. A catalog writer holds an advisory lock during updates. Scan also checks that the catalog JSON was not edited during analysis before replacing it.
@@ -334,7 +333,7 @@ The design preserves ReachReel's strict one-way dependency graph (`cli -> pipeli
 
 ### Phase C — MVP 2: `reachreel pick` and downstream handoff
 
-- Implement structured filtering, preset switching (`broll` / `vlog` / `all`), `--theme` matching + optional `--rerank`, `selections/*.json`, `--symlink-to` / `--copy-to` with offline relink, and NLE export integration.
+- Implement structured filtering, preset switching (`broll` / `vlog` / `all`), `--theme` matching + optional `--rerank`, `selections/*.json`, `--handoff-mode symlink|copy --handoff-dir` with offline relink, and NLE export integration.
 - **Verification**: unit & integration tests verifying zero video re-decoding during `pick`, offline selection when source root is detached, relink on re-attach, and valid symlink/copy/NLE outputs.
 - Batch handoff coverage follows a saved selection through relinking, separate ranged renders, per-item failure reporting, and retry with finished jobs reused.
 

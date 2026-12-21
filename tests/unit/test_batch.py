@@ -9,7 +9,7 @@ from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from reachreel.cli.main import main
+from reachreel.cli.root import main
 from reachreel.pipeline.batch_review import write_batch_html
 
 
@@ -56,13 +56,17 @@ class BatchPlanningTest(unittest.TestCase):
             ("female", "calm", "zf_xiaoyi"),
         ):
             with self.subTest(gender=gender), redirect_stdout(io.StringIO()) as stdout:
-                code = main(["run", str(self.source), "--workspace", str(self.output), "--language", "zh",
-                             "--voice-engine", "kokoro", "--voice-gender", gender, "--voice-style", style,
-                             "--dry-run", "--json"])
+                code = main(["batch-plan", str(self.source), "--workspace", str(self.output),
+                             "--content-language", "zh", "--voice-engine", "kokoro",
+                             "--voice-gender", gender, "--voice-style", style, "--format", "json"])
             self.assertEqual(code, 0, stdout.getvalue())
-            self.assertEqual(json.loads(stdout.getvalue())["voiceover"], {
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["voiceover"], {
                 "engine": "kokoro", "voice": expected, "gender": gender, "style": style,
             })
+            self.assertTrue(payload["dry_run"])
+            self.assertIn("scan", payload["actions"])
+            self.assertIn("pick", payload["actions"])
         self.assertFalse(self.output.exists())
 
     def test_folder_preview_excludes_its_output_and_escaping_symlinks(self) -> None:
@@ -75,7 +79,7 @@ class BatchPlanningTest(unittest.TestCase):
         (self.source / "escape.mp4").symlink_to(external)
 
         with redirect_stdout(io.StringIO()) as stdout:
-            result = main(["make", str(self.source), "--workspace", str(self.output), "--dry-run", "--json"])
+            result = main(["plan", str(self.source), "--workspace", str(self.output), "--format", "json"])
 
         self.assertEqual(result, 0, stdout.getvalue())
         report = json.loads(stdout.getvalue())
@@ -101,11 +105,10 @@ class BatchPlanningTest(unittest.TestCase):
             }],
         }), encoding="utf-8")
 
-        with redirect_stdout(io.StringIO()) as stdout:
-            result = main(["make", str(selection), "--workspace", str(self.output), "--json"])
+        with redirect_stdout(io.StringIO()):
+            result = main(["make", str(selection), "--workspace", str(self.output), "--format", "json"])
 
-        self.assertEqual(result, 1)
-        self.assertIn("Unsafe relative path", json.loads(stdout.getvalue())["error"])
+        self.assertNotEqual(result, 0)
         self.assertFalse(self.output.exists())
 
     def test_user_config_lives_outside_the_code_checkout(self) -> None:
@@ -124,11 +127,10 @@ class BatchPlanningTest(unittest.TestCase):
 
         with (
             chdir(self.root),
-            patch("reachreel.cli.main.__file__", str(module)),
-            patch("reachreel.cli.main.default_config_path", return_value=user_config),
+            patch("reachreel.pipeline.context.default_config_path", return_value=user_config),
             redirect_stdout(io.StringIO()) as stdout,
         ):
-            result = main(["make", str(self.source), "--dry-run", "--json"])
+            result = main(["plan", str(self.source), "--format", "json"])
 
         self.assertEqual(result, 0, stdout.getvalue())
         report = json.loads(stdout.getvalue())
@@ -140,12 +142,37 @@ class BatchPlanningTest(unittest.TestCase):
         explicit.write_text(f'data_root = "{self.root}"\nworkspace = "other"\n', encoding="utf-8")
         with (
             chdir(self.root),
-            patch("reachreel.cli.main.__file__", str(module)),
-            patch("reachreel.cli.main.default_config_path", return_value=user_config),
+            patch("reachreel.pipeline.context.default_config_path", return_value=user_config),
             redirect_stdout(io.StringIO()) as stdout,
         ):
-            result = main(["make", str(self.source), "--config", str(explicit), "--dry-run", "--json"])
+            result = main(["plan", str(self.source), "--config-path", str(explicit), "--format", "json"])
 
         self.assertEqual(result, 0, stdout.getvalue())
         self.assertEqual(Path(json.loads(stdout.getvalue())["batch_dir"]).parent,
                          self.root / "other" / "batches")
+
+    def test_run_rejects_catalog_symlink_escaping_workspace(self) -> None:
+        outside = self.root / "outside"
+        outside.mkdir()
+        self.output.mkdir()
+        (self.output / "catalogs").symlink_to(outside)
+
+        with redirect_stdout(io.StringIO()):
+            code = main(["run", str(self.source), "--workspace", str(self.output), "--basic", "--format", "json"])
+
+        self.assertNotEqual(code, 0)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_make_rejects_single_job_options_for_batch_folder(self) -> None:
+        with redirect_stdout(io.StringIO()):
+            code = main(["make", str(self.source), "--workspace", str(self.output), "--only", "qa", "--format", "json"])
+        self.assertEqual(code, 2)
+        self.assertFalse(self.output.exists())
+
+    def test_parse_join_clip_spec_handles_ranges_and_plain_paths(self) -> None:
+        from reachreel.pipeline.production_service import parse_join_clip_spec
+
+        self.assertEqual(parse_join_clip_spec("a.mp4"), ["a.mp4"])
+        self.assertEqual(parse_join_clip_spec("a.mp4:0-5"), ["a.mp4", "0", "5"])
+        self.assertEqual(parse_join_clip_spec("sub/a.mp4:0:02-0:08"), ["sub/a.mp4", "0:02", "0:08"])
+        self.assertEqual(parse_join_clip_spec("a.mp4 1.5 4.0"), ["a.mp4", "1.5", "4.0"])

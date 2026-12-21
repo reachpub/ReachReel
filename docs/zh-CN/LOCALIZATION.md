@@ -104,8 +104,8 @@ hint = "Start it with `ollama serve`, or set [llm].base_url"
 ### 3.3 CLI
 
 ```bash
-reachreel make video.mp4 --language en --ui-language zh
-reachreel doctor --json          # 结构与语言无关，面板自己渲染
+reachreel --ui-language zh-CN make video.mp4 --content-language en
+reachreel doctor --format json   # 结构与语言无关，面板自己渲染
 ```
 
 `argparse` 的 `help=` 全部走 `t()`。CLI 在构建解析器前读取 `--ui-language` 和 `--language`，帮助和 ReachReel 的参数校验提示也会使用所选的界面语言。

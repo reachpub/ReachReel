@@ -154,9 +154,9 @@ reachreel doctor
 3. 对工作副本运行 `status` 和预览。没有 `profile.json` 的任务会补跑全片分析，预览会显示后续待执行阶段。继续前另存手工编辑过的 `script.json`。如果预览显示路径、配乐或阶段与预期不符，或者续跑后人工稿有变化，先停下来保留两个副本。
 
 ```bash
-reachreel status "/path/to/job-copy" --json
-reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --dry-run --json
-reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --json
+reachreel status "/path/to/job-copy" --format json
+reachreel plan "/path/to/job-copy" --config "/path/to/converted.toml" --format json
+reachreel make "/path/to/job-copy" --config "/path/to/converted.toml" --format json
 ```
 
 从早期源码安装升级，或已移动原有配乐时，请显式传入核对过的配置副本。如果任务已保存仍可读取的配乐绝对路径，直接运行 `reachreel make` 即可续跑。请在预览中确认将使用的配乐。成片后核对配乐、人工稿和输出位置，再检查 `qa.json`。如需恢复，使用原来的安装环境和升级前备份，确认备份所用的原片和音乐仍可读取，再显式传入备份配置，从备份的副本继续。
@@ -233,7 +233,7 @@ reachreel make video.mp4 --background-music "$HOME/reach-workspace/reachreel/inp
 不加背景音乐时，运行下面的命令。
 
 ```bash
-reachreel make video.mp4 --no-background-music
+reachreel make video.mp4 --no-bgm
 ```
 
 用 `--background-music-dir` 指定选曲目录。关于音量和结尾淡出，见[背景音乐指南](BGM.md)。
@@ -287,10 +287,10 @@ reachreel make video.mp4 --workspace output/barista --content-language zh --revi
 reachreel make video.mp4 --language en
 ```
 
-`--ui-language` 单独设置界面，`--content-language` 单独设置旁白稿和字幕，`--voice-language` 单独设置配音。无论写在命令的哪个位置，每个参数都只覆盖自己对应的设置。下面两条命令分别演示用中文界面做英文视频，以及用英式英语配音。
+在根命令 `reachreel` 上使用 `--ui-language` 单独设置界面，用 `--content-language` 单独设置旁白稿和字幕，用 `--voice-language` 单独设置配音。下面两条命令分别演示用中文界面做英文视频，以及用英式英语配音。
 
 ```bash
-reachreel make video.mp4 --language en --ui-language zh
+reachreel --ui-language zh make video.mp4 --language en
 reachreel make video.mp4 --language en --voice-language en-GB
 ```
 
@@ -316,10 +316,10 @@ reachreel run "$HOME/Movies/videos" --language zh --voice-engine kokoro \
   --voice-gender male --voice-style conversational
 ```
 
-加上 `--output-file` 可把试听音频保存为 WAV 文件。再加 `--no-play`，保存后就不会自动播放。
+加上 `--output-path` 可把试听音频保存为 WAV 文件。再加 `--no-play`，保存后就不会自动播放。
 
 ```bash
-reachreel voices --preview zf_xiaoxiao --output-file voice-sample.wav --no-play
+reachreel voices --preview zf_xiaoxiao --output-path voice-sample.wav --no-play
 ```
 
 默认用 Kokoro 生成配音。想用 `Serena` 等 Qwen3 音色，选 `--voice-engine qwen3`。音色需要和引擎、配音语言都匹配。
@@ -408,7 +408,7 @@ reachreel make <source> [options]
 | `--background-music FILE` | 随机 | 使用指定音频文件作为背景音乐 |
 | `--background-music-dir DIR` | `~/reach-workspace/reachreel/inputs/bgm` | 从指定目录选择背景音乐 |
 | `--background-music-fade-out SECONDS` | `2.0` | 背景音乐在结尾逐渐减小的秒数 |
-| `--no-background-music` | 关 | 成片不加背景音乐 |
+| `--no-bgm` | 关 | 成片不加背景音乐 |
 | `--voice NAME` | 跟随配音语言和引擎 | 选谁来念旁白。用 `reachreel voices` 列出音色，用 `reachreel voices --preview NAME` 试听 |
 | `--voice-engine ENGINE` | `kokoro` | 选择配音方式。`qwen3` 用于 Qwen3 音色，`say` 用于 macOS 测试 |
 | `--voice-speed X` | `1.0` | 基础语速。数值小一点读得更慢，大一点读得更快 |
@@ -443,9 +443,9 @@ reachreel make <source> [options]
 | `--skip-video-check` | 关 | 跳过成片检查 |
 | `--fail-on-warning` | 关 | 成片检查出现警告时也返回退出码 1 |
 | `--only STAGES` | 全部 | 只运行指定阶段，逗号分隔，如 `analyze,script`（仅单视频或已有任务目录） |
-| `--dry-run` | 关 | 只打印将要运行的阶段和缓存状态，不调用模型、不写文件 |
+| `plan` / `batch-plan` | — | 专用只读预览命令：打印将要运行的阶段和缓存状态，不调用模型、不写文件 |
 | `--review-script` | 关 | 跑到脚本阶段停下，输出 `script.md` 供人工确认（仅单视频或已有任务目录） |
-| `--json` | 关 | 向标准输出打印机器可读的 JSON 计划（`--dry-run`）或执行摘要（含 `workdir`、产物路径、QA 报告与 `next_command`） |
+| `--format json` | `text` | 向标准输出打印机器可读的 JSON 计划（`plan` / `batch-plan`）或执行摘要（含 `workdir`、产物路径、QA 报告与 `next_command`） |
 | `--rebuild` | 关 | 重新生成选中的阶段，跳过工作目录缓存和共享缓存的读取（仅单视频或已有任务目录） |
 | `--redo-scenes-and-script` | 关 | 重新划分镜头、重新写稿，可复用画面分析和配音缓存（仅单视频或已有任务目录） |
 | `--verbose` | 关 | 调试日志 |
@@ -465,15 +465,15 @@ reachreel make <source> [options]
 
 用同一个原片和相同制作设置重跑 `make` 时，会复用同一个任务。改完旁白或想继续已有任务时，也可直接传入任务目录。`make` 只补做缺失或已过期的步骤。下面的 `output/xxx` 代表已有任务目录。
 
-命令运行时，进度显示在标准错误流（stderr）。`scan` 显示当前视频的相对路径、该阶段的已处理数和总数，有失败时另外显示失败数。文件识别和技术分析按发现的视频计数，内容分析按已有索引条目的原视频计数，拆成多个片段也只算一个原视频。对重复视频分组时，`scan` 显示当前阶段和已用时间。单视频任务显示原片路径和当前阶段，分析和配音按镜头与片段更新计数，复用的结果也计入进度。部分完成的镜头和失败的镜头分别计数。合成先显示输入准备和检查状态，开始编码后显示百分比，成片保存后才显示 100%。长时间没有状态变化时，终端约每 15 秒重复显示当前状态和已用时间。`--quiet` 和 `--json` 隐藏常规进度。
+命令运行时，进度显示在标准错误流（stderr）。`scan` 显示当前视频的相对路径、该阶段的已处理数和总数，有失败时另外显示失败数。文件识别和技术分析按发现的视频计数，内容分析按已有索引条目的原视频计数，拆成多个片段也只算一个原视频。对重复视频分组时，`scan` 显示当前阶段和已用时间。单视频任务显示原片路径和当前阶段，分析和配音按镜头与片段更新计数，复用的结果也计入进度。部分完成的镜头和失败的镜头分别计数。合成先显示输入准备和检查状态，开始编码后显示百分比，成片保存后才显示 100%。长时间没有状态变化时，终端约每 15 秒重复显示当前状态和已用时间。`--quiet` 和 `--format json` 隐藏常规进度。
 
-**迁移旧命令。** `make`、`analyze` 和 `scan` 已移除 `--out`，`make` 和 `analyze` 也移除了旧别名 `--workdir`。新建任务时，用 `--workspace` 指定父目录，从实际执行的 `--json` 返回中读取 `workdir`。重跑时，把旧命令中 `--out` 或 `--workdir` 指向的已有目录作为位置参数。
+**迁移旧命令。** `make`、`analyze` 和 `scan` 已移除 `--out`，`make` 和 `analyze` 也移除了旧别名 `--workdir`。新建任务时，用 `--workspace` 指定父目录，从实际执行的 `--format json` 返回中读取 `workdir`。重跑时，把旧命令中 `--out` 或 `--workdir` 指向的已有目录作为位置参数。
 
 常用：
 
 ```bash
 # 先确认会跑哪些阶段
-reachreel make output/xxx --only analyze,script --dry-run
+reachreel plan output/xxx --only analyze,script
 
 # 只重做分析 + 文案，不重新配音
 reachreel make output/xxx --only analyze,script
@@ -482,7 +482,7 @@ reachreel make output/xxx --only analyze,script
 reachreel make output/xxx --only subtitle,mix,render
 
 # 先出脚本，人工确认 script.md 后一键续跑
-reachreel make video.mp4 --workspace output --review-script --json
+reachreel make video.mp4 --workspace output --review-script --format json
 # 在返回的 workdir 里编辑 script.json，然后用该目录替换下方的 output/xxx
 reachreel make output/xxx
 
@@ -502,12 +502,12 @@ reachreel make video.mp4 --language en --height 1080 --fps 30
 reachreel analyze video.mp4 --workspace output
 ```
 
-工作目录下的 `manifest.json` 会在 `analysis_elapsed_seconds` 中保存最近一次成功分析的耗时（含两遍分析），单位为秒。加上 `--json` 也会返回相同的 `elapsed_seconds`，并在 `profile` 中给出整片分析结果的路径。耗时包含检查和复用缓存的时间，`--suggest-cuts` 生成裁剪建议是单独的一步。
+工作目录下的 `manifest.json` 会在 `analysis_elapsed_seconds` 中保存最近一次成功分析的耗时（含两遍分析），单位为秒。加上 `--format json` 也会返回相同的 `elapsed_seconds`，并在 `profile` 中给出整片分析结果的路径。耗时包含检查和复用缓存的时间，`--suggest-cuts` 生成裁剪建议是单独的一步。
 
 用 `scenes.json` 所在的工作目录和文件里的镜头编号，导出分析所依据的原片帧。把下面的 `output/analysis` 换成实际目录。
 
 ```bash
-reachreel evidence output/analysis --scene 1 --json
+reachreel evidence output/analysis --scene 1 --format json
 ```
 
 打开 JSON 报告列出的图片，按标记的时间码回看原片。写稿或裁剪前，可以把动作描述与原片帧对照核实。导出证据会复用已保存的分析结果，无需调用模型。[镜头分析和证据字段](VIDEO_ANALYSIS_AND_CUTTING.md#scene-evidence-fields)
@@ -527,17 +527,17 @@ reachreel evidence output/analysis --scene 1 --json
 #### 让 Agent 调用分析流程
 
 ```bash
-reachreel contract --json
-reachreel contract --command edit --json
+reachreel inspect list --format json
+reachreel inspect describe reel.editing.edit --format json
 ```
 
-第一条命令列出已安装的 CLI 命令及其 JSON 选项。`workflows.analyze_and_deliver` 提供执行顺序、参数模板和需要读取的结果字段。将每个 `<placeholder>` 替换为一个参数值。执行 `analyze` 时，把 `<workspace>` 替换为父目录。后续步骤中的 `<workdir>` 使用 `analyze` 返回的 `workdir`。第二条命令展示指定命令的位置参数、选项、取值和可重复项。查询 `cache info` 这样的子命令时，把完整名称作为一个参数传入。
+第一条命令列出所有已注册的能力与元数据。第二条命令返回单个能力的输入/输出 JSON Schema、注解和示例（可用 `reachreel inspect validate <capability_id>` 在执行前校验输入参数）。
 
-先生成旁白脚本，再保存裁剪预览，使脚本版本进入采纳校验。从 `cut_suggestions` 选择 ID 后可试采纳或正式采纳。裁剪建议与试采纳均不改动工作目录，正式采纳才会保存裁剪。没有选中的 ID 时直接执行 `make`。流程在渲染后运行 `check-video --fail-on-warning`，可同时检查进程退出码与 QA 的 `summary.exit_code`。
+先生成旁白脚本，再保存裁剪预览，使脚本版本进入采纳校验。从 `cut_suggestions` 选择 ID 后可试采纳或正式采纳。`suggest-cuts` 与 `edit --preview` 均不改动工作目录，正式采纳才会保存裁剪。没有选中的 ID 时直接执行 `make`。检查进程退出码与 QA 的 `summary.exit_code`。
 
 #### 安装 Agent 工作流
 
-仓库的 [ReachReel Skill](https://github.com/reachpub/ReachReel/blob/main/skills/reachreel/SKILL.md) 包含环境检查、审稿、续跑和质量检查的用法。需要让 Agent 直接调用时，先确认它能在终端运行 `reachreel doctor --json`，并从仓库根目录为所用工具建立链接。
+仓库的 [ReachReel Skill](https://github.com/reachpub/ReachReel/blob/main/skills/reachreel/SKILL.md) 包含环境检查、审稿、续跑和质量检查的用法。需要让 Agent 直接调用时，先确认它能在终端运行 `reachreel doctor --format json`，并从仓库根目录为所用工具建立链接。
 
 Codex
 
@@ -581,10 +581,10 @@ reachreel render output/ski_20261121_203000 --quality balanced
 
 ```bash
 reachreel doctor
-reachreel doctor --json
+reachreel doctor --format json
 ```
 
-`--json` 输出机器可读报告：`{"ok": true, "checks": [{"id", "label", "value", "status", "required", "ok"}]}`。
+`--format json` 输出机器可读报告：`{"ok": true, "checks": [{"id", "label", "value", "status", "required", "ok"}]}`。
 
 检查项：
 
@@ -612,7 +612,7 @@ reachreel config edit                      # 用 $EDITOR 打开
 reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh 相同）
 ```
 
-`config set` 会先检查配置项名称和取值，写入时保留你的注释和其他配置项，并打印真正生效的值。脚本可用 `config list --json` 和 `config get --json`。
+`config set` 会先检查配置项名称和取值，写入时保留你的注释和其他配置项，并打印真正生效的值。脚本可用 `config list --format json` 和 `config get --format json`。
 
 ### 7.5 阶段级命令
 
@@ -629,7 +629,7 @@ reachreel subtitle output/xxx --subtitle-timing segments
 
 # 只重做混音。同一 BGM 目录可复用自动选曲结果。
 reachreel mix output/xxx
-reachreel mix output/xxx --no-background-music
+reachreel mix output/xxx --no-bgm
 reachreel mix output/xxx --background-music inputs/bgm/another.mp3
 
 # 只重新渲染
@@ -650,7 +650,7 @@ reachreel check-video output/xxx
 ```bash
 reachreel check-video output/my-job
 reachreel check-video output/my-job --fail-on-warning
-reachreel check-video output/my-job --json
+reachreel check-video output/my-job --format json
 reachreel check-video output/my-job --config config.toml
 ```
 
@@ -687,7 +687,7 @@ QA 会校验成片与记录的输入是否一致。更新旁白、字幕或混�
 
 ```bash
 reachreel licenses output/xxx
-reachreel licenses output/xxx --output-file /tmp/licenses.md
+reachreel licenses output/xxx --output-path /tmp/licenses.md
 ```
 
 命令从 `manifest.json` 读取 `bgm_metadata`（在 `mix` 阶段由 `inputs/bgm/manifest.json` 写入），并输出 `licenses.md`。如果工作目录是在目录文件出现之前混的音，先重新运行 `reachreel mix output/xxx`。
@@ -698,11 +698,11 @@ reachreel licenses output/xxx --output-file /tmp/licenses.md
 
 ```bash
 reachreel cache info
-reachreel cache clean --dry-run
+reachreel cache clean --preview
 reachreel cache clean --yes
 ```
 
-`cache info` 显示位置、文件数和大小；`cache clean` 不加 `--yes` 不会删除，加 `--dry-run` 只预览。
+`cache info` 显示位置、文件数和大小；`cache clean` 不加 `--yes` 不会删除，加 `--preview` 只预览。
 
 单次运行关闭共享缓存（全局参数放在子命令前面）：
 
@@ -717,10 +717,10 @@ reachreel --cache-dir /tmp/rr-cache run video.mp4
 
 ```bash
 reachreel status output/xxx
-reachreel status output/xxx --json
+reachreel status output/xxx --format json
 ```
 
-加 `--json` 会输出机器可读的结构化报告（包含 `complete`、`video`、`settings`、`script_edited`、`stages`、`artifacts`、`quality_flags`、`qa`、`next_stage` 与 `next_command`），适合脚本集成或让 Codex 等 AI Agent 接续与排查已有任务。
+加 `--format json` 会输出机器可读的结构化报告（包含 `complete`、`video`、`settings`、`script_edited`、`stages`、`artifacts`、`quality_flags`、`qa`、`next_stage` 与 `next_command`），适合脚本集成或让 Codex 等 AI Agent 接续与排查已有任务。
 
 ---
 
@@ -749,11 +749,11 @@ reachreel scan ~/Footage/Trip --workspace ~/Editing --content-language en
 | `--long-clip-split-seconds N` | 对超过 `N` 秒的视频按场景建索引。默认每个视频对应一条记录 |
 | `--content-language zh\|en`、`--vision-model MODEL` | 设置语义描述语言和 Ollama 模型 |
 | `--refresh` | 刷新分析缓存，保留 `catalog.json` 中的 `user_curation` |
-| `-y`、`-q`、`--json` | 分别跳过确认、隐藏常规日志和以 JSON 返回路径、计数及耗时 |
+| `-q`、`--format json` | 分别隐藏常规日志和以 JSON 返回路径、计数及耗时 |
 
 打开索引目录中的 `catalog.json`，可在 `summary` 里查看本次扫描的耗时，单位为秒。`video_elapsed_seconds` 按相对路径记录每个原视频的处理耗时，`elapsed_seconds` 记录整批总耗时。总耗时包含查找素材和整批共用的处理，计时截至写入 `catalog.json` 和 `review.html` 之前，并扣除等待确认的时间。每次复扫都记录当次的实际耗时，包含检查缓存的用时。
 
-扫描脚本可从 `--json` 返回中读取 `catalog_dir`。旧版自定义目录可以继续传给 `pick`。如果要复扫并保留已有标注，请先把整个索引目录移到 `DIR/catalogs/<source_name>/`，再用 `scan --workspace DIR`。
+扫描脚本可从 `--format json` 返回中读取 `catalog_dir`。旧版自定义目录可以继续传给 `pick`。如果要复扫并保留已有标注，请先把整个索引目录移到 `DIR/catalogs/<source_name>/`，再用 `scan --workspace DIR`。
 
 要把索引和素材放在一起，用 `reachreel scan ./Trip --workspace ./Trip`，索引会写到 `./Trip/catalogs/Trip/`。从旧版 `--in-place` 迁移时，先把原来的 `./Trip/.reachreel/` 整体移到 `./Trip/catalogs/Trip/`，再复扫即可保留已有标注。
 
@@ -761,13 +761,13 @@ reachreel scan ~/Footage/Trip --workspace ~/Editing --content-language en
 
 ### 7.11 `reachreel pick`
 
-断开素材盘后也可查询已保存的索引。打开 `pick` 打印的 `review.html`，可查看每组选片的缩略图和入选理由。用 `--name` 保存多组选片。脚本可加 `--json`，从返回的 `output` 读取选片文件路径。
+断开素材盘后也可查询已保存的索引。打开 `pick` 打印的 `review.html`，可查看每组选片的缩略图和入选理由。用 `--name` 保存多组选片。脚本可加 `--format json`，从返回的 `output` 读取选片文件路径。
 
 ```bash
 reachreel pick ~/Editing/catalogs/Trip --theme "sunset seaside" --best-per-group --top 12 --name sunset
 reachreel pick ~/Editing/catalogs/Trip --theme "sunset seaside" --export-for-editing ~/Editing/bundle
 reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-root /Volumes/TravelSSD/Trip \
-  --copy-to ~/Editing/shortlist --export-for-editing ~/Editing/bundle --format mov
+  --handoff-mode copy --handoff-dir ~/Editing/shortlist --export-for-editing ~/Editing/bundle --video-format mov
 ```
 
 | 参数 | 行为 |
@@ -778,12 +778,12 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 | `--exclude-flags FLAGS` | 排除指定画质标记，如 `blurry,severe_shake,too_short` |
 | `--best-per-group`、`--top N` | 每组保留符合条件的最佳镜头，并限制最终选片数量 |
 | `--orientation vertical\|horizontal`、`--no-people` | 按显示方向筛选，或仅保留语义速览确认无人的素材 |
-| `--has-speech`、`--no-speech` | 按索引中的语音活动估计筛选。未知值不会入选这两类 |
+| `--speech`、`--no-speech` | 按索引中的语音活动估计筛选。未知值不会入选这两类 |
 | `--rerank` | 用本地语言模型精排最多 24 条候选。与 `--best-per-group` 同用时，先按组各取一个镜头。模型不可用时继续使用常规筛选 |
 
 人工 `user_curation` 优先于模型推荐。人工标记为排除的片段不会入选。扫描时传入 `--include-live-photos` 后，实况伴生视频才会进入默认候选。
 
-`--symlink-to DIR` 为原片创建软链接，`--copy-to DIR` 复制原片。两种方式均保留相对路径，同一原片有多段入选时也只交接一次。素材盘重新挂载后，传入 `--source-root DIR` 重连。ReachReel 会核对内容指纹，也可在该目录下定位已改名的原片。
+`--handoff-mode symlink --handoff-dir DIR` 为原片创建软链接，`--handoff-mode copy --handoff-dir DIR` 复制原片。两种方式均保留相对路径，同一原片有多段入选时也只交接一次。素材盘重新挂载后，传入 `--source-root DIR` 重连。ReachReel 会核对内容指纹，也可在该目录下定位已改名的原片。
 
 `--export-for-editing DIR` 将入选视频或分段编码为统一规格，有原声时保留，并清除位置元数据。`timeline.xml` 可用于 Premiere Pro 和 DaVinci Resolve，`timeline.fcpxml` 可用于 Final Cut Pro；剪映或 CapCut 可直接导入 `clips/` 下的素材文件。文件名按选片顺序生成，例如 `0001_Dunes.mp4`，其中 `Dunes` 来自索引记录的原片文件名。默认 MP4 使用 H.264/AAC，MOV 使用 ProRes 422 和 PCM。交接目录须为源素材树之外的新目录或空目录。只运行挑片时，全程无需打开或解码原片。
 
@@ -801,7 +801,7 @@ reachreel pick ~/Editing/catalogs/Trip --preset all --name delivery --source-roo
 reachreel make "$HOME/Movies/videos"
 ```
 
-如果原片已经放在别的文件夹，在终端输入 `reachreel make`，按一次空格，再从访达把那个文件夹拖进终端。ReachReel 会自动读取安装时保存的设置。加上 `--dry-run` 可以先预览会处理哪些视频。
+如果原片已经放在别的文件夹，在终端输入 `reachreel make`，按一次空格，再从访达把那个文件夹拖进终端。ReachReel 会自动读取安装时保存的设置。用 `reachreel plan` 可以先预览会处理哪些视频。
 
 #### 先挑片，再审片和制作
 
@@ -814,7 +814,7 @@ reachreel pick "$HOME/reach-workspace/reachreel/output/catalogs/videos" --best-p
 
 如果你选了别的工作区，把该工作区下的索引目录传给 `pick`。打开终端打印的 `review.html`，取消勾选不想制作的片段，点 **复制制作命令**，再粘贴到终端运行。ReachReel 会按入选顺序制作勾选的片段，并保留各自的原片区间。
 
-复制的命令包含这次勾选结果，原片和原选片文件继续保留。勾选的原片找不到时，ReachReel 会报告这条失败，并继续处理其他条目。如果想在访达里审片，可以用 `pick --copy-to shortlist` 复制入选原片，把不合适的副本移出 `shortlist`，再运行 `reachreel make shortlist`。要保留长视频中的入选区间，请使用网页审片。
+复制的命令包含这次勾选结果，原片和原选片文件继续保留。勾选的原片找不到时，ReachReel 会报告这条失败，并继续处理其他条目。如果想在访达里审片，可以用 `pick --handoff-mode copy --handoff-dir shortlist` 复制入选原片，把不合适的副本移出 `shortlist`，再运行 `reachreel make shortlist`。要保留长视频中的入选区间，请使用网页审片。
 
 #### 找到成片
 
@@ -823,10 +823,10 @@ reachreel pick "$HOME/reach-workspace/reachreel/output/catalogs/videos" --best-p
 #### 其他选项和返工
 
 - 传入文件夹时，ReachReel 也会查找子文件夹里的视频，并跳过软链接和已有的 ReachReel 任务目录。选片所用的素材盘换了挂载位置时，加 `--source-root /Volumes/TravelSSD/Trip`，按内容指纹重新定位原片。
-- 用 `--config FILE` 指定另一份配置，也可用 `--language en`、`--voice`、`--subtitle-mode selectable` 或 `--no-background-music` 调整整批设置。用 `reachreel make --help` 查看全部选项，用 `--workspace DIR` 选择本次的工作区。
+- 用 `--config FILE` 指定另一份配置，也可用 `--content-language en`、`--voice`、`--subtitle-mode selectable` 或 `--no-bgm` 调整整批设置。用 `reachreel make --help` 查看全部选项，用 `--workspace DIR` 选择本次的工作区。
 - 传入 `--video-context` 或 `--background-music FILE` 等整批制作参数时，会应用到该批次里的每一条视频。单任务流程控制参数（`--only`、`--review-script`、`--prepare-post`、`--rebuild`、`--redo-scenes-and-script`）不能直接用于整个文件夹或选片文件；如需对其中某一条单独审稿或重跑阶段，请直接把 `<batch_dir>/jobs/` 下对应的任务目录传给 `reachreel make`。
 - 批次报告逐条列出任务目录 `workdir`、成片路径 `output`、质检摘要及错误信息。若画面证据不足以生成旁白，该片段会标为 `no_grounded_narration`。MP4 保存在 `jobs/` 下各自的任务目录，可用 `reachreel studio --workspace <batch_dir>/jobs --open` 集中查看。
-- 某条失败后，批次继续制作其他条目，并以退出码 1 结束。根据报告定位任务，修好素材或任务设置后重跑同一条命令。当前有效的结果会复用，缺失或过期的阶段会按任务续跑。修改整批制作设置会创建另一组任务，已有结果仍保留在磁盘上。用 `--fail-on-warning` 将质检警告判为失败，或加 `--json` 将报告输出到 stdout。
+- 某条失败后，批次继续制作其他条目，并以退出码 1 结束。根据报告定位任务，修好素材或任务设置后重跑同一条命令。当前有效的结果会复用，缺失或过期的阶段会按任务续跑。修改整批制作设置会创建另一组任务，已有结果仍保留在磁盘上。用 `--fail-on-warning` 将质检警告判为失败，或加 `--format json` 将报告输出到 stdout。
 
 <a name="automatic-production"></a>
 
@@ -842,7 +842,7 @@ reachreel run <source-video-folder> [--basic] [--theme TEXT] [--preset PRESET] [
 reachreel run "$HOME/Movies/videos"
 ```
 
-`run` 接受源视频文件夹。制作单个视频或继续已有任务请用 `reachreel make`。用 `--dry-run` 预览执行步骤。整片分析会建议视频方向和文案口吻，给出理由，并建议怎样给画面、原声与旁白留空间。自动写稿按这个方向走，结果可在 `batch.html` 查看。用 `--video-context` 提供真实背景或你本人的感受，用 `--narration-style` 覆盖措辞和叙述视角，用 `--narration-amount` 调整旁白量。配音、字幕、配乐与画面分析可通过 `--config FILE` 配置。
+`run` 接受源视频文件夹。制作单个视频或继续已有任务请用 `reachreel make`。用 `reachreel batch-plan` 预览执行步骤。整片分析会建议视频方向和文案口吻，给出理由，并建议怎样给画面、原声与旁白留空间。自动写稿按这个方向走，结果可在 `batch.html` 查看。用 `--video-context` 提供真实背景或你本人的感受，用 `--narration-style` 覆盖措辞和叙述视角，用 `--narration-amount` 调整旁白量。配音、字幕、配乐与画面分析可通过 `--config FILE` 配置。
 
 自动选择的文案口吻用于指导写稿。你可以用 `--narration-style` 改写法，用 `--voice-style` 调整配音的朗读听感。
 
@@ -866,18 +866,18 @@ reachreel run "$HOME/Movies/videos"
 先预览自动合剪，再使用同一个工作区制作。
 
 ```bash
-reachreel run "$HOME/Movies/videos" --auto-join --dry-run
+reachreel batch-plan "$HOME/Movies/videos" --auto-join
 reachreel run "$HOME/Movies/videos" --auto-join
 ```
 
 `--auto-join` 会把拍摄时间接近、素材索引显示主体一致的两三条入选镜头合剪。依据不足的素材各自出片。合剪沿用每条素材入选的范围。工作区已有这批素材的扫描结果时，预览会显示分组、顺序、原片范围和预计时长。尚未扫描时，预览显示将要执行的步骤。
 
-想自己选素材，就按成片顺序重复填写 `--join-clip FILE`。文件路径相对于素材文件夹。只保留文件中的一段时，同时填写起点和终点，支持秒数、`MM:SS` 或 `HH:MM:SS`。下面的命令保留街角镜头的全段，再接上缆车转弯镜头的第 2.5 至第 9 秒。加上 `--dry-run` 可以先预览。
+想自己选素材，就按成片顺序重复填写 `--join-clip FILE[:START-END]`。文件路径相对于素材文件夹。只保留文件中的一段时，在冒号后填写起止时间，支持秒数、`MM:SS` 或 `HH:MM:SS`。下面的命令保留街角镜头的全段，再接上缆车转弯镜头的第 2.5 至第 9 秒。用 `reachreel batch-plan` 可以先预览。
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
   --join-clip "street corner.mp4" \
-  --join-clip "cable car turn.mp4" 2.5 9
+  --join-clip "cable car turn.mp4:2.5-9"
 ```
 
 每个配旁白的合剪组分析一次，写一份旁白，输出一条成片。打开打印出的 `batch.html` 就能播放并查看风格建议。合剪任务的 `manifest.json` 记录各原片、保留范围及拼接后的对应时间。可以用 `reachreel make <workdir>` 继续合剪任务，也可以在该任务上使用现有的裁剪命令。
@@ -894,29 +894,30 @@ reachreel run "$HOME/Movies/videos" \
 
 用 `--edit-only` 直接出保留原声的 MP4，跳过旁白、配音、字幕和配乐。手动指定片段时只需要原片和 FFmpeg。用 `--join-audio-fade SECONDS` 让接点两边的原声短暂交叠，范围为 0–1 秒，默认 0，画面剪点仍在选定帧上。预览建议调整静音边缘时，修改对应 `--join-clip` 的起止时间。
 
-手动合剪时，用 `--join-detail JOIN X Y ZOOM SECONDS` 明确采用一段特写。接点从 1 编号，`X` 和 `Y` 是成片画布上 0–1 的中心位置，`ZOOM` 大于 1 且最多 3，时长最多 3 秒，从后段保留区间的开头算起。
+手动合剪时，用 `--join-details` JSON 明确采用一段特写。接点从 1 编号，`x` 和 `y` 是成片画布上 0–1 的中心位置，`zoom` 大于 1 且最多 3，`duration` 最多 3 秒，从后段保留区间的开头算起。
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4" 1.1 10.8 --join-clip "cable car turn.mp4" 0.2 9.033 \
-  --edit-only --join-audio-fade 0.1 --join-detail 1 0.74 0.71 1.714 0.933
+  --join-clips "street corner.mp4:1.1-10.8" --join-clips "cable car turn.mp4:0.2-9.033" \
+  --edit-only --join-audio-fade 0.1 \
+  --join-details '[{"join":1,"x":0.74,"y":0.71,"zoom":1.714,"seconds":0.933}]'
 ```
 
 #### 剪辑参数速查
 
 | 你想做什么 | 用哪个命令和参数 |
 |---|---|
-| 自动将相关镜头分组 | `run SOURCE --auto-join --dry-run` 在已有扫描结果时显示分组。确认后去掉 `--dry-run` 即可制作。 |
-| 自己指定原片、顺序和入点出点 | `run SOURCE --join-clip FILE [START END] ...`。每段重复填一次 `--join-clip`。同一次运行在 `--join-clip` 和 `--auto-join` 中选一个。 |
-| 播放接点或让接点更自然 | `run --preview-joins` 导出短片，`--join-audio-fade` 让原声交叠，`--join-detail` 采纳手动合剪的特写。 |
+| 自动将相关镜头分组 | `batch-plan SOURCE --auto-join` 在已有扫描结果时显示分组。确认后运行 `run SOURCE --auto-join` 即可制作。 |
+| 自己指定原片、顺序和入点出点 | `run SOURCE --join-clips FILE[:START-END] ...`。每段重复填一次 `--join-clips`。同一次运行在 `--join-clips` 和 `--auto-join` 中选一个。 |
+| 播放接点或让接点更自然 | `run --preview-joins` 导出短片，`--join-audio-fade` 让原声交叠，`--join-details` 采纳手动合剪的特写。 |
 | 只剪辑、保留原声 | `run --edit-only` 直接出 MP4。 |
 | 保留或删去已有任务的部分画面 | `edit WORKDIR --keep-ranges RANGES`、`--remove-ranges RANGES` 或 `--trim-black-edges`。用 `--reset-cuts` 恢复到任务的完整输入。 |
-| 查找并核对可剪的地方 | `edit WORKDIR --suggest-cuts --json` 列出建议。用 `evidence WORKDIR --cut-suggestions-file FILE --cut-id ID` 看裁剪前后，再将同一文件交给 `edit --accept-cut ID` 保存所选建议。 |
-| 预览、出片或撤销 | `edit --dry-run` 检查会改什么，`--update-video` 保存并更新成片，`--undo` 恢复上一次编辑快照。 |
-| 调整措辞或原声 | 写稿时用 `--narration-style`、`--narration-amount` 和 `--video-context`。已有任务可用 `mix --original-audio-volume` 调原声、用 `--no-background-music` 关闭配乐，再用 `make` 更新成片。 |
+| 查找并核对可剪的地方 | `suggest-cuts WORKDIR --format json` 列出建议。用 `evidence WORKDIR --mode cut --cut-suggestions-path FILE --cut-id ID` 看裁剪前后，再将同一文件交给 `edit --cut-suggestions-path FILE --accept-cuts ID` 保存所选建议。 |
+| 预览、出片或撤销 | `edit --preview-only` 检查会改什么，`--update-video` 保存并更新成片，`undo WORKDIR` 恢复上一次编辑快照。 |
+| 调整措辞或原声 | 写稿时用 `--narration-style`、`--narration-amount` 和 `--video-context`。已有任务可用 `mix --original-audio-volume` 调原声、用 `--no-bgm` 关闭配乐，再用 `make` 更新成片。 |
 | 在剪辑软件精修接点 | 用 `export WORKDIR` 生成[剪辑素材包](#editor-export)，交给编辑软件继续处理。 |
 
-合剪画面使用硬切。自动合剪只把同一画面方向的素材归为一组。手动合剪以第一段素材确定画布，其余素材按比例适配，必要时留边。`run --dry-run` 显示剪辑计划。对合剪任务使用 `edit` 时，裁剪范围按尚未进一步裁剪的拼接源计时。通过 `manifest.json` 可以查到对应的各原片时间。
+合剪画面使用硬切。自动合剪只把同一画面方向的素材归为一组。手动合剪以第一段素材确定画布，其余素材按比例适配，必要时留边。`batch-plan` 显示剪辑计划。对合剪任务使用 `edit` 时，裁剪范围按尚未进一步裁剪的拼接源计时。通过 `manifest.json` 可以查到对应的各原片时间。
 
 ## 8. 输出目录
 
@@ -943,7 +944,7 @@ output/<视频名>_<任务编号>/
 └── tts/               # 每段配音 wav
 ```
 
-成片自动使用 `<源文件名>_narrated.mp4`，例如 `video.mov` 生成 `video_narrated.mp4`。脚本应读取 `manifest.json` 的 `output`，或从 `status --json` 读取 `artifacts.output`。旧任务可继续读取 `final.mp4`，重新渲染后任务记录会指向新文件名。
+成片自动使用 `<源文件名>_narrated.mp4`，例如 `video.mov` 生成 `video_narrated.mp4`。脚本应读取 `manifest.json` 的 `output`，或从 `status --format json` 读取 `artifacts.output`。旧任务可继续读取 `final.mp4`，重新渲染后任务记录会指向新文件名。
 
 ### `script.json`
 
@@ -1019,7 +1020,7 @@ reachreel make video.mp4 \
 ### 9.6 不加背景音乐
 
 ```bash
-reachreel make video.mp4 --no-background-music
+reachreel make video.mp4 --no-bgm
 ```
 
 工作目录会为 `make` 和 `edit --update-video` 保留这项设置。需要重新添加音乐时，运行 `reachreel mix output/xxx --background-music track.wav` 或导入一条 BGM。
@@ -1069,7 +1070,7 @@ reachreel make output/xxx
 
 渲染完成后，`review.md` 并排显示实测的成片旁白时间和原片镜头时间码。
 
-裁剪后时长不足以容纳完整的画面描述时，ReachReel 可以采用能独立成句的较短事实，也可以从一条现有观察提炼短句，再独立核查短句是否保留原意。若可用时长内没有合适的有据句子，`reachreel script --json` 和 `reachreel status --json` 会返回 `narration_status: no_grounded_narration`。使用 `reachreel make` 可以渲染无旁白和旁白字幕的版本。原声和已选配乐仍按正常的混音设置处理。
+裁剪后时长不足以容纳完整的画面描述时，ReachReel 可以采用能独立成句的较短事实，也可以从一条现有观察提炼短句，再独立核查短句是否保留原意。若可用时长内没有合适的有据句子，`reachreel script --format json` 和 `reachreel status --format json` 会返回 `narration_status: no_grounded_narration`。使用 `reachreel make` 可以渲染无旁白和旁白字幕的版本。原声和已选配乐仍按正常的混音设置处理。
 
 也可以分步做，避免一次跑完整条：
 
@@ -1159,7 +1160,7 @@ XML 时间线使用视频画面，并把旁白单独放置。导入 `subtitles.s
 剪辑软件需要 MOV、特定帧率，或需要替换已有素材包时，按需选择下面的命令。
 
 ```bash
-reachreel export output/my-job --format mov --output-dir output/my-job-prores
+reachreel export output/my-job --video-format mov --output-dir output/my-job-prores
 reachreel export output/my-job --fps 30 --output-dir output/my-job-30fps
 reachreel export output/my-job --overwrite
 ```
@@ -1172,38 +1173,38 @@ MP4 使用 H.264 和 AAC，MOV 使用 ProRes 422 和 PCM。两种视频均不压
 
 ### 10.7 改旁白或裁剪原片
 
-`reachreel edit` 默认把修改保存到已有任务。想在同一条命令里更新成片，加上 `--update-video`。也可以先保存几项修改，再用 `reachreel make` 一起出片。想先看看会改什么，加上 `--dry-run`。
+`reachreel edit` 默认把修改保存到已有任务。想在同一条命令里更新成片，加上 `--update-video`。也可以先保存几项修改，再用 `reachreel make` 一起出片。想先看看会改什么，加上 `--preview`。
 
 `edit` 和 `import` 默认使用任务已保存的旁白和配音语言。用 `--ui-language` 切换终端提示的语言。加了 `--update-video` 时，可用 `--cache-dir` 指定共享缓存目录，或用 `--no-cache` 跳过共享缓存。
 
 示例中的 `output/my-job` 是已有任务的目录路径。如果已经在 `output` 目录里，可以把路径写成 `my-job`。
 
-改一句旁白时，先在 `script.md` 或 `script.json` 里找到段落编号，再用 `--narration-segment` 选中这一段。经常编辑时，可以用 `-s` 选段、用 `-u` 更新成片。
+改一句旁白时，先在 `script.md` 或 `script.json` 里找到段落编号，再用 `--segment-id` 选中这一段。
 
 ```bash
-reachreel edit output/my-job --narration-segment 3 --text "我们沿着河往前走。" --update-video
+reachreel edit output/my-job --segment-id 3 --text "我们沿着河往前走。" --update-video
 ```
 
 要裁掉开头两秒，在 `--remove-ranges` 里填**原片**的时间区间。想只保留指定区间，用 `--keep-ranges`。裁剪记录保存在任务的 `cuts.json` 里。
 
 ```bash
-reachreel edit output/my-job --remove-ranges "0-2" --dry-run
+reachreel edit output/my-job --remove-ranges "0-2" --preview
 reachreel edit output/my-job --remove-ranges "0-2" --update-video
 ```
 
 #### 跳过或恢复一段旁白
 
-用段落编号选中一句话，就可以在配音和字幕里跳过它。想加回来时，对同一编号使用 `--restore-segment`。
+用段落编号搭配 `--no-enabled`，就可以在配音和字幕里跳过它。想加回来时，对同一编号使用 `--enabled`。
 
 ```bash
-reachreel edit output/my-job --narration-segment 6 --skip-segment --update-video
-reachreel edit output/my-job --narration-segment 6 --restore-segment --update-video
+reachreel edit output/my-job --segment-id 6 --no-enabled --update-video
+reachreel edit output/my-job --segment-id 6 --enabled --update-video
 ```
 
 如果为某一段导入过录音，可以用 `--use-generated-voiceover` 切回自动配音。ReachReel 会按这一段的文案和音色设置生成配音。
 
 ```bash
-reachreel edit output/my-job --narration-segment 3 --use-generated-voiceover --update-video
+reachreel edit output/my-job --segment-id 3 --use-generated-voiceover --update-video
 ```
 
 #### 更多编辑用法
@@ -1213,54 +1214,54 @@ reachreel edit output/my-job --narration-segment 3 --use-generated-voiceover --u
 ```bash
 # 在使用 Kokoro 中文配音的任务中调整一段的音色、语速、起点和音量
 reachreel edit output/my-job \
-  --narration-segment 3 \
+  --segment-id 3 \
   --voice zf_xiaoni --voice-speed 1.05 --segment-start 14.5 --voice-volume-db 1.5 \
   --update-video
 
 # 恢复第 3 段的自动落点
-reachreel edit output/my-job --narration-segment 3 --segment-start auto --update-video
+reachreel edit output/my-job --segment-id 3 --segment-start auto --update-video
 
 # 保留原片中的两个区间，或恢复完整原片
 reachreel edit output/my-job --keep-ranges 2.0-34.5,41.0-88.0 --update-video
 reachreel edit output/my-job --reset-cuts --update-video
 
 # 撤销上一次微调（从 .history/ 恢复 script.json 与 cuts.json）
-reachreel edit output/my-job --undo --update-video
+reachreel undo output/my-job --update-video
 ```
 
 #### 裁掉原片首尾黑场
 
 ```bash
-reachreel edit output/my-job --trim-black-edges --dry-run
+reachreel edit output/my-job --trim-black-edges --preview-only
 reachreel edit output/my-job --trim-black-edges --update-video
 ```
 
-`--trim-black-edges` 检测原片首尾持续至少 0.5 秒的黑场，保留检测到的淡入淡出，裁掉其余首尾黑场。探测媒体后即可使用，已有的裁剪和原片中段会保留。预览时加上 `--json`，可在 `cut_suggestions` 中查看原片时间范围与原因。保存修改时，保留范围写入 `cuts.json`。
+`--trim-black-edges` 检测原片首尾持续至少 0.5 秒的黑场，保留检测到的淡入淡出，裁掉其余首尾黑场。探测媒体后即可使用，已有的裁剪和原片中段会保留。预览时加上 `--format json`，可在 `cut_suggestions` 中查看原片时间范围与原因。保存修改时，保留范围写入 `cuts.json`。
 
 #### 检查并采纳裁剪建议
 
-`--suggest-cuts` 会为已确认动作前后或动作之间的静音静止段生成裁剪建议。先保存建议，再预览选中的裁剪，最后采纳并更新成片。把示例里的 `head` 换成建议文件中列出的编号。
+`reachreel suggest-cuts` 会为已确认动作前后或动作之间的静音静止段生成裁剪建议。先保存建议，再预览选中的裁剪，最后采纳并更新成片。把示例里的 `head` 换成建议文件中列出的编号。
 
 ```bash
-reachreel edit output/my-job --suggest-cuts --json > cut-suggestions.json
-reachreel edit output/my-job --cut-suggestions-file cut-suggestions.json --accept-cut head --dry-run
-reachreel edit output/my-job --cut-suggestions-file cut-suggestions.json --accept-cut head --update-video
+reachreel suggest-cuts output/my-job --format json > cut-suggestions.json
+reachreel edit output/my-job --cut-suggestions-path cut-suggestions.json --accept-cuts head --preview-only
+reachreel edit output/my-job --cut-suggestions-path cut-suggestions.json --accept-cuts head --update-video
 ```
 
 想在采纳前看原片和裁后的接点，可以用同一份建议文件和编号导出对照片段。
 
 ```bash
-reachreel evidence output/my-job --cut-suggestions-file cut-suggestions.json --cut-id head --json
+reachreel evidence output/my-job --mode cut --cut-suggestions-path cut-suggestions.json --cut-id head --format json
 ```
 
-处理新视频时，`reachreel analyze input.mp4 --workspace output --suggest-cuts --json` 会把建议一起放进分析结果。将上面命令里的 `output/my-job` 换成返回的 `workdir`。
+处理新视频时，`reachreel analyze input.mp4 --workspace output --suggest-cuts --format json` 会把建议一起放进分析结果。将上面命令里的 `output/my-job` 换成返回的 `workdir`。
 
-采纳前先播放两段对照片段。对照保留了原声，可以检查接点是否保留了你需要的动作和声音。要从同一份建议文件选择多条裁剪，可以重复传入 `--accept-cut`，每次使用不同编号。如果预览提示旁白时间冲突，先重新生成或导入受影响段落的配音，再次预览。修改稿件或裁剪范围后，或者采纳一条建议后，需重新生成建议。
+采纳前先播放两段对照片段。对照保留了原声，可以检查接点是否保留了你需要的动作和声音。要从同一份建议文件选择多条裁剪，可以重复传入 `--accept-cuts`，每次使用不同编号。如果预览提示旁白时间冲突，先重新生成或导入受影响段落的配音，再次预览。修改稿件或裁剪范围后，或者采纳一条建议后，需重新生成建议。
 
 采纳裁剪并渲染后，可以从成片导出剪接点和片头片尾裁剪处的实际画面及混音：
 
 ```bash
-reachreel evidence output/my-job --rendered-cuts --json
+reachreel evidence output/my-job --mode rendered_cuts --format json
 ```
 
 打开报告列出的视频片段，核对成片接点的画面与声音。用 `reachreel check-video output/my-job` 检查完整成片。[裁剪建议和证据字段](VIDEO_ANALYSIS_AND_CUTTING.md#cut-evidence-fields)
@@ -1271,44 +1272,44 @@ reachreel evidence output/my-job --rendered-cuts --json
 
 ### 10.8 导回字幕、音频或剪辑时间线
 
-`reachreel import` 默认把外部改好的文件保存到任务。想把导入结果用到成片里，加上 `--update-video` 或 `-u`。下面的命令会导回修好的 SRT 字幕并更新成片。
+`reachreel import` 默认把外部改好的文件保存到任务。想把导入结果用到成片里，加上 `--update-video`。下面的命令会导回修好的 SRT 字幕并更新成片。
 
 ```bash
-reachreel import output/my-job --subtitles edited.srt --update-video
+reachreel import output/my-job --subtitles-path edited.srt --update-video
 ```
 
 要把改好的时间线导回来，先从剪辑软件导出 `.xml`（Premiere Pro、达芬奇）或 `.fcpxml`（Final Cut Pro），再预览哪些修改会被导入。
 
 ```bash
-reachreel import output/my-job --timeline edited.fcpxml --dry-run
-reachreel import output/my-job --timeline edited.fcpxml --update-video
+reachreel import output/my-job --timeline-path edited.fcpxml --preview-only
+reachreel import output/my-job --timeline-path edited.fcpxml --update-video
 ```
 
 导入 XML/FCPXML 时，主视频轨的硬切会写入 `cuts.json`，按段导出的旁白切片位置与删减会同步到 `script.json` 的 `start_override` / `enabled`，检测到不支持的转场或变速特效时会明确发出警告。
 
 #### 替换旁白录音
 
-用 `--narration-audio` 替换整条录音，或用 `--narration-segment-audio ID=FILE` 替换其中一段。段落编号见 `script.md` 或 `script.json`。需要替换多段时，可以重复指定 `--narration-segment-audio`。
+用 `--narration-audio-path` 替换整条录音，或用 `--segment-audio ID=FILE` 替换其中一段。段落编号见 `script.md` 或 `script.json`。需要替换多段时，可以重复指定 `--segment-audio`。
 
 ```bash
-reachreel import output/my-job --narration-audio voiceover.wav --update-video
-reachreel import output/my-job --narration-segment-audio "3=recordings/line 3.wav" --update-video
+reachreel import output/my-job --narration-audio-path voiceover.wav --update-video
+reachreel import output/my-job --segment-audio "3=recordings/line 3.wav" --update-video
 ```
 
 #### 复用同一个原片的裁剪清单
 
-用 `--cut-list` 导入 ReachReel 的 `cuts.json` 文件副本，其中记录了要保留的原片片段。可以先预览，再将裁剪保存到任务并更新成片。
+用 `--cut-list-path` 导入 ReachReel 的 `cuts.json` 文件副本，其中记录了要保留的原片片段。可以先预览，再将裁剪保存到任务并更新成片。
 
 ```bash
-reachreel import output/my-job --cut-list saved-cuts.json --dry-run
-reachreel import output/my-job --cut-list saved-cuts.json --update-video
+reachreel import output/my-job --cut-list-path saved-cuts.json --preview-only
+reachreel import output/my-job --cut-list-path saved-cuts.json --update-video
 ```
 
 #### 导入旁白稿或背景音乐
 
 ```bash
-reachreel import output/my-job --script script.md --update-video
-reachreel import output/my-job --background-music new-bgm.mp3 --update-video
+reachreel import output/my-job --script-path script.md --update-video
+reachreel import output/my-job --background-music-path new-bgm.mp3 --update-video
 ```
 
 <a name="open-studio"></a>
@@ -1340,13 +1341,13 @@ reachreel studio output/my-job --open
 
 ```bash
 reachreel prepare-post output/my-job
-reachreel prepare-post output/my-job --content-language en --json
+reachreel prepare-post output/my-job --content-language en --format json
 reachreel make video.mp4 --workspace output --prepare-post
 ```
 
 素材包保存在工作目录下的 `publish/<draft-id>/`。有裁剪清单时，`cover.jpg` 从保留的原片区间抽取，否则从整段原片抽取。ReachReel 按清晰度和曝光对候选帧排序，再根据保存的镜头证据选择体现文案主体的封面。`metadata.json` 记录所选封面帧的原片时间和可用的镜头 ID。该文件还包括两个或三个备选标题和一段可编辑的简介，由配置的 Ollama 文本模型根据保存的镜头证据和 `--video-context` 撰写。发布前请检查封面和文案。
 
-`prepare-post` 复用保存的分析结果，可在渲染前运行。每次成功运行都会生成一份新草稿，并在 `manifest.json` 的 `publishing_package` 中记录文件路径及原片、分析和裁剪的指纹。修改裁剪后应重新生成草稿。命令输出元数据文件路径，使用 `--json` 时会返回两个文件的路径。运行 `make --prepare-post --json` 时，这些路径位于 `publishing_package` 下。
+`prepare-post` 复用保存的分析结果，可在渲染前运行。每次成功运行都会生成一份新草稿，并在 `manifest.json` 的 `publishing_package` 中记录文件路径及原片、分析和裁剪的指纹。修改裁剪后应重新生成草稿。命令输出元数据文件路径，使用 `--format json` 时会返回两个文件的路径。运行 `make --prepare-post --format json` 时，这些路径位于 `publishing_package` 下。
 
 ### 发布前检查成片
 

@@ -2,123 +2,440 @@
 
 # 能力运行时
 
-本文规定如何渐进迁移：用 Python `apcore` 作为 ReachReel 的能力运行时，切换后默认使用 `apcore-surfaces[cli]` 作为 CLI 适配层。内容包括交付契约、组件边界、兼容性测试、迁移与回滚。本文是拟议设计，不代表已安装版本的行为。
+本文定义 ReachReel 基于 Python `apcore`（`0.35.0`）与 `apcore-kit[cli]`（`0.3.1`，通过 `apcore_kit.core` 重新导出 `apcore`）的全新插件模块化架构规范。由于项目仍处于早期开发阶段，本方案不背负历史 `argparse` 兼容包袱，直接采用能力优先的插件模型：每个功能域是一个自包含的 `FeaturePlugin`，向运行时注册带类型的 `apcore` 模块，由 `apcore_kit.cli` 通过 `GroupedModuleGroup` 与 `ExposureFilter` 原生投影为 CLI，并由 ReachReel Studio 共享同一运行时。
 
-相关文档：[开发文档](DEVELOPMENT.md)、[桌面版与多前端架构](DESKTOP_ARCHITECTURE.md)、[视频分析与裁剪](VIDEO_ANALYSIS_AND_CUTTING.md)、[路线图](ROADMAP.md)。
+相关文档：[开发文档](DEVELOPMENT.md)、[桌面版与多前端架构](DESKTOP_ARCHITECTURE.md)、[扩展与分发设计](EXTENSIONS_AND_DISTRIBUTION.md)、[视频分析与裁剪](VIDEO_ANALYSIS_AND_CUTTING.md)、[路线图](ROADMAP.md)。
 
-## 1. 范围与交付契约
+## 1. 架构原则与边界
 
-第一阶段仍要让创作者将自己的素材在本地完成分析、审校旁白、修改和交付。架构上的变化是 CLI 和 Studio 调用同一组有类型的应用操作，而不是重写媒体处理。桌面端仍是制作环境；手机客户端和远程 Studio 都不是前置条件。
+ReachReel 的核心价值是全本地、可续跑的视频旁白制作工厂（`workdir` + `manifest.json` + 阶段中间产物 + QA 闸门）。本次重构将庞大的单体 `argparse` CLI（`cli/main.py`，约 2.2k 行）与过载的编排器（`pipeline/orchestrator.py`，约 3.8k 行）替换为插件模块化的能力运行时，同时完整保留已经验证的 Python 媒体与 ML 核心层（`engines/`、`media/`、`generation/`、`domain/`）。
 
-| ID | 要求 | 验收测试 | 门槛 |
+### 1.1 为什么选择 Python `apcore 0.35.0` + `apcore-kit 0.3.1`
+
+- **原生契合 Python 媒体与 ML 栈：** ReachReel 的媒体处理与本地模型流水线（`mlx-audio`、`mlx-whisper`、`misaki[zh]`、`opencv-python-headless`、`numpy`、FFmpeg、Ollama）均为 Python 实现，直接接入 Python `apcore` / `apcore-kit` 可完整保留下层能力，无需额外 sidecar 或跨进程通信开销。
+- **单依赖接入并共享 Core：** `apcore-kit==0.3.1` 声明依赖 `apcore>=0.35.0,<0.36`，并通过 `apcore_kit.core` 完整转导出所有公开 Core 模块且保持对象恒等（`apcore_kit.core.Registry is apcore.Registry`）。ReachReel 在 `pyproject.toml` 中声明 `apcore-kit[cli]>=0.3.1,<0.4`，统一经 `apcore_kit.core` 导入 Core、经 `apcore_kit.cli` 导入 CLI 适配层。
+- **固定 11 步治理执行链（无旧中间件包袱）：** `apcore 0.35.0` 移除了可编辑洋葱中间件链，改用强类型扩展点（`Normalizer`、`AdmissionGuard`、`ResourceFactory`、`UnitOfWorkFactory`、`OutcomeObserver`）、两阶段 `Authorizer`、`ErrorCodeRegistry` 与结构化 `InvocationOutcome`。
+- **基于 Kit 原语的插件优先扩展：** 不再维护双 CLI，不再在 `contract.py` 反射 `argparse` 内部结构，也不必每加一个特性就修改中央 CLI 文件；每个功能域落在独立插件包中，其注册的 `apcore` 模块自动获得 CLI 投影（`GroupedModuleGroup` + `build_module_command`）、`--format json|table|yaml|jsonl`、`--fields`、`--input`、`--trace`、`--dry-run` 调用预检以及机器可读发现命令（`inspect list|describe|validate`）。
+- **平滑衔接未来扩展与多入口：** 基于干净、Schema 优先的插件注册表，后续如需提供可选的 `apcore_kit.mcp` / `apcore_kit.a2a` 入口只需约 20 行薄适配，并可直接对接 `apcore_kit.packs` 与 `apcore_kit.toolkit.BindingLoader` 实现[扩展与分发设计](EXTENSIONS_AND_DISTRIBUTION.md)。
+
+### 1.2 两层插件模型（以及为什么采用显式清单而非目录盲扫）
+
+ReachReel 将可扩展性清晰划分为两层，确保新开发者一眼就能定位代码归属：
+
+| 插件层次 | 扩展什么 | 实现机制 | 是否经过 `apcore Executor` |
 |---|---|---|---|
-| R1 | 每个迁移后的操作在 Python `apcore` 中只注册一次；普通公开命令使用 `apcore-surfaces[cli]`。 | 通过安装后的 `reachreel status <workdir>` 恰好调用一次已注册的能力；用相同输入直接调用也得到同一报告。最终执行路径无 `argparse` 反射，也不解析并转发旧 argv。 | M1、M5 |
-| R2 | 保持现有 CLI（含 `reachreel` 和 `python -m reachreel`）与 Studio HTTP 和事件契约。 | 对照测试覆盖可接受的 argv、面向人的输出与 JSON、退出码及 Studio API 响应；两套语言包继续可用。 | M1–M5 |
-| R3 | 保持工作目录、单写入方、证据修订标识和阶段复用。 | 打开迁移前的任务，无需迁移或额外模型调用。修改旁白后续跑，确认未重做分析。过期的裁剪选择仍按原规则拒绝。 | M2–M5 |
-| R4 | 区分调用预检与 ReachReel 的业务预览。 | 预览执行相同的读取并报告相同计划或修改差异；不调用模型，不写入任务、设置或缓存状态；错误和退出行为不变。无效输入不得变成成功的空预览。 | M3 |
-| R5 | 保持本地执行和用户确认。不新增默认监听器、外发请求、特权工具入口或后台下载。 | 已准备好环境的受支持 Mac 断网后能完成冒烟测试。验证原有路径确认与 Studio 授权；拒绝不产生副作用。 | M0–M5 |
-| R6 | 迁移期间保持 Studio 队列、进度、取消与故障隔离。 | 取消排队任务不启 worker；取消运行中任务会停止阶段 worker 及其子进程；重启后已完成产物可复用，中断产物不标记为有效。 | M4 |
-| R7 | 从正常发布制品交付集成后的 CLI。 | 全新 macOS 环境无需相邻源码仓或 editable 安装即可安装 wheel 和依赖；通过已安装的两个入口运行帮助与冒烟流程。 | M0、M5 |
+| **A 层：特性插件（`capabilities/features/*`）** | 面向用户的命令、工作流与 Studio 操作（`diagnostics`、`stages`、`production`、`catalog`、`delivery`、`editing`，以及未来新增的 `cover`、`highlights` 等） | 轻量 `FeaturePlugin` 协议，向 `FeatureHost` 注册带类型的 `apcore` 模块、错误码与 TTY 渲染器 | **是**（粗粒度应用操作） |
+| **B 层：引擎 / 策略插件（`engines/`、`media/`）** | 可替换的底层实现（新 TTS 引擎如 IndexTTS2/Piper、VLM/LLM 适配器、动作分析器、剪辑工程导出器） | 纯 Python `Protocol` + 显式 `ProviderRegistry`，**零 `apcore` 依赖** | **否**（逐帧、逐段循环绝不经过 `Executor`） |
 
-**非目标：** 重做 TypeScript/Bun 或 Python sidecar、插件发现、新任务数据库、新 manifest 或缓存格式、新证据规则、库存或生成素材、影视长片流程、新 provider、新剪辑导出格式、自动发布、局域网开放，以及启用 MCP/A2A。未来工作流可以复用应用操作，本轮不预先添加字段或注册表。改动限于本机应用内部，不新增网络 API，不改变客户端的传输契约。
+**以显式静态插件清单替代启动期目录扫描：** `apcore_kit.toolkit` 虽然提供 `ConventionScanner` 和 `DefaultDiscoverer`，但二者会在启动时通过 `importlib.exec_module` 执行目录下全部 `.py` 文件，容易拖慢 `--help` 冷启动、误触发重型 ML 库导入，且不利于静态分析。内置插件改为在 `capabilities/plugins.py` 的 `BUILTIN_PLUGINS` 中显式列举，兼顾快速启动、确定性行为，以及 `ruff`、`mypy`、`apdev check-imports` 100% 静态可校验。
 
-后续的[扩展与分发设计](EXTENSIONS_AND_DISTRIBUTION.md)定义包信任、更新及 provider 和分析扩展点。其验证工作可以与 M0–M5 并行，不把下载器或外部代码加载器列为默认切换的前置条件。
+### 1.3 坚持的核心不变量 vs. 主动卸下的历史包袱
 
-## 2. 架构与组件归属
+| 坚持保留（产品与系统不变量） | 主动卸下（早期阶段历史包袱） |
+|---|---|
+| 磁盘即真值：`workdir` + `manifest.json` + 阶段中间产物 + 原子写入（`atomic_write_json`） | 双 CLI 并存开关（`REACHREEL_CAPABILITY_CLI`）及长期保留旧 `argparse` 解析路径 |
+| 工作目录单写入方 `fcntl.flock` 写锁（`_serialize_workdir_write`） | `cli/contract.py` 中的 `argparse` 私有属性反射（改用 `apcore` 原生 Registry / Schema 发现） |
+| Studio 操作系统级进程隔离（`JobRunner` 子进程 + `SIGTERM`→`SIGKILL` 进程组终止） | 与 Kit 冲突的旧参数名（`--format mp4\|mov`、`--output-file`、命令前后双位置全局参数、`-s`/`-u` 兼容壳） |
+| 全本地离线执行；禁止隐式读写 `~/.apcore-cli/` 配置或审计文件（`host_config=False`） | `orchestrator.py` 中的旧符号转发壳与 2,200 行单体 `cli/main.py` |
+| 中英双语界面（`i18n.t()`）+ 纯英文 Python 源码（`apdev check-chars`、`apdev check-imports`） | 让 `--dry-run` 同时承担 `apcore` 调用预检与 ReachReel 业务计划预览两重含义 |
+| Core 零超时配置（`default_timeout_ms=0, global_timeout_ms=0`），确保 20 分钟的 ML / FFmpeg 阶段不被 30s / 60s 默认超时掐断 | 每加一个新特性就要改动中央 CLI 与 worker 路由表 |
+
+**非目标：** 重写 `engines/`/`media/`/`generation/`/`domain/`、引入 `apcore.yaml` 替代 `core/config.py`（TOML）、启动时盲扫任意第三方 `.py` 文件、用进程内 `AsyncTaskManager` 替代 Studio 的隔离子进程 `JobRunner`、引入新任务数据库，或默认开启 MCP / A2A 网络监听。
+
+## 2. 目标架构与包目录结构
 
 ```text
-Human / automation CLI             Studio HTTP + serial JobRunner
-apcore_surfaces.cli + host glue    existing routes + isolated worker
-                 \                    /
-               Python apcore registry + executor
-                 typed capability adapters
-                            |
-                Pipeline and application operations
-                            |
-         generation/ engines/ media/ domain/ -> core/
-                   workdir + artifacts on disk
+CLI（Click 根命令 + GroupedModuleGroup）      Studio（HTTP/SSE + 单 worker 串行 JobRunner）
+  - 插件能力自动投影为命令                     - 同步路由 -> runtime.call()
+  - ExposureFilter 自动隐藏 reel.internal.*   - 长耗时阶段 -> 隔离 worker 子进程
+  - inspect（list/describe/validate）
+  - 本机工具（studio/config/cache/voices）
+                     \                                  /
+          src/reachreel/capabilities/（每进程组合装配 + FeatureHost）
+          apcore_kit.core：Registry + 治理 Executor + APCore + ErrorCodeRegistry
+          BUILTIN_PLUGINS -> capabilities/features/{diagnostics,stages,production,...}/
+                                      |
+          src/reachreel/pipeline/（清晰且零 apcore 依赖的应用服务层）
+          context.py · diagnostics.py · edit_service.py · production_service.py
+          delivery_service.py · orchestrator.py · batch.py · catalog.py · qa.py
+                                      |
+          generation/ · engines/ · media/ · domain/  ->  core/
+                            磁盘上的 workdir 与中间产物
 ```
 
-由同一个组装入口按明确列出的内置能力，为**每个进程**创建注册表和执行器。CLI 和 Studio worker 共用组装方式，不共享跨进程单例。注册和 `--help` 不得加载模型、创建文件或扫描第三方模块。只暴露应该公开的 CLI 别名；嵌入模式禁用通用 `apcli` 命令组。仅供 Studio 或内部支持使用的操作，不因注册而自动公开。
+### 2.1 单向依赖方向
 
-使用薄的 ReachReel Click 根命令，通过公开的 `apcore_surfaces.cli.build_module_command` 从注册表描述生成标准命令，由共享执行器分派。只挂载允许列表里的别名。用上游支持的结果、错误钩子及宿主命令处理例外。不整套挂载 `create_cli()`：即使设 `apcli=False`，它仍会加入调用者身份声明等根选项。`create_cli(app=..., apcli=False)` 用于验证上游接口，不作为生产根入口。默认走命令生成，不再另做一套仅面向自动化的 CLI。不继承 Surface 私有实现，也不维护分叉。`core/`、`domain/`、`media/`、`engines/`、`generation/` 和流水线实现本身不依赖 `apcore`。逐帧、逐字幕条目和逐段循环不经过执行器。
+同步更新 `AGENTS.md`（由 CI 中的 `apdev check-imports` 强制校验）：
 
-| 位置 | 归属与改动理由 |
-|---|---|
-| `src/reachreel/capabilities/`（新增） | 管理注册表组装、有类型的输入与结果、不依赖传输层的错误映射以及适配器。需要这个边界，因为现有 `Pipeline` 是执行入口，不是可调用的能力契约。适配器应薄，按操作族组织，不为每条命令新建文件。 |
-| `src/reachreel/pipeline/orchestrator.py` | 迁移期间保留 `Pipeline` 门面。仅在需要时迁出职责完整的实现；保持现有阶段顺序、工作目录加锁、状态与缓存协调。不在流水线内部注册能力，也不让 `make` 递归分派各阶段。 |
-| `src/reachreel/pipeline/` | 先抽出报告逻辑（`workdir_status`、诊断报告）；之后由迁移中的调用方推动抽取编辑、裁剪和阶段实现。纯决策逻辑接收显式输入，不传整个 `Pipeline`。`stage_inputs.py`、`batch.py`、`catalog.py`、`qa.py` 和 `narration_timing.py` 保留既有职责。 |
-| `src/reachreel/cli/` | 负责 CLI 命名、语言选择、输出与兼容解析。已迁移的业务行为从 `main.py` 移出。保留 `contract.py` 的 v1 投影，直至其实现不再依赖旧解析器；argv 契约不是原始 JSON Schema。 |
-| `src/reachreel/server/` | 保留 HTTP 传输、认证、路径检查、队列与事件。在现有 worker 边界内迁移阶段分派。不更换 HTTP 服务器，不把桌面打包作为本轮前置。 |
+```text
+{cli, server} -> capabilities -> pipeline -> {generation, engines, media, domain} -> core
+```
 
-### 操作清单
+- `core/`、`domain/`、`media/`、`engines/`、`generation/` 和 `pipeline/` **严禁导入 `apcore`、`apcore_kit` 或 `click`**。
+- `capabilities/` 仅依赖 `apcore_kit.core` 与 `pipeline/`（以及 `core/` / `domain/` 的共享类型），绝不反向导入 `cli/` 或 `server/`。
+- `capabilities/features/<name>/` 下的各特性插件**禁止互相导入**；共享模型、错误码与业务编排分别沉淀到 `capabilities/schemas.py`、`capabilities/errors.py` 或 `pipeline/`。
+- **禁止阶段递归分派：** `reel.job.make` 直接委托给既有的 `Pipeline.run` / `BatchPipeline.run` 状态机，确保单次加锁、单次 manifest 读取与一致的缓存键。
 
-下列 ID 是拟议内部名称。先冻结公开的命令别名，不承诺对外开放所有内部 ID。`reel.job.make` 继续调用现有流水线处理单任务，并将批量操作交给现有批处理。不新增第二套阶段调度器。
+### 2.2 目标代码布局
 
-| 组别 | 能力 ID 或命名族 | CLI 投影与实现边界 |
+```text
+src/reachreel/
+  capabilities/
+    __init__.py            # 公开导出：ReachReelRuntime、create_runtime、FeatureHost、FeaturePlugin
+    plugin.py              # 薄 FeaturePlugin 协议与 FeatureHost（约 40 行）
+    plugins.py             # 显式静态清单 BUILTIN_PLUGINS（每新增一个特性仅加 1 行）
+    runtime.py             # 每进程装配 Registry + 治理 Executor + APCoreOptions（零超时）
+    errors.py              # REEL_* ErrorCodeRegistry + DomainError -> ModuleError 转换
+    schemas.py             # 共享 Pydantic v2 基类（ConfigDict(extra="forbid")）与混入字段
+    worker.py              # Studio JobRunner 调用的隔离子进程入口
+    features/              # 自包含的内置特性插件目录
+      diagnostics/         # 最小教科书范本插件（status、doctor）
+        __init__.py        # 导出 `plugin: FeaturePlugin`
+        schemas.py         # Pydantic v2 输入输出模型
+        modules.py         # apcore Module 类实现（惰性导入 pipeline/）
+        renderers.py       # 双语 TTY 人类可读渲染器及可选退出码钩子
+      stages/              # analyze、script、voiceover、subtitle、mix、render、check-video
+      production/          # make、plan、run、batch-plan
+      catalog/             # scan、pick
+      delivery/            # prepare-post、export、evidence、licenses
+      editing/             # edit、suggest-cuts、import、undo、internal.audition_segment
+  pipeline/
+    context.py             # 设置覆盖、manifest 快照继承、路径解析与越界校验
+    diagnostics.py         # workdir_status、doctor_report（从 orchestrator.py 彻底迁出）
+    edit_service.py        # 统一的 edit / suggest_cuts / import / undo / audition / 待办续跑编排
+    production_service.py  # 单任务续跑与制作、批量制作、业务计划预览
+    delivery_service.py    # 发布包、剪辑工程导出、证据包、音乐授权说明
+    orchestrator.py        # 聚焦于 Pipeline 阶段执行与 fcntl.flock 单写协调
+    batch.py / catalog.py / qa.py / stage_inputs.py / narration_timing.py
+  cli/
+    main.py                # 入口：前置扫描 --config/--ui-language -> Click 根命令 -> runtime.close()
+    root.py                # 基于 GroupedModuleGroup + ExposureFilter + inspect 命令组的干净 Click 根命令
+    local_commands.py      # 仅限本机执行的宿主工具：studio、config、cache、voices
+  server/
+    app.py                 # 保留 HTTP/SSE、鉴权与预览白名单；业务路由统一调 runtime.call()
+    runner.py              # 单 worker 串行队列，拉起 `python -m reachreel.capabilities.worker`
+```
+
+## 3. `FeaturePlugin` 与 `apcore 0.35.0` + `apcore-kit 0.3.1` 的融合设计
+
+以下合约均已对照本地 `apcore 0.35.0`（`core/python/v0.35.0`）与 `apcore-kit 0.3.1`（`kit/python/v0.3.1`）源码核实。
+
+### 3.1 职责边界：`apcore-kit` 负责什么 vs. `FeaturePlugin` 负责什么
+
+`apcore-kit` 承担所有通用插件基础设施；ReachReel 的 `FeaturePlugin` 仅补充 Kit 不掌握的三项产品级逻辑（双语 TTY 渲染器、自定义 QA 退出码、按特性原子注册单元）：
+
+| 能力维度 | 由 `apcore-kit 0.3.1` 原生提供 | 由 ReachReel `FeaturePlugin` 提供 |
 |---|---|---|
-| 诊断 | `reel.diagnostics.doctor`、`reel.job.status` | `doctor`、`status`；复用诊断和工作目录报告；M1。 |
-| 制作 | `reel.job.make`、`reel.batch.run`；`reel.stage.analyze`、`.script`、`.voiceover`、`.subtitle`、`.mix`、`.render`、`.check_video` | `make`、`run`、各阶段命令和 `check-video`；复用现有阶段方法与 `Pipeline.run`。`probe` 仍是内部阶段和 `make --only` 的选项，不新增顶级命令。`analyze` 仍覆盖整片概况和逐镜头分析。 |
-| 素材整理与交付 | `reel.catalog.scan`、`.pick`；`reel.delivery.prepare_post`、`.export`；`reel.job.evidence`、`.licenses` | `scan`、`pick`、`prepare-post`、`export`、`evidence`、`licenses`；复用素材索引、选片、发布包和证据导出。`evidence` 可以写文件，不能标记为只读。 |
-| 编辑与预览 | `reel.job.edit`、`.import_artifacts`、`.preview_make`、`.preview_run`、`.preview_edit`、`.preview_import` | 保留 `edit`、`import`、对应的 dry run 及现有裁剪审校或应用检查；四种预览 ID 都在已有选项背后，不对外新增命令。 |
-| 本机工具 | 纯报告确实有第二个调用方时再迁移 | `contract`、`studio`、`config`（含 `config edit`）、`cache` 和 `voices` 可保留为宿主 Click 命令。播放、打开浏览器或编辑器、清理缓存不能因此变成远程可调用操作。 |
+| **模块注册与元数据** | `apcore_kit.core.Registry`、`Module`、`ModuleAnnotations`、`ModuleExample`、`metadata["display"]` | 每个插件实现 `schemas.py` + `modules.py`，在 `register(host)` 中写入 `host.registry` |
+| **CLI 投影与命令分组** | `GroupedModuleGroup` + `build_module_command(..., host_config=False, print_result=False)` 自动读取 `display.cli.group` 与 `display.cli.alias` | 零改动 `cli/root.py`：`group=""` 挂为顶层命令（如 `reachreel status`），`group="cover"` 自动生成嵌套命令组（`reachreel cover generate`） |
+| **可见性与内部隔离** | `ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` 自动从 `--help` 与补全中隐藏内部能力 | Studio 专属能力统一归入 `reel.internal.*` 且标记 `discoverable=False` |
+| **交互确认与审批** | `CliApprovalHandler` + `requires_approval=True` / `destructive=True` 原生处理 `-y/--yes` | 在模块注解声明审批属性，无需手写 `input()` |
+| **发现与自文档** | `apcore_kit.cli.discovery`（`list`、`describe`、`validate`）+ 标签过滤 | 为每个能力打上 `plugin:<name>` 标签，自动支持 `reachreel inspect list --tag plugin:delivery` |
+| **结构化错误与引导** | `ErrorCodeRegistry`、`ModuleError(suggestion=..., ai_guidance=..., retryable=...)`、`apcore_kit.cli.module_errors` | 插件向 `host.error_codes` 注册 `REEL_<DOMAIN>_*` 领域错误码 |
+| **跨插件可观测性** | Step 11 `OutcomeObserver`（`apcore_kit.ops.LoggingObserver`、`MetricsObserver`） | 在 `create_runtime()` 统一挂载，所有插件零样板代码自动获得日志与指标 |
+| **双语 TTY 输出与 QA 退出码** | `GroupedModuleGroup` / `build_module_command` 的 `on_result` 钩子 | 插件向 `host.renderers` 注册可选 `HumanRenderer`；显式指定 `--format json\|table\|yaml` 时直接走 `format_exec_result()` |
+| **未来签名包与外部插件** | `apcore_kit.packs.PackManager` + `apcore_kit.toolkit.BindingLoader(trusted_package_prefixes=...)` + `DisplayResolver` | 现阶段使用静态 `BUILTIN_PLUGINS`；未来 E1+ 将已校验的数据包/绑定接入同一个 `Registry` |
+| **未来 MCP / A2A 暴露** | `apcore_kit.mcp` / `apcore_kit.a2a` 直接消费同一个 `Registry` + `Executor` | 无需重写插件，`display.mcp` 与 `ai_guidance` 开箱即用 |
 
-## 3. 数据、执行与权限
+### 3.2 插件宿主契约（`capabilities/plugin.py`）与运行时工厂（`capabilities/runtime.py`）
 
-- **输入与设置：** 能力边界用 Pydantic 模型；先完成既有选项归一化，再拒绝未知字段。传输层路径使用字符串；复用 ReachReel 的路径解析、校验和目的地授权，不把 Pydantic 类型当权限检查。保留 `make` 对视频文件、已有任务、已保存选片结果和素材文件夹的分流。设置文件、环境变量、任务快照和显式覆盖的优先级不变；未传值不能变成显式默认值。不从 `apcore.yaml` 加载产品设置。
-- **结果：** 能力返回有类型、可序列化为 JSON 的报告或产物引用，不打印也不调用 `sys.exit`。适配层映射到既有逐命令 JSON 和退出码，包含报告合法但 QA 退出码非零的情况。优先复用原报告字段和路径。传标识或路径而非媒体二进制；`ArtifactRef` 是可选项，不替代现有 manifest 字段。不为已发布命令引入统一 JSON 外壳。
-- **持久化：** 保持现有 `manifest.json`、原片标识、阶段 ID、文件名、缓存键、修订标识与原子写入。进程内存可缓存状态或调度 worker，但不记录哪个阶段已完成。框架版本只有影响媒体输出时才进入媒体缓存键。继续检查输入是否存在、有效，并给出原有的下一条可执行命令。只读操作不能仅为校验而获取写锁。
-- **执行时限：** 查阅的 Core 默认单次调用 30 秒、整棵调用树 60 秒。迁移期间，把嵌入执行器的 `executor.default_timeout` 和 `executor.global_timeout` 明确设为 `0`，保留模型与子进程已有的时限，以及 Studio 的进程监控或取消机制。不允许返回超时并释放任务锁、同时留下仍在写入的执行者。M2 要证明模拟超过 SDK 默认时限的阶段能完成，且真实命令超时时仍失败并释放锁。
-- **进度与取消：** 复用 `core/progress.py`、现有子进程生命周期和 Studio 事件流。需要接入 apcore 进度时只在能力边界转译，不新建第二份持久化事件记录。`CancelToken` 是协作式取消，不等于终止进程；保留有时限的终止与升级机制，在考虑进程内执行前验证模型和 FFmpeg 的隔离。worker 请求只含一个经校验的操作、任务或工作目录引用及安全的覆盖项；结果、错误和进度通过结构化通道返回。不为适配上游协议改变公开 HTTP 或 NDJSON 格式。
+Core 的 `ExecutorSettings` 默认单次超时 `default_timeout_ms=30_000`（30 秒）、调用树全局超时 `global_timeout_ms=60_000`（60 秒）。在 `apcore-kit 0.3.1` 中，`apcore_kit.app.create_app()` 不提供无 YAML `Config` 时的 `settings: ExecutorSettings` 直传参数（加载 `Config` 会引入 `PyYAML`）。因此 ReachReel 统一通过 `apcore_kit.core` 中的 `APCore.local(APCoreOptions(...))` 直接装配每进程运行时：
 
-| 调用方 | 允许范围 | 拒绝行为 |
+```python
+# src/reachreel/capabilities/plugin.py
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from apcore_kit.core import ErrorCodeRegistry, Registry
+
+# 可选返回自定义退出码（例如 QA summary.exit_code）；返回 None 表示 0。
+HumanRenderer = Callable[[dict[str, Any]], int | None]
+
+
+@dataclass
+class FeatureHost:
+    registry: Registry
+    error_codes: ErrorCodeRegistry
+    renderers: dict[str, HumanRenderer] = field(default_factory=dict)
+    include_internal: bool = False
+
+    def register_module(
+        self,
+        module_id: str,
+        module: Any,
+        *,
+        renderer: HumanRenderer | None = None,
+    ) -> None:
+        self.registry.register(module_id, module)
+        if renderer is not None:
+            self.renderers[module_id] = renderer
+
+
+class FeaturePlugin(Protocol):
+    id: str       # 例如 "reachreel.diagnostics"
+    version: str  # 例如 "1.0.0"
+
+    def register(self, host: FeatureHost) -> None: ...
+```
+
+```python
+# src/reachreel/capabilities/runtime.py
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from apcore_kit.core import (
+    APCore,
+    APCoreOptions,
+    ApprovalHandler,
+    Context,
+    ErrorCodeRegistry,
+    Executor,
+    ExecutorSettings,
+    OutcomeObserver,
+    Registry,
+)
+
+from .errors import build_error_code_registry
+from .plugin import FeatureHost, FeaturePlugin, HumanRenderer
+from .plugins import BUILTIN_PLUGINS
+
+
+@dataclass
+class ReachReelRuntime:
+    client: APCore
+    registry: Registry
+    executor: Executor
+    error_codes: ErrorCodeRegistry
+    renderers: dict[str, HumanRenderer]
+    loaded_plugins: tuple[str, ...]
+
+    def call(
+        self,
+        capability_id: str,
+        inputs: dict[str, Any],
+        *,
+        context: Context[Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.executor.call(capability_id, inputs, context=context)
+
+    def close(self) -> None:
+        self.executor.close()
+
+
+def create_runtime(
+    *,
+    plugins: Sequence[FeaturePlugin] = BUILTIN_PLUGINS,
+    include_internal: bool = False,
+    approval_handler: ApprovalHandler | None = None,
+    outcome_observers: tuple[OutcomeObserver, ...] = (),
+) -> ReachReelRuntime:
+    registry = Registry()
+    error_codes = build_error_code_registry()
+    host = FeatureHost(
+        registry=registry,
+        error_codes=error_codes,
+        include_internal=include_internal,
+    )
+    loaded: list[str] = []
+    seen_ids: set[str] = set()
+    for plugin in plugins:
+        if plugin.id in seen_ids:
+            raise ValueError(f"Duplicate feature plugin id: {plugin.id}")
+        seen_ids.add(plugin.id)
+        plugin.register(host)
+        loaded.append(plugin.id)
+
+    client = APCore.local(
+        APCoreOptions(
+            registry=registry,
+            settings=ExecutorSettings(
+                default_timeout_ms=0,
+                global_timeout_ms=0,
+            ),
+            approval_handler=approval_handler,
+            outcome_observers=outcome_observers,
+        )
+    )
+    return ReachReelRuntime(
+        client=client,
+        registry=registry,
+        executor=client.executor,
+        error_codes=error_codes,
+        renderers=host.renderers,
+        loaded_plugins=tuple(loaded),
+    )
+```
+
+源码核实的 4 项实现要点：
+
+1. **区分 `apcore_kit.core.module` 与 `apcore_kit.core.decorator`：** 在 `apcore 0.35.0` 中，`apcore_kit.core.module` 是子模块（包含 `Module` 和 `ModuleAnnotations`），**不是** `@module` 装饰器函数（`apcore-kit 0.3.1` 已修正上游调用）。插件模块推荐实现 `Module` 协议类（设置 `native_inputs = True`、Pydantic `input_schema`/`output_schema`、`description`、`annotations`、`tags`、`metadata`、`examples`、`execute(inputs, context)`），或使用 `from apcore_kit.core.decorator import module`。
+2. **重依赖延迟导入：** `plugin.register(host)` 仅注册轻量级描述符；`engines/`、`media/`、`mlx-*`、`cv2` 一律在 `execute()` 内按需导入，确保 `--help`、`status` 和 `inspect` 冷启动快且不加载模型。
+3. **零隐式磁盘副作用：** `APCore.local(...)` 自动设置 `local_zero_config=True` 与 `audit_disabled=True`，不扫描 ACL、不读 `apcore.yaml`、不写 `~/.apcore-cli/`。
+4. **显式资源回收：** CLI `main()`、Studio `serve_studio()` 以及 `worker.py` 均在 `finally:` 中调用 `runtime.close()`，确保安全关闭 Core 内部 `_SyncBridge` 事件循环线程。
+
+### 3.3 `apcore-kit 0.3.1` 分层选用矩阵
+
+| `apcore-kit 0.3.1` 子层 | 选用策略 | 说明 |
 |---|---|---|
-| 本机 CLI | 现有公开操作，遵守已实现的输入和目的地检查与用户确认。 | 保留当前错误与退出码；路径或确认被拒绝时不写入。`-y` 保持其目的地确认含义，不是绕过全局治理的开关。 |
-| Studio | 原有通过认证的操作；任务 ID 在授权根目录内解析；保留上传、路径和预览限制。 | 保持原 HTTP 错误状态和响应字段；不入队，不返回私有产物路径。不能从浏览器接受任意能力 ID 或文件路径。 |
-| MCP/A2A 或其他远程调用方 | 本轮无。 | 安装默认包不会开放端点或工具。 |
+| `apcore_kit.core` | **核心采用** | `Registry`、`Executor`、`APCore`、`APCoreOptions`、`ExecutorSettings`、`Module`、`ModuleAnnotations`、`ModuleExample`、`ModuleError`、`ErrorCodeRegistry`、`Context`、`CancelToken`、`ProgressReporter`、`OutcomeObserver`。 |
+| `apcore_kit.cli` | **CLI 适配层** | `GroupedModuleGroup`、`build_module_command`、`CliApprovalHandler`、`ExposureFilter`、`ModuleErrorContext`、`register_list_command`、`register_describe_command`、`register_validate_command`、`format_exec_result`。一律传 `host_config=False`。 |
+| `apcore_kit.ops` | **可选观测器** | 后续可通过 `outcome_observers` 挂载 `LoggingObserver` / `MetricsObserver`（无旧中间件）。 |
+| `apcore_kit.config` | **不采用** | 产品设置继续由 `core/config.py`（TOML + `REACHREEL_*` 环境变量 + `manifest.settings_snapshot`）管理。 |
+| `apcore_kit.runtime` | **不采用** | Studio 必须保留操作系统子进程隔离（`JobRunner`），不改用进程内 `AsyncTaskManager`。 |
+| `apcore_kit.packs` | **留待后续（E1）** | 对应[扩展与分发设计](EXTENSIONS_AND_DISTRIBUTION.md)的签名提示词/工作流数据包。 |
+| `apcore_kit.toolkit` | **留待后续（E2）** | `BindingLoader(trusted_package_prefixes=...)` + `DisplayResolver` 用于未来可选外部绑定包。 |
+| `apcore_kit.mcp` / `a2a` | **Phase 4 后可选 extra** | 可直接基于同一个 `Registry` + `Executor` 提供可选 `reachreel[mcp]`。 |
 
-| 条件 | 边界行为 |
-|---|---|
-| argv 无效、字段未知、缺少工作目录或目的地被拒绝 | 保持现有的逐命令错误和退出行为；CLI 负责用法与本地化，应用层负责任务与路径检查。 |
-| 缺先决条件、模型或 FFmpeg 失败 | 保持当前可操作的诊断、有时限的等待、脱敏的 stderr 尾部与降级策略。不在旧后端重试失败的写操作。 |
-| 裁剪修订过期、写锁被占用或任务取消 | 保留编辑、裁剪和锁语义；不自动重应用，不发成功终态事件。 |
-| QA 警告或失败 | 保持报告和 `--fail-on-warning` 退出行为；不能因输出了合法的序列化结果就认定成功。 |
-| 运行时不可导入或不兼容 | 候选安装或冒烟门槛失败。不能偷偷找相邻源码仓，也不能另起一次兜底执行掩盖问题。 |
+## 4. 能力目录、CLI 设计与插件开发规范
 
-Studio 状态不变量：`queued → running → done | failed | canceled`，或 `queued → canceled`。重复入队仍拒绝；执行结束后取消不改写终态。每次重试读取当前磁盘产物，不依赖内存中的 worker 结果。沿用外部状态名称和事件字段；上面的符号不是新的传输契约。
+### 4.1 与 `apcore_kit.cli` 原生对齐的 CLI 约定
 
-## 4. CLI 兼容与上游集成
+卸下旧 `argparse` 兼容包袱后，所有命名冲突与语法割裂可在设计期一次性清零：
 
-| 契约 | 实现与验证 |
-|---|---|
-| 入口与位置参数 | 用 `metadata["display"]["cli"]["alias"]` 和 `x-cli-positional` 表达 `status <workdir>` 等标量位置参数。刻画测试覆盖现有选项位置、`--`、带空格或非 ASCII 字符的路径以及根命令和子命令帮助。不增加未记录的 v1 机器调用语法。 |
-| 全局选项与 i18n | 创建命令描述前选择界面语言，与成片和配音语言独立。通过 ReachReel 语言包设置帮助、用法、错误和下一条命令提示。保持原覆盖优先级和根命令、子命令的选项位置。宿主专用参数通过调用上下文传递；`extra_input` 在 Schema 校验前合并，不能注入未声明的字段。 |
-| `--json` | 保持原有 stdout JSON 结构、stderr 进度分离及退出码。适用时用 `on_result` / `on_error`；钩子之外的解析错误单独验证。不用 `--format json` 代替 `--json`。 |
-| Surface 通用选项 | 隐藏不等于禁用。挂载生成的 Click 命令时用经测试的允许列表：只保留原有公开参数（含所需位置参数）及 ReachReel 显式添加的参数；通过 Click 的命令参数列表移除非契约选项。发布版 CLI 不继承 `--sandbox`、`--strategy`、`--input`、`--trace`、`--approval-token` 或通用 `--dry-run`。验证拒绝的选项不会调用能力。 |
-| `--format mp4\|mov` 和 `-y / --yes` | Surface 保留 `format` 和 `yes`。能力用不冲突的字段（如 `video_format`），受影响的 argv 由薄 Click 宿主命令处理。保留原检查、提示和跳过确认的语义。不把 `--yes` 当作批准无关操作。 |
-| `make/run/edit/import --dry-run` | 宿主命令分派给专用预览能力，复用实际执行使用的计划计算器。Surface 当前调用 `Executor.validate()`；Core 已会调用存在的 `Module.preview()`，但 Surface 的调用预检渲染器不输出 `predicted_changes` 或 ReachReel 的预览 JSON，且 Core 预览失败仅作提示。通用调用预检不是兼容实现。 |
-| `contract --json` | 保持 Schema 版本、工作流 argv 示例和命令详情。删除 argparse 前，用生成命令的元数据加上对宿主例外及工作流顺序的显式描述来投影。与冻结的 v1 fixture 对照；如需新增机器 Schema，另行交付。 |
-
-首轮迁移不依赖上游 API 改动。同一兼容问题反复出现时，再向 Surface 提议公开定制能力，例如重绑内置选项或让宿主渲染调用预检结果，并在上游补 fixture、验证默认行为。发布后的 wheel 通过同一套兼容测试后，才替换宿主兼容层。不能为了用生成选项而削弱路径或确认检查。
-
-## 5. 执行顺序与发布门槛
-
-至少按下表每行提交一个可独立审查的 PR。PR 描述记录旧路径、新路径、实际运行的命令和产物或契约对照。真实素材质量回归优先于框架接入。框架迁移 PR 不改提示词、模型、QA 阈值或渲染预设。
-
-| PR / 依赖 | 工作内容与改动位置 | 合并或停止条件 |
+| 设计点 | 面向 0.35 / Kit 0.3 的干净约定 | 带来的收益 |
 |---|---|---|
-| **M0 — 基线与依赖验证**，无 | 固定基线提交，在 `tests/fixtures/` 对当前根命令和各命令契约留样，包含 `contract --json`；仅归一化已记录的易变字段。按缺口补 `tests/unit/test_cli_json_status.py`、`test_studio_server.py`、`test_cut_confirmation.py`、`test_resume.py` 和 FFmpeg 冒烟测试。在受支持的 Mac 留存旧工作目录产物、首次运行及续跑行为。检查 `../../apstack/apcore/python` 和 `../../apstack/apcore-surfaces/python` 中的候选组合；用隔离环境验证导入、位置参数、别名、钩子和正常退出。 | 基线通过；记录 wheel 版本、源码修订、Python 支持范围和公共包索引解析结果。可用本地源码 wheel 验证，但不能作为默认安装来源。API 或兼容验证失败，先解决再选定生产版本。 |
-| **M1 — 只读端到端切片**，M0 | 从 `pipeline/orchestrator.py` 抽出 `status` 和诊断报告逻辑，保持现有调用方可用。增加注册表和有类型的能力适配器；在候选嵌入 CLI 挂载生成的 `status`、`doctor`。诊断参数与检查保留。在 CI 候选环境安装已验证的组合，不为用户启用候选路径；无模型的 CI 任务使用 `--no-deps`，必须显式安装该组合。从另一当前目录运行子进程，对照直接调用、候选 CLI 和已发布 CLI，覆盖中英文界面和注入的探测故障。 | 两条命令均满足 R1、R2，包括输出、退出行为和启动或导入开销。不必切换默认入口。缺失的工作目录不被创建。 |
-| **M2 — 阶段迁移与磁盘行为对照**，M1 | 在现有阶段方法上增加制作阶段适配器。有测试证明边界后再迁出阶段实现；复用 `Pipeline.run`、路径工具、`stage_inputs.py` 和 QA。先迁阶段命令，再让 `make` 和 `run` 使用同一组应用服务，覆盖已保存配置和批量重试。 | 分别在独立的 fixture 副本执行新旧实现，manifest、修订标识、文案、时间对齐、字幕与 QA 检查等价。改一行旁白后，缓存键与实际重跑的阶段符合基线。旧任务无变化却被重做时不得推进。 |
-| **M3 — 全命令覆盖与 CLI 兼容**，M2 | 迁移素材整理、交付、证据与编辑命令；实现格式与确认、四种业务预览、v1 契约的兼容适配层。剩余本机工具挂载到同一个 Click 根命令。M5 前新旧 CLI 在测试中可显式选择，但不是错误兜底。 | 每组命令满足 R2–R5，含拒绝过期裁剪、拒绝确认、缺失输入与无写入预览。每个旧命令都有对应生成命令或记录在案的薄宿主命令。 |
-| **M4 — Studio 集成**，worker 冒烟依赖 M2，完整切换依赖 M3 | `server/runner.py` 在隔离 worker 中调用已注册能力；`server/app.py` 中已有 CLI 对应的操作改用同一应用操作。保留 worker 并发度、事件回放、认证与响应。验证实时进度和取消，worker 退出时关闭运行时。 | 用真实子进程冒烟测试验证 R6：排队取消、执行中取消、重复入队、锁争用、重启后重试。CLI 和 Studio 对等价阶段序列产出相同的任务产物状态。未证明进度或取消等价，不得移除 worker 隔离。 |
-| **M5 — 默认切换与收尾**，M3 + M4 | 将通过安装验证的 `apcore` 与 `apcore-surfaces[cli]` 组合纳入默认运行时依赖，更新 `uv.lock`，保留可执行命令，并同步切换 `python -m reachreel`。只在对照验收后删除旧解析分派路径和临时选项。更新 `AGENTS.md` 的依赖方向规则，同步受影响的双语工程和用户文档；用户可见变更更新两份 changelog。 | 在受支持的 Apple Silicon 和 Python 组合上，从依赖可由公共包索引解析的 wheel 通过 R1–R7。不留旧解析器、重复分派、隐藏依赖或数据迁移。由维护者审查证据批准，不以减少代码行数验收。 |
+| **输出格式** | 统一采用 `apcore_kit.cli` 原生 `--format text\|json\|table\|yaml\|jsonl` 与 `--fields`（省略 `--format` 且未传 `--fields` 或显式 `--format text` 时统一走插件 `HumanRenderer`；显式 `--format json` 等输出机器格式） | 全插件机器输出一致，省去 24 处手写 `--json` 分支。 |
+| **视频封装格式选项** | `export` 与 `pick` 改用 `--video-format mp4\|mov` | 彻底消除与 Kit 保留字 `--format` 的冲突，两条命令 100% 原生生成。 |
+| **输出文件路径选项** | `licenses` 改用 `--output-path`（字段 `output_path: str \| None`） | 避开 `schema_parser.py` 将 `*_file` 自动映射为 `click.Path(exists=True)` 导致无法创建新文件的陷阱。 |
+| **确认与审批** | 统一使用原生 `-y / --yes` 接入 `CliApprovalHandler` + `requires_approval` / `destructive` 注解 | 取代手写 `input()` 确认逻辑，消除保留字 `yes` 冲突。 |
+| **业务预览 vs. 调用预检** | 独立提供 `plan`、`batch-plan` 与 `suggest-cuts`（`readonly=True`）；`--dry-run` 专用于 `apcore` 原生调用预检（`Executor.validate()`） | 彻底区分“Schema/权限预检”与“读取视频/缓存计算业务执行计划”。 |
+| **布尔开关** | 统一使用正向命名的 Pydantic `bool \| None` 字段（`--bgm/--no-bgm`、`--oral-polish/--no-oral-polish`、`--speech/--no-speech`、`--enabled/--no-enabled`） | 原生契合 `schema_to_click_options` 自动生成的 `--flag/--no-flag` 开关对，无双重否定。 |
+| **可重复与结构化参数** | 使用可重复标量数组（`--join-clip "clip.mp4:0-5"`、`--segment-audio "1=/path/a.wav"`）及 JSON/`@file` 对象（`--join-details`） | 由 `apcore_kit.cli.schema_parser` 原生解析（`multiple=True`、`VALUE\|JSON`、`JSON\|@FILE`）。 |
+| **全局选项位置** | 统一放在 Click 根命令：`reachreel [--language zh\|en] [--ui-language en\|zh\|zh-CN] [--content-language zh\|en] [--voice-language TAG] [--config FILE] [--verbose \| -q] [--cache-dir DIR] [--no-cache] <command> ...` | 标准 Click 习惯，删除约 200 行前后双位置选项拼接代码。 |
+| **机器契约发现** | 提供 `reachreel inspect list\|describe\|validate`，由 `apcore_kit.cli.discovery` + `SchemaExporter` 驱动 | 彻底删除 169 行反射 `argparse` 的 `cli/contract.py`，直接输出标准 JSON Schema、标签与示例。 |
 
-评审顺序：M0、M1 是首批执行工单。只读切片不需要先完成 M2 的拆分。M4 可基于稳定的 M2 阶段契约启动，但只有通过 M3、M4 的验收才能交付。可选 `apcore-surfaces[mcp]`、A2A 和新工作流放到 M5 之后单独立项。
+### 4.2 Click 根命令装配（`cli/root.py`）
 
-### 验证命令与证据
+不直接整套挂载 `create_cli()`，因为源码核实即使传 `host_config=False, apcli=False`，`create_cli()` 仍会在根 `--help` 挂载 `--identity-id`、`--identity-type`、`--role`、`--all-options`、`--log-level` 等非创作者选项。`cli/root.py` 改为继承 `apcore_kit.cli.cli.GroupedModuleGroup` 定义 `ReachReelGroup`：
 
-每个实现 PR 运行仓库质量门槛：
+1. 在构建命令树前先扫描 `--config` 与 `--ui-language` 完成界面语言协商，保证所有 `--help` 文案与描述按 `i18n.t()` 渲染。
+2. 直接将 `registry=runtime.registry`、`executor=runtime.executor`、`host_config=False`、`print_result=False`、`exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` 以及 `on_result` / `on_error` / `exit_codes` 钩子传给 `GroupedModuleGroup`。
+3. 在 `get_command()` 中仅过滤掉对本地 ReachReel 无意义的 `--sandbox` 与 `--approval-token`，保留 `--format`、`--fields`、`--input`、`--yes`、`--dry-run` 和 `--trace`。
+4. 根命令将全局选项存入 `CliHostContext`（挂载于 `click.Context.obj`），通过 `Context.data` 透传，绝不经 `extra_input` 注入 Schema 未声明字段。
+5. 在 `on_result(result, module_id)` 中：省略 `--format`（且未传 `--fields`）或显式 `--format text` 且插件注册了 `HumanRenderer` 时调用插件渲染器（尊重其返回的自定义退出码，如 QA `summary.exit_code`）；其余情况直接交给 `apcore_kit.cli.format_exec_result()`。
+6. 在同一根命令下挂载 `inspect`（`list`/`describe`/`validate`）与 4 个本机宿主工具（`studio`、`config`、`cache`、`voices`）。
+
+**最终效果：** 向 `BUILTIN_PLUGINS` 新增任何特性插件时，**无需改动 `cli/root.py` 或 `capabilities/worker.py` 一行代码**。
+
+### 4.3 内置特性插件注册清单
+
+所有能力输入模型均继承 `ReachReelInput(BaseModel)`，声明 `model_config = ConfigDict(extra="forbid")`。所有路径参数在边界均为 `str`（或 `str | None`），由 `pipeline/context.py` 负责路径解析与越界校验。
+
+| 特性插件（`capabilities/features/`） | CLI 命令（`display.cli`） | 能力 ID | `ModuleAnnotations` | 位置参数（`x-cli-positional`）与核心输入输出 |
+|---|---|---|---|---|
+| `diagnostics`（`reachreel.diagnostics`） | `status` | `reel.job.status` | `readonly=True, idempotent=True, open_world=False` | `1: workdir`。返回各阶段状态、中间产物、过期状态、待执行阶段与下一步提示。 |
+| | `doctor` | `reel.diagnostics.doctor` | `readonly=True, idempotent=True, open_world=True` | 可选 `voice`、`voice_engine`、`qwen3_model`、`voice_reference_audio`。返回环境可用性矩阵。 |
+| `stages`（`reachreel.stages`） | `analyze` | `reel.stage.analyze` | `readonly=False, open_world=True` | `1: source`（原片或已有 workdir）；`workspace`、`refresh`、`suggest_cuts` 及视觉/语言覆盖项。 |
+| | `script` | `reel.stage.script` | `readonly=False, open_world=True` | `1: workdir`；`llm_model`、`narration_preset`、`narration_style`、`oral_polish`、`video_context`、`narration_amount` 及视觉覆盖项。 |
+| | `voiceover` | `reel.stage.voiceover` | `readonly=False, open_world=False` | `1: workdir`；`voice`、`voice_engine`、`voice_speed`、`voice_instructions` 及高级 TTS 参数。 |
+| | `subtitle` | `reel.stage.subtitle` | `readonly=False, open_world=False` | `1: workdir`；`subtitle_timing`（`speech\|segments`）、`subtitle_model`、样式与边距参数。 |
+| | `mix` | `reel.stage.mix` | `readonly=False, open_world=False` | `1: workdir`；`bgm`（`bool \| None`）、`background_music`、`background_music_dir`、闪避与响度参数。 |
+| | `render` | `reel.stage.render` | `readonly=False, open_world=False` | `1: workdir`；`subtitle_mode`（`always-on\|selectable`）、`height`、`fps`、`quality` 及字幕布局参数。 |
+| | `check-video` | `reel.stage.check_video` | `readonly=False, idempotent=True, open_world=False` | `1: workdir`；`fail_on_warning`。写入 `qa.json` 并关联 manifest；渲染器返回 `summary.exit_code`。 |
+| `production`（`reachreel.production`） | `make` | `reel.job.make` | `readonly=False, open_world=True` | `1: source`（单视频 / 已有任务 / 选片结果 JSON / 素材文件夹）；`workspace`、`only`、`review_script`、`prepare_post`、`rebuild`、`redo_scenes_and_script`、`skip_video_check`、`fail_on_warning` 及阶段覆盖项。 |
+| | `plan` | `reel.job.plan` | `readonly=True, idempotent=True, open_world=False` | `1: source`；复用 `make` 计划计算器，不调模型、不写磁盘。 |
+| | `run` | `reel.batch.run` | `readonly=False, open_world=True` | `1: source_dir`；`workspace`、`basic`、`theme`、`preset`、`top`、`auto_join`、`join_clips: list[str]`、`join_details: list[JoinDetailInput]`、`edit_only`、`preview_joins`、`join_audio_fade` 及文案/配音选项。 |
+| | `batch-plan` | `reel.batch.plan` | `readonly=True, idempotent=True, open_world=False` | `1: source_dir`；批量与拼接计划只读预览，零写入。 |
+| `catalog`（`reachreel.catalog`） | `scan` | `reel.catalog.scan` | `readonly=False, open_world=True` | `1: source_dir`；`workspace`、`basic`、`include_live_photos`、`long_clip_split_seconds`、`vision_model`、`refresh`。 |
+| | `pick` | `reel.catalog.pick` | `readonly=False, open_world=True` | `1: catalog_dir`；`theme`、`preset`、`quality`、`exclude_flags: list[str]`、`best_per_group`、`orientation`、`no_people`、`speech: bool \| None`、`top`、`rerank`、`name`、`source_root`、`handoff_mode`（`none\|symlink\|copy`）、`handoff_dir`、`export_for_editing`、`video_format`（`mp4\|mov`）。 |
+| `delivery`（`reachreel.delivery`） | `prepare-post` | `reel.delivery.prepare_post` | `readonly=False, open_world=True` | `1: workdir`；`ollama_url`、`llm_model`、`video_context`。 |
+| | `export` | `reel.delivery.export` | `readonly=False, open_world=False` | `1: workdir`；`video_format`（`mp4\|mov`）、`split_narration`、`fps`、`output_dir`、`overwrite`。 |
+| | `evidence` | `reel.job.evidence` | `readonly=False, open_world=False` | `1: workdir`；`mode`（`scene\|cut\|rendered_cuts`）、`scene`、`cut_suggestions_path`、`cut_id`。会写出证据图片与索引，不能标记 `readonly=True`。 |
+| | `licenses` | `reel.job.licenses` | `readonly=False, open_world=False` | `1: workdir`；`output_path: str \| None`。写入 `licenses.md`。 |
+| `editing`（`reachreel.editing`） | `edit` | `reel.job.edit` | `readonly=False, open_world=False` | `1: workdir`；`segment_id`、`text`、`voice`、`voice_instructions`、`voice_speed`、`segment_start`、`voice_volume_db`、`enabled: bool \| None`、`use_generated_voiceover`、`remove_ranges`、`keep_ranges`、`reset_cuts`、`trim_black_edges`、`cut_suggestions_path`、`accept_cuts: list[str]`、`update_video`、`preview_only: bool = False`。 |
+| | `suggest-cuts` | `reel.job.suggest_cuts` | `readonly=True, open_world=False` | `1: workdir`。只读裁剪建议报告（`cut_suggestions`、`cut_preview_version`、`seconds_saved`、`narration_timing`）。 |
+| | `import` | `reel.job.import_artifacts` | `readonly=False, open_world=False` | `1: workdir`；`script_path`、`subtitles_path`、`narration_audio_path`、`segment_audio: list[str]`、`background_music_path`、`cut_list_path`、`timeline_path`、`update_video`、`preview_only: bool = False`。 |
+| | `undo` | `reel.job.undo` | `readonly=False, open_world=False` | `1: workdir`；`update_video`、`subtitle_timing`、`skip_video_check`、`fail_on_warning`、`preview_only: bool = False`。CLI `reachreel undo <workdir>` 与 Studio `POST /api/jobs/{id}/undo` 共享。 |
+| | *（经 `ExposureFilter` 隐藏）* | `reel.internal.audition_segment` | `readonly=False, open_world=False, discoverable=False` | `workdir`、`segment_id`、`force`。供 Studio `POST /api/jobs/{id}/segments/{seg_id}/audition` 调用。 |
+| **本机宿主工具** | `studio`、`config`、`cache`、`voices`、`inspect` | *（宿主 Click 命令）* | — | 启动本地服务、调用 `$EDITOR` 编辑配置、清理本地缓存、`afplay` 音色试听以及 `apcore` 发现（`list`/`describe`/`validate`）。 |
+
+### 4.4 新开发者扩展指南与自动化插件契约门槛
+
+新增一项功能（例如 `cover` 封面生成）只需固定 4 步，**不触碰 `cli/root.py`、`cli/main.py` 或 `capabilities/worker.py`**：
+
+1. 在 `src/reachreel/pipeline/<feature>_service.py` 编写不依赖 `apcore` 的纯业务逻辑（或向 `engines/` 注册新策略 provider）。
+2. 新建 `src/reachreel/capabilities/features/<feature>/`，包含 `__init__.py`（导出 `plugin: FeaturePlugin`）、`schemas.py`、`modules.py` 与可选 `renderers.py`。
+3. 在 `src/reachreel/capabilities/plugins.py` 的 `BUILTIN_PLUGINS` 中新增 1 行注册。
+4. 补充对应服务与能力单测；共享 CI 契约测试（`tests/unit/test_plugin_conformance.py`）会自动校验全部已注册插件是否满足以下 5 条规范：
+   - **命名与唯一性：** `plugin.id` 唯一；能力 ID 符合 `reel.<domain>.<action>`（或 `reel.internal.<action>`）；CLI `display.cli` 的 `(group, alias)` 组合无冲突。
+   - **Schema 洁净度：** 输入模型强制 `ConfigDict(extra="forbid")`，禁止使用 Kit 的 15 个保留属性名（`format`、`yes`、`dry_run`、`input`、`fields`、`trace`、`stream`、`sandbox`、`strategy`、`all_options`、`large_input`、`max_input_bytes`、`max-input-bytes`、`approval_timeout`、`approval_token`），禁止输出目标字段以 `*_file` 命名。
+   - **元数据完整性：** 非空 `description`、显式 `ModuleAnnotations`、`tags` 包含 `plugin:<name>`，以及至少 1 条 `ModuleExample`。
+   - **冷启动纯洁性：** 执行 `create_runtime()` 后，`sys.modules` 不得包含重型 ML/媒体库（`mlx_audio`、`mlx_whisper`、`cv2`、`misaki`）。
+   - **分层无环：** `apdev check-imports` 通过，插件间零互相依赖、下层零反向导入。
+
+### 4.5 统一领域错误码体系（`capabilities/errors.py`）
+
+通过 `ErrorCodeRegistry` 注册 ReachReel 领域错误码，每条错误同时携带机器错误码、本地化文案、`suggestion`、`ai_guidance`、`retryable` 与 `user_fixable`，由 `apcore_kit.cli.module_errors` 与 `server/app.py` 统一消费：
+
+| 错误码 | 触发场景 | 可重试 | CLI 退出码 | Studio HTTP 状态码 |
+|---|---|---|---|---|
+| `REEL_INVALID_ARGUMENT` | 时间戳/区间格式错误、无效 `--only` 或互斥参数冲突 | `False` | `2` | `400` |
+| `REEL_CONFIG_MISSING` | 显式传入的 `--config` 文件不存在 | `False` | `2` | `400` |
+| `REEL_WORKDIR_NOT_FOUND` | workdir 不存在或缺少 `manifest.json`/`scenes.json` 视频来源记录 | `False` | `2` | `404` |
+| `REEL_SOURCE_NOT_FOUND` | 原片视频或素材目录不存在 | `False` | `2` | `404` |
+| `REEL_PATH_ESCAPE` | 符号链接越界或路径穿越超出授权根目录 / workdir | `False` | `2` | `400` |
+| `REEL_OUTPUT_UNWRITABLE` | 输出目录或其父目录不可写 | `False` | `2` | `400` |
+| `REEL_WORKDIR_BUSY` | 其他写入方持有 workdir 的 `fcntl.flock` 写锁 | `True` | `1` | `409` |
+| `REEL_STALE_CUT_REVISION` | 接受的裁剪预览修订号与当前 workdir 不一致 | `False` | `1` | `409` |
+| `REEL_MISSING_STAGE_INPUT` | 缺少上游阶段中间产物；`suggestion` 给出下一条可执行命令 | `False` | `1` | `400` |
+| `REEL_PREREQUISITE_MISSING` | Ollama 不可达、缺少模型或 FFmpeg / 引擎不可用 | `True` | `1` | `503` |
+| `REEL_STAGE_FAILED` | FFmpeg / VLM / TTS / 渲染执行失败（保留脱敏 stderr 尾部） | `False` | `1` | `500` |
+
+## 5. Studio HTTP 与隔离 worker 架构
+
+### 5.1 路由迁移（`server/app.py`）
+
+每个 `StudioState` 持有一个 `ReachReelRuntime(include_internal=True)`（在 `serve_studio()` 的 `finally:` 中关闭）。保留 `ThreadingHTTPServer`、Token 认证、静态页面、`_is_allowed_preview_path`、Range 视频流及 SSE 事件回放，消除重复的 `Pipeline` 组装代码：
+
+- `GET /api/doctor` → `runtime.call("reel.diagnostics.doctor", ...)`
+- `GET /api/jobs` 与 `GET /api/jobs/{id}` → `runtime.call("reel.job.status", {"workdir": ...})`
+- `PATCH /api/jobs/{id}/segments/{seg_id}` → `runtime.call("reel.job.edit", ...)`
+- `POST /api/jobs/{id}/undo` → `runtime.call("reel.job.undo", ...)`
+- `POST /api/jobs/{id}/import` → `runtime.call("reel.job.import_artifacts", ...)`
+- `POST /api/jobs/{id}/export` → `runtime.call("reel.delivery.export", ...)`
+- `POST /api/jobs/{id}/segments/{seg_id}/audition` → `runtime.call("reel.internal.audition_segment", ...)`
+- `POST /api/jobs/{id}/stages` → `runner.enqueue(...)` → 隔离能力 worker
+- `POST /api/jobs/{id}/cancel` → `runner.cancel(job_id)`
+
+HTTP 路由绝不接受浏览器传入任意 `capability_id` 或未授权文件路径；`StudioState.resolve_job(job_id)` 仍是唯一的任务目录授权边界。
+
+### 5.2 隔离能力 worker（`capabilities/worker.py` + `server/runner.py`）
+
+`JobRunner` 保留单 worker 串行队列与操作系统子进程隔离（满足 MLX / Ollama / FFmpeg 内存与崩溃隔离的物理需求）：
+
+1. `JobRunner` 将各阶段（`vlm`→`reel.stage.analyze`、`script`→`reel.stage.script`、`tts`→`reel.stage.voiceover`、`subtitles`→`reel.stage.subtitle`、`mix`→`reel.stage.mix`、`render`→`reel.stage.render`、`qa`→`reel.stage.check_video`）映射为 `[sys.executable, "-m", "reachreel.capabilities.worker"]`。
+2. `JobRunner` 向子进程 `stdin` 写入单条 JSON 请求并关闭 `stdin`：
+   ```json
+   {
+     "capability_id": "reel.stage.voiceover",
+     "inputs": {"workdir": "/abs/path/to/job"},
+     "host_context": {"config_path": "/abs/path/config.toml", "ui_language": "en"}
+   }
+   ```
+3. `worker.py` 配置无缓冲日志，创建 `create_runtime(include_internal=True)`，将 `ProgressReporter` 桥接到日志流，调用 `runtime.call(capability_id, inputs, context=ctx)`，写出终态结果标记行，调用 `runtime.close()` 并以对应退出码退出（保留 QA `--fail-on-warning` 非零退出码）。任何新加入 `BUILTIN_PLUGINS` 的特性插件均可直接由 `worker.py` 分派，无需改动 `worker.py`。
+4. 取消时，`JobRunner._terminate_proc()` 向进程组发送 `os.killpg(proc.pid, signal.SIGTERM)`，等待有界宽限期（如 5 秒）后升级为 `os.killpg(proc.pid, signal.SIGKILL)`，杜绝孤儿 FFmpeg 或模型进程继续写入 workdir。
+5. 既有的 `events.jsonl` 事件类型（`job_queued`、`job_start`、`stage_start`、`log`、`stage_end`、`job_end`、`heartbeat`）与状态不变量（`queued -> running -> done | failed | canceled`、`queued -> canceled`）保持不变。
+
+## 6. 实施路线图（4 个精简阶段）
+
+不保留双 CLI、不写 `argparse` 兼容层，重构期间不改提示词、模型或 QA 阈值。按 4 个独立可审查 PR 推进：
+
+| 阶段 | 范围与具体交付物 | 新增 / 改动文件 | 验收门槛 |
+|---|---|---|---|
+| **Phase 1：核心运行时、插件宿主与应用服务拆分** | 1. 在 `pyproject.toml` 加入 `apcore-kit[cli]>=0.3.1,<0.4`（`uv.lock` 锁定 `apcore==0.35.0`、`apcore-kit==0.3.1`），同步补充 `.github/workflows/ci.yml` 轻量依赖安装步。<br>2. 从 `orchestrator.py` 与 `cli/main.py` 拆出不依赖 `argparse` 的应用服务：`pipeline/context.py`、`pipeline/diagnostics.py`、`pipeline/edit_service.py`、`pipeline/production_service.py`、`pipeline/delivery_service.py`。<br>3. 新增 `capabilities/{__init__,plugin,plugins,runtime,errors,schemas}.py` 及教科书参考插件 `capabilities/features/diagnostics/{__init__,schemas,modules,renderers}.py`，配置 `ExecutorSettings(default_timeout_ms=0, global_timeout_ms=0)`。<br>4. 新增 `tests/unit/test_plugin_conformance.py` 与 `tests/unit/test_capabilities_runtime.py`（覆盖超 35 秒零超时模拟阶段、冷启动纯洁性与 `runtime.close()`）。 | `pyproject.toml` · `uv.lock` · `.github/workflows/ci.yml`<br>`src/reachreel/pipeline/{context,diagnostics,edit_service,production_service,delivery_service,orchestrator}.py`<br>`src/reachreel/capabilities/{__init__,plugin,plugins,runtime,errors,schemas}.py`<br>`src/reachreel/capabilities/features/diagnostics/`<br>`tests/unit/test_{capabilities_runtime,plugin_conformance}.py` | `ruff`、`unittest`、`apdev check-chars`、`apdev check-imports` 全绿；插件契约测试通过；中英文直调 `reel.job.status` / `reel.diagnostics.doctor` 通过；零超时测试通过。 |
+| **Phase 2：全量特性插件与原生 Click CLI 切换** | 1. 在 `capabilities/features/{stages,production,catalog,delivery,editing}/` 实现剩余 5 个特性插件并在 `BUILTIN_PLUGINS` 注册。<br>2. 实现 `cli/{root,local_commands}.py`，基于 `GroupedModuleGroup` + `ExposureFilter` + `CliApprovalHandler` + `inspect`（`list`/`describe`/`validate`）与本机工具（`studio`、`config`、`cache`、`voices`）。<br>3. 替换 `cli/main.py`，彻底移除 `argparse` 与 `cli/contract.py`。<br>4. 更新 CLI 单测与无模型集成测试（`say` + `segments` + FFmpeg），覆盖 `--format json`、`--fields`、`--input`、`plan`、`suggest-cuts`、`undo`、`check-video --fail-on-warning` 及路径/符号链接/锁负面用例。 | `src/reachreel/capabilities/features/{stages,production,catalog,delivery,editing}/`<br>`src/reachreel/cli/{main,root,local_commands}.py`<br>*（删除 `src/reachreel/cli/contract.py`）*<br>`tests/unit/` · `tests/integration/` | 全量单测、插件契约与 FFmpeg 集成测试通过；`reachreel` 与 `python -m reachreel` 双入口正常；`src/reachreel/` 内零 `argparse` 导入；实测 `--help`/`status` 冷启动开销（目标增幅 < 100 ms）。 |
+| **Phase 3：Studio HTTP 与隔离 worker 切换** | 1. 实现 `capabilities/worker.py`（stdin JSON 请求、无缓冲进度日志、退出时 `runtime.close()`）。<br>2. 改造 `server/runner.py` 拉起 `python -m reachreel.capabilities.worker`，并实现有界 `SIGTERM` → `SIGKILL` 进程组取消。<br>3. 将 `server/app.py` 全部业务路由切换到 `ReachReelRuntime(include_internal=True)` 与统一 `REEL_*` → HTTP 状态码映射。<br>4. 扩展 `tests/unit/test_studio_server.py`，用真实子进程验证排队取消、运行中取消、重复入队、`flock` 争用与重启续跑。 | `src/reachreel/capabilities/worker.py`<br>`src/reachreel/server/{app,runner}.py`<br>`tests/unit/test_studio_server.py` | Studio HTTP/SSE 契约通过；CLI 与 Studio 执行等价阶段产出一致磁盘状态；取消后无孤儿写入进程。 |
+| **Phase 4：收尾、文档同步、打包与实机冒烟** | 1. 更新 `AGENTS.md` 依赖方向规则与插件开发规范。<br>2. 同步更新双语 `USER_GUIDE.md`、`DEVELOPMENT.md`、`ROADMAP.md`、`README*.md` 与 `CHANGELOG*.md`，反映干净的新 CLI 约定（`--format json`、`--video-format`、`--output-path`、`plan`、`suggest-cuts`、`undo`、`inspect`）。<br>3. 运行 `uv build`，在仓库外干净的 Python 3.11 / 3.12 环境中安装 wheel 验证。<br>4. 在 Apple Silicon 上完成真实素材断网冒烟（竖屏中文 + 横屏英文：分析 → 审校 → 改一句 → 续跑 → QA），并验证 `apcore_kit.mcp` Schema 导出兼容性（仅冒烟，不默认启用）。 | `AGENTS.md`<br>`README*.md` · `CHANGELOG*.md`<br>`docs/{en,zh-CN}/{USER_GUIDE,DEVELOPMENT,ROADMAP,CAPABILITY_RUNTIME}.md` | 所有仓库门槛（`ruff`、`unittest`、`check_config_docs`、`check_changelog`、`apdev check-chars`、`apdev check-imports`、`uv build`）全绿；干净 wheel 安装与离线冒烟通过。 |
+
+### 6.1 标准验证命令
+
+每个 PR 运行仓库质量门槛：
 
 ```bash
 uvx ruff check src/reachreel tests scripts
@@ -129,30 +446,25 @@ python3 scripts/check_changelog.py
 .venv/bin/apdev check-imports
 ```
 
-M0、M5 分开验证本地源码组合与发布制品组合。方案查阅的相邻源码声明了 `apcore==0.34.1` 和 `apcore-surfaces==0.1.0`，后者锁定对应 Core 版本。起草时已在隔离的 Python 3.12.16 环境从 PyPI 安装这组版本（含 `cli` extra），并成功导入两个公开 CLI 构建接口。独立样例模块也验证了别名解析、含空格路径作为位置参数、结果钩子，以及过滤后拒绝通用 `--dry-run`。这仅验证适配方式可行，不代表 ReachReel 已集成，也不是强制发布版本。用 `uv venv --python 3.12` 建新环境，运行 `uv pip install` 验证选定组合（含 `cli` extra），再运行 `uv build`，用干净环境安装 wheel 及依赖。在发布支持的各个 Python 版本上重复验证。记录依赖解析日志，确认 wheel 包含 `reachreel` 且不引用相对源码路径。从仓库外的干净环境调用两个入口。
-
-从仓库根目录开始 M0，先收集契约并验证公共包索引（如需评审其他组合，替换候选版本）：
+在 Phase 1 启动时验证 `apcore==0.35.0` + `apcore-kit[cli]==0.3.1` 组合（开发期可用本地 wheel，发布前须经 PyPI 验证）：
 
 ```bash
 probe_dir=$(mktemp -d)
-.venv/bin/reachreel --ui-language en contract --json > "$probe_dir/contract-en.json"
-.venv/bin/reachreel --ui-language zh-CN contract --json > "$probe_dir/contract-zh-CN.json"
-uv venv --python 3.12 "$probe_dir/venv"
-uv --no-config pip install --python "$probe_dir/venv/bin/python" --index-url https://pypi.org/simple \
-  'apcore==0.34.1' 'apcore-surfaces[cli]==0.1.0'
-"$probe_dir/venv/bin/python" -c 'from apcore import APCore; from apcore_surfaces.cli import build_module_command, create_cli'
+for py in 3.11 3.12; do
+  uv venv --python "$py" "$probe_dir/venv-$py"
+  uv --no-config pip install --python "$probe_dir/venv-$py/bin/python" \
+    'apcore==0.35.0' 'apcore-kit[cli]==0.3.1'
+  "$probe_dir/venv-$py/bin/python" -c '
+from apcore_kit.core import APCore, APCoreOptions, ExecutorSettings, ModuleAnnotations, Registry
+from apcore_kit.core.decorator import module
+from apcore_kit.cli import build_module_command, CliApprovalHandler, ExposureFilter, ModuleErrorContext
+from apcore_kit.cli.cli import GroupedModuleGroup
+client = APCore.local(APCoreOptions(
+    registry=Registry(),
+    settings=ExecutorSettings(default_timeout_ms=0, global_timeout_ms=0),
+))
+client.executor.close()
+print("probe ok")
+'
+done
 ```
-
-还要收集各命令的独立契约：根 `contract --json` 不会枚举每条命令的完整参数。在同一台机器上，每个构建分别用十个全新进程测量 `--help` 和 `status`，不加载模型；记录中位数和最大值，中位数增加超过 100 ms 时要在 M5 前排查。媒体集成沿用 CI 中通过 `REACHREEL_INTEGRATION=1` 启用的测试，并在其中补齐所需对照测试。
-
-最小验证矩阵：
-
-- **确定性 CI：** 生成 fixture，使用 `say`、按段落计时的字幕和 FFmpeg；用 CLI / Studio 契约测试，无需运行真实模型。对照退出码、JSON 字段与值、归一化后的 SRT、原片和证据修订标识、缓存输入及 QA 检查结果。媒体结果比对流、时序和检查，不比对字节。不得归一化掉语义变化。
-- **受支持 Apple Silicon 发布冒烟：** 对竖屏中文、横屏英文素材运行全本地分析、审校旁白、单行修改、续跑和成片 QA。断网前准备好模型。记录模型与工具版本、冷启动和续跑耗时、执行阶段和 QA 结果。使用各 fixture 的基线设置，不通过放宽阈值做验收。不把依赖模型的测试放入默认 CI。
-- **负面用例：** 非 ASCII 或含空格路径、符号链接越界、错误工作目录、拒绝目的地确认、过期裁剪预览、缺少模型或 FFmpeg（注入）、并发写入、取消任务及 QA 过期或失败。对负面路径和预览路径记录前后的目录树，证明没有未经授权的写入。临时测试媒体不进入仓库内的数据默认位置。
-
-### 切换与回滚
-
-迁移期间保留已验证的旧构建，新旧流程在不同工作目录副本上对照。开放发布前双向验证：候选版续跑旧任务，然后上一构建仍能读取由候选版续跑过的任务。兼容、依赖、取消或隐私门槛失败时，停止切换或发布回滚代码和依赖的版本；不暗加 Schema 迁移来解围。用户重装上一构建无需删除任务或缓存。开始执行后绝不自动回退重试。
-
-本地审校和续跑流程通过发布冒烟，并且两个入口共用能力组装后，才算完成里程碑。之后的素材来源、长片分析和交付扩展，按用户需求证据排序，而不是按能注册多少模块排序。

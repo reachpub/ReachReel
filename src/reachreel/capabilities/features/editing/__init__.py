@@ -1,0 +1,28 @@
+"""Editing feature plugin (edit, suggest-cuts, import, undo, internal.audition_segment)."""
+from __future__ import annotations
+
+from ...plugin import FeatureHost
+from .modules import (
+    AuditionSegmentModule,
+    EditModule,
+    ImportArtifactsModule,
+    SuggestCutsModule,
+    UndoModule,
+)
+from .renderers import render_edit, render_import, render_suggest_cuts, render_undo
+
+
+class EditingPlugin:
+    id = "reachreel.editing"
+    version = "1.0.0"
+
+    def register(self, host: FeatureHost) -> None:
+        host.register_module("reel.job.edit", EditModule(), renderer=render_edit)
+        host.register_module("reel.job.suggest_cuts", SuggestCutsModule(), renderer=render_suggest_cuts)
+        host.register_module("reel.job.import_artifacts", ImportArtifactsModule(), renderer=render_import)
+        host.register_module("reel.job.undo", UndoModule(), renderer=render_undo)
+        if host.include_internal:
+            host.register_module("reel.internal.audition_segment", AuditionSegmentModule())
+
+
+plugin = EditingPlugin()

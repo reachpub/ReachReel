@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 
 import numpy as np
 
-from reachreel.cli.main import main
+from reachreel.cli.root import main
 from reachreel.core.cache import video_key
 from reachreel.core.util import ffmpeg_bin, run
 from reachreel.domain.models import VideoInfo
@@ -43,7 +43,7 @@ class CatalogScanTests(unittest.TestCase):
     def scan(self, *options: str, tier0_only: bool = True) -> dict:
         with redirect_stdout(io.StringIO()) as stdout:
             rc = main(["--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root),
-                       *(["--basic"] if tier0_only else []), "--json", *options])
+                       *(["--basic"] if tier0_only else []), "--format", "json", *options])
         self.assertEqual(rc, 0)
         payload = json.loads(stdout.getvalue())
         self.assertTrue(payload["ok"])
@@ -103,8 +103,7 @@ class CatalogScanTests(unittest.TestCase):
         self.clip("day1/clip.mp4", "testsrc2=size=160x120:rate=24")
         (self.source / "broken.mp4").write_bytes(b"invalid video")
         with self.assertLogs("reachreel", level="INFO") as logs, redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root),
-                       "--basic", "--yes"])
+            rc = main(["--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root), "--basic"])
         self.assertEqual(rc, 0)
         self.assertEqual(stdout.getvalue().strip(), str(self.catalog / "review.html"))
         output = "\n".join(logs.output)
@@ -122,7 +121,7 @@ class CatalogScanTests(unittest.TestCase):
             with patch("reachreel.pipeline.catalog.rank_duplicate_groups", side_effect=rank):
                 self.assertEqual(main([
                     "--ui-language", "en", "scan", str(self.source), "--workspace", str(self.work_root),
-                    "--basic", "--yes",
+                    "--basic",
                 ]), 0)
         output = "\n".join(logs.output)
         self.assertIn(r"clip\nsecond line.mp4", output)
@@ -240,7 +239,7 @@ class CatalogScanTests(unittest.TestCase):
 
         with (redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr,
               patch("reachreel.pipeline.catalog.CatalogPipeline.scan", side_effect=noisy)):
-            self.assertEqual(main(["scan", str(self.source), "--workspace", str(self.work_root), "--json"]), 0)
+            self.assertEqual(main(["scan", str(self.source), "--workspace", str(self.work_root), "--format", "json"]), 0)
         self.assertTrue(json.loads(stdout.getvalue())["ok"])
         self.assertIn("Library diagnostic", stderr.getvalue())
 
@@ -248,10 +247,10 @@ class CatalogScanTests(unittest.TestCase):
             print("Export diagnostic")
             raise RuntimeError("Export failed")
 
-        with (redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr,
+        with (redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr,
               patch("reachreel.pipeline.catalog.CatalogPipeline.pick", side_effect=broken)):
-            self.assertEqual(main(["pick", str(self.catalog), "--export-for-editing", "example", "--json"]), 1)
-        self.assertEqual(json.loads(stdout.getvalue()), {"ok": False, "error": "Export failed"})
+            self.assertNotEqual(main(["pick", str(self.catalog), "--export-for-editing", "example", "--format", "json"]), 0)
+        self.assertIn("Export failed", stderr.getvalue())
         self.assertIn("Export diagnostic", stderr.getvalue())
 
     def test_catalog_rejects_thumbnail_traversal(self) -> None:
@@ -259,10 +258,10 @@ class CatalogScanTests(unittest.TestCase):
         data = self.scan()
         data["items"][0]["keyframes"][0]["path"] = "thumbs/../../outside.jpg"
         (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
-        with redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["scan", str(self.source), "--workspace", str(self.work_root), "--basic", "--json"])
-        self.assertEqual(rc, 1)
-        self.assertIn("Unsafe relative path", json.loads(stdout.getvalue())["error"])
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+            rc = main(["scan", str(self.source), "--workspace", str(self.work_root), "--basic", "--format", "json"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Unsafe relative path", stderr.getvalue())
 
     def test_force_refuses_to_replace_curation_edited_during_the_scan(self) -> None:
         self.clip("clip.mp4", "testsrc2=size=160x120:rate=24")
@@ -276,11 +275,12 @@ class CatalogScanTests(unittest.TestCase):
 
         with (
             patch("reachreel.pipeline.catalog.inspect_clip", side_effect=edit_during_inspection),
-            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as stderr,
         ):
-            rc = main(["scan", str(self.source), "--workspace", str(self.work_root), "--basic", "--refresh", "--json"])
-        self.assertEqual(rc, 1)
-        self.assertIn("changed during the scan", json.loads(stdout.getvalue())["error"])
+            rc = main(["scan", str(self.source), "--workspace", str(self.work_root), "--basic", "--refresh", "--format", "json"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("changed during the scan", stderr.getvalue())
         self.assertEqual(json.loads(catalog_file.read_text(encoding="utf-8")), original)
 
     def test_opt_in_splits_long_clips_on_the_source_clock(self) -> None:
@@ -306,7 +306,7 @@ class CatalogScanTests(unittest.TestCase):
 
     def pick(self, *options: str) -> dict:
         with redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["--ui-language", "en", "pick", str(self.catalog), "--preset", "all", "--json", *options])
+            rc = main(["--ui-language", "en", "pick", str(self.catalog), "--preset", "all", "--format", "json", *options])
         self.assertEqual(rc, 0, stdout.getvalue())
         result = json.loads(stdout.getvalue())
         selection = json.loads(Path(result["output"]).read_text(encoding="utf-8"))
@@ -336,7 +336,7 @@ class CatalogScanTests(unittest.TestCase):
             second = self.pick("--theme", "sunset", "--quality", "pick", "--no-people", "--top", "1", "--name", "night")
             self.assertEqual([item["title"] for item in second["selection"]["items"]], ["Sunset Cove"])
             self.assertEqual(self.pick("--orientation", "vertical")["count"], 1)
-            self.assertEqual(self.pick("--has-speech")["count"], 0)
+            self.assertEqual(self.pick("--speech")["count"], 0)
             self.assertEqual(self.pick("--theme", "live")["count"], 0)
         html = (self.catalog / "review.html").read_text(encoding="utf-8")
         self.assertIn("night", html)
@@ -360,7 +360,7 @@ class CatalogScanTests(unittest.TestCase):
         (self.source / remove["relative_path"]).unlink()
 
         with redirect_stdout(io.StringIO()) as stdout:
-            code = main(["make", str(path), "--keep-clips", ids[0], "--dry-run", "--json"])
+            code = main(["plan", str(path), "--keep-clips", ids[0], "--format", "json"])
 
         self.assertEqual(code, 0, stdout.getvalue())
         self.assertEqual([row["relative_path"] for row in json.loads(stdout.getvalue())["items"]],
@@ -424,7 +424,7 @@ class CatalogScanTests(unittest.TestCase):
         data["items"][0]["user_curation"] = {"decision": "pick", "tags": None, "note": None}
         (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
         with redirect_stdout(io.StringIO()) as stdout:
-            self.assertEqual(main(["--ui-language", "zh-CN", "pick", str(self.catalog), "--preset", "all", "--json"]), 0)
+            self.assertEqual(main(["--ui-language", "zh-CN", "pick", str(self.catalog), "--preset", "all", "--format", "json"]), 0)
         self.assertEqual(json.loads(stdout.getvalue())["count"], 1)
         html = (self.catalog / "review.html").read_text(encoding="utf-8")
         self.assertIn("\u4eba\u5de5\u6807\u6ce8 \u00b7 \u63a8\u8350", html)
@@ -434,11 +434,18 @@ class CatalogScanTests(unittest.TestCase):
         self.scan()
         outside_alias = self.source.parent / "alias"
         outside_alias.symlink_to(self.source, target_is_directory=True)
-        for flag in ("--copy-to", "--symlink-to", "--export-for-editing"):
-            with self.subTest(flag=flag), redirect_stdout(io.StringIO()) as stdout:
-                rc = main(["pick", str(self.catalog), "--preset", "all", flag, str(outside_alias / "new"), "--json"])
-                self.assertEqual(rc, 1)
-                self.assertIn("overlaps the source", json.loads(stdout.getvalue())["error"])
+        for handoff_args in (
+            ["--handoff-mode", "copy", "--handoff-dir"],
+            ["--handoff-mode", "symlink", "--handoff-dir"],
+            ["--export-for-editing"],
+        ):
+            with self.subTest(flag=handoff_args[0]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+                rc = main([
+                    "--ui-language", "en", "pick", str(self.catalog), "--preset", "all",
+                    *handoff_args, str(outside_alias / "new"), "--format", "json",
+                ])
+                self.assertNotEqual(rc, 0)
+                self.assertIn("overlaps the source", stderr.getvalue())
             self.assertFalse((self.source / "new").exists())
 
     def test_explicit_defect_filter_also_respects_saved_flags(self) -> None:
@@ -450,6 +457,7 @@ class CatalogScanTests(unittest.TestCase):
         (self.catalog / "catalog.json").write_text(json.dumps(data), encoding="utf-8")
         self.assertEqual(self.pick("--preset", "vlog")["count"], 1)
         self.assertEqual(self.pick("--preset", "vlog", "--exclude-flags", "blurry")["count"], 0)
+        self.assertEqual(self.pick("--preset", "vlog", "--exclude-flags", "blurry,severe_shake")["count"], 0)
 
     def test_export_failure_leaves_both_handoff_destinations_unpublished(self) -> None:
         self.clip("test.mp4", "testsrc2=size=160x120:rate=24")
@@ -457,21 +465,26 @@ class CatalogScanTests(unittest.TestCase):
         copies, bundle = (self.catalog.parent / name for name in ("copies", "bundle"))
         with (
             patch("reachreel.pipeline.catalog.write_catalog_edit_bundle", side_effect=RuntimeError("encode failure")),
-            redirect_stdout(io.StringIO()) as stdout,
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()) as stderr,
         ):
-            rc = main(["pick", str(self.catalog), "--copy-to", str(copies), "--export-for-editing", str(bundle),
-                       "--name", "failed", "--preset", "all", "--json"])
-        self.assertEqual(rc, 1)
-        self.assertIn("encode failure", json.loads(stdout.getvalue())["error"])
+            rc = main([
+                "--ui-language", "en", "pick", str(self.catalog),
+                "--handoff-mode", "copy", "--handoff-dir", str(copies),
+                "--export-for-editing", str(bundle),
+                "--name", "failed", "--preset", "all", "--format", "json",
+            ])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("encode failure", stderr.getvalue())
         self.assertFalse(copies.exists())
         self.assertFalse(bundle.exists())
         self.assertFalse((self.catalog / "selections/failed.json").exists())
 
     def test_selection_name_cannot_escape_catalog(self) -> None:
-        with redirect_stdout(io.StringIO()) as stdout:
-            rc = main(["pick", str(self.catalog), "--name", "../outside", "--json"])
-        self.assertEqual(rc, 1)
-        self.assertIn("Selection names", json.loads(stdout.getvalue())["error"])
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as stderr:
+            rc = main(["--ui-language", "en", "pick", str(self.catalog), "--name", "../outside", "--format", "json"])
+        self.assertNotEqual(rc, 0)
+        self.assertIn("Selection names", stderr.getvalue())
         self.assertFalse((self.catalog.parent / "outside.json").exists())
 
 

@@ -13,7 +13,10 @@ import wave
 from pathlib import Path
 from typing import Any
 
-from reachreel.cli.main import build_parser
+import click
+
+from reachreel.capabilities.worker import run_request
+from reachreel.cli.root import build_cli
 from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json
 from reachreel.pipeline.orchestrator import MANIFEST_SCHEMA_VERSION, Pipeline
@@ -176,7 +179,7 @@ class StudioServerTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.httpd.shutdown()
-        self.state.runner.stop()
+        self.state.close()
         self.httpd.server_close()
         self._tmp.cleanup()
 
@@ -212,10 +215,16 @@ class StudioServerTest(unittest.TestCase):
             expand_stage_dependencies(["subtitles"], include_qa=False),
             ["subtitles", "render"],
         )
-        args = build_parser().parse_args(["studio", "output/my-job", "--port", "9000", "--open"])
-        self.assertEqual(args.command, "studio")
-        self.assertEqual(args.port, 9000)
-        self.assertTrue(args.open)
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            studio_cmd = cli.get_command(ctx, "studio")
+            self.assertIsNotNone(studio_cmd)
+            sub_ctx = studio_cmd.make_context("studio", ["output/my-job", "--port", "9000", "--open"])
+            self.assertEqual(sub_ctx.params["port"], 9000)
+            self.assertTrue(sub_ctx.params["open_browser"])
+        finally:
+            runtime.close()
 
     def test_security_token_origin_and_preview_whitelist(self) -> None:
         # Health endpoint and UI shell do not require token.
@@ -411,28 +420,36 @@ class StudioServerTest(unittest.TestCase):
 
     def test_runner_uses_existing_job_directory_for_analysis(self) -> None:
         item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
-        args = self.state.runner._build_stage_command(item, "vlm")
-        self.assertEqual(args[-2:], ["analyze", str(self.workdir)])
+        cmd = self.state.runner._build_stage_command(item, "vlm")
+        self.assertEqual(cmd[-2:], ["-m", "reachreel.capabilities.worker"])
+        req = self.state.runner._build_stage_request(item, "vlm")
+        self.assertEqual(req["capability_id"], "reel.stage.analyze")
+        self.assertEqual(req["inputs"]["source"], str(self.workdir))
 
     def test_runner_uses_voiceover_for_the_saved_tts_stage(self) -> None:
         item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["tts"])
-        args = self.state.runner._build_stage_command(item, "tts")
-        self.assertEqual(args[-2:], ["voiceover", str(self.workdir)])
+        req = self.state.runner._build_stage_request(item, "tts")
+        self.assertEqual(req["capability_id"], "reel.stage.voiceover")
+        self.assertEqual(req["inputs"]["workdir"], str(self.workdir))
 
     def test_runner_uses_check_video_for_the_saved_qa_stage(self) -> None:
         item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["qa"], qa_strict=True)
-        argv = self.state.runner._build_stage_command(item, "qa")
-        args = build_parser().parse_args(argv[3:])
-        self.assertEqual(args.command, "check-video")
-        self.assertEqual(args.workdir, self.workdir)
-        self.assertTrue(args.fail_on_warning)
+        req = self.state.runner._build_stage_request(item, "qa")
+        self.assertEqual(req["capability_id"], "reel.stage.check_video")
+        self.assertEqual(req["inputs"]["workdir"], str(self.workdir))
+        self.assertTrue(req["inputs"]["fail_on_warning"])
 
     def test_runner_maps_the_saved_subtitle_engine_to_the_cli_flag(self) -> None:
         for engine, timing in (("none", "segments"), ("mlx-whisper", "speech")):
             with self.subTest(engine=engine):
                 item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["subtitles"], asr_engine=engine)
-                args = self.state.runner._build_stage_command(item, "subtitles")
-                self.assertEqual(args[-4:], ["subtitle", str(self.workdir), "--subtitle-timing", timing])
+                req = self.state.runner._build_stage_request(item, "subtitles")
+                self.assertEqual(req["capability_id"], "reel.stage.subtitle")
+                self.assertEqual(req["inputs"]["subtitle_timing"], timing)
+
+    def test_worker_rejects_unknown_capability(self) -> None:
+        rc = run_request({"capability_id": "reel.nope.missing", "inputs": {}})
+        self.assertEqual(rc, 2)
 
     def test_runner_cancel_queued_job_does_not_deadlock(self) -> None:
         # Hold the worker by pre-marking a queued job canceled before it runs.
@@ -454,6 +471,130 @@ class StudioServerTest(unittest.TestCase):
         self.assertTrue(
             any(ev.get("job") == "canceled_job" and ev.get("status") == "canceled" for ev in events)
         )
+
+    def test_module_errors_return_structured_json_error_responses(self) -> None:
+        # Missing segment on PATCH -> HTTP 400 JSON error.
+        code, _, raw = self._req(
+            "PATCH",
+            "/api/jobs/demo_job/segments/999",
+            token=self.token,
+            body={"text": "Nope"},
+        )
+        self.assertEqual(code, 400)
+        err = json.loads(raw)
+        self.assertFalse(err["ok"])
+        self.assertEqual(err["error"]["code"], "REEL_INVALID_ARGUMENT")
+
+        # Missing segment on audition -> HTTP 400 JSON error.
+        code_aud, _, raw_aud = self._req(
+            "POST",
+            "/api/jobs/demo_job/segments/999/audition",
+            token=self.token,
+            body={},
+        )
+        self.assertEqual(code_aud, 400)
+        self.assertEqual(json.loads(raw_aud)["error"]["code"], "REEL_INVALID_ARGUMENT")
+
+        # Empty undo history -> structured JSON error (never uncaught exception).
+        code_undo, _, raw_undo = self._req(
+            "POST",
+            "/api/jobs/demo_job/undo",
+            token=self.token,
+            body={},
+        )
+        self.assertEqual(code_undo, 400)
+        self.assertFalse(json.loads(raw_undo)["ok"])
+
+    def test_audition_honors_explicit_studio_config_path(self) -> None:
+        from unittest.mock import patch
+
+        cfg = self.work_root / "studio.toml"
+        cfg.write_text("tts_speed = 1.25\n", encoding="utf-8")
+        httpd, state = create_server(
+            work_root=self.work_root,
+            config_path=cfg,
+            host="127.0.0.1",
+            port=0,
+            token=self.token,
+            default_lang="en",
+            write_token_file=False,
+        )
+        port = httpd.server_address[1]
+        thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+        thread.start()
+        captured_speeds: list[float] = []
+
+        def fake_synth(segments, tts_dir, settings, **kwargs):
+            captured_speeds.append(float(kwargs.get("speed", 0.0)))
+            out_wav = self.workdir / "imports" / "seg_001.wav"
+            segments[0].audio_path = str(out_wav)
+            segments[0].duration = 0.5
+
+        try:
+            with patch("reachreel.engines.tts.synthesize_segments", fake_synth):
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/jobs/demo_job/segments/2/audition",
+                    data=b"{}",
+                    headers={"X-ReachReel-Token": self.token, "Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+            self.assertEqual(captured_speeds, [1.25])
+        finally:
+            httpd.shutdown()
+            state.close()
+            httpd.server_close()
+
+    def test_runner_cancel_kills_sigterm_ignoring_child_in_process_group(self) -> None:
+        import os
+        import subprocess
+        import sys
+        import time
+
+        pid_file = self.work_root / "child.pid"
+        # Parent exits cleanly on SIGTERM, while spawning a child that ignores SIGTERM
+        # and keeps stdout open. _terminate_proc must escalate to SIGKILL on the group.
+        script = (
+            "import os, signal, subprocess, sys, time\n"
+            f"pid_file = {str(pid_file)!r}\n"
+            "child = subprocess.Popen([sys.executable, '-c', "
+            "\"import os, signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+            "open(\" + repr(pid_file) + \", 'w').write(str(os.getpid())); time.sleep(30)\"])\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "time.sleep(30)\n"
+        )
+        proc = subprocess.Popen(
+            [sys.executable, "-c", script],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 3.0
+            while not pid_file.is_file() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(pid_file.is_file(), "Child process did not start in time")
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+
+            self.state.runner._terminate_proc(proc, grace_seconds=0.2)
+
+            # Give OS a moment to reap SIGKILLed process group member.
+            kill_deadline = time.monotonic() + 2.0
+            alive = True
+            while time.monotonic() < kill_deadline:
+                try:
+                    os.kill(child_pid, 0)
+                    time.sleep(0.02)
+                except ProcessLookupError:
+                    alive = False
+                    break
+            self.assertFalse(alive, f"SIGTERM-ignoring child {child_pid} survived cancellation")
+        finally:
+            self.state.runner._terminate_proc(proc, grace_seconds=0.1)
+            if proc.stdout is not None:
+                proc.stdout.close()
 
 
 if __name__ == "__main__":

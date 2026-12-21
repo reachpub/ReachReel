@@ -10,8 +10,21 @@ from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
-from reachreel.cli.main import build_parser
+import click
+
+from reachreel.cli.root import build_cli
 from reachreel.core.util import atomic_write_json, read_json, run
+
+
+def _extract_subcommand(argv: list[str]) -> tuple[str, list[str]]:
+    """Skip leading global flags (e.g. ``--ui-language en``) and return ``(cmd, rest)``."""
+    i = 0
+    while i < len(argv) and argv[i].startswith("-"):
+        if argv[i] in {"--ui-language", "--content-language", "--cache-dir"}:
+            i += 2
+        else:
+            i += 1
+    return (argv[i], argv[i + 1 :]) if i < len(argv) else ("", [])
 from scripts import analyze_benchmark
 from scripts.analyze_benchmark import (
     counts,
@@ -378,7 +391,7 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
             with patch("scripts.analyze_benchmark.run", return_value=CompletedProcess([], 0, report, "")) as command:
                 replay({"kind": "interaction", "source": Path("cup.mp4")}, case, package_root=Path(folder))
             args = [call.args[0][3:] for call in command.call_args_list]
-            self.assertEqual([build_parser().parse_args(row).command for row in args], ["analyze", "script"])
+            self.assertEqual([_extract_subcommand(row)[0] for row in args], ["analyze", "script"])
             self.assertNotIn("--suggest-cuts", args[0])
 
     def test_visibility_keeps_tracking_recovery_separate_from_a_real_return(self) -> None:
@@ -448,7 +461,7 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
                 replay({"kind": "subject_visibility", "source": Path("street.mp4")}, Path(folder) / "street",
                        package_root=Path(folder))
             command.assert_called_once()
-            self.assertEqual(build_parser().parse_args(command.call_args.args[0][3:]).command, "analyze")
+            self.assertEqual(_extract_subcommand(command.call_args.args[0][3:])[0], "analyze")
 
     def test_picture_case_scores_public_analysis_without_requiring_narration(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
@@ -519,7 +532,7 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
                        package_root=Path(folder))
             command.assert_called_once()
             args = command.call_args.args[0][3:]
-            self.assertEqual(build_parser().parse_args(args).command, "analyze")
+            self.assertEqual(_extract_subcommand(args)[0], "analyze")
             self.assertNotIn("--suggest-cuts", args)
 
     def test_boundary_intervals_need_more_than_a_shared_endpoint(self) -> None:
@@ -622,14 +635,21 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
 
     def test_replay_commands_use_the_public_cli_with_case_config(self) -> None:
         def parse_command(command: list[str], **options) -> CompletedProcess[str]:
+            cmd_name, rest = _extract_subcommand(command[3:])
+            rest = [tok for tok in rest if tok != "--json"]
+            cli, runtime = build_cli()
             try:
-                args = build_parser().parse_args(command[3:])
-            except SystemExit as exc:
-                self.fail(f"Invalid benchmark command {command[3:]}: {exc}")
-            if args.command == "analyze":
-                self.assertEqual(Path(args.workspace), case)
+                cmd = cli.get_command(click.Context(cli), cmd_name)
+                if cmd is None:
+                    self.fail(f"Unknown benchmark command {cmd_name}")
+                self.assertIsNotNone(cmd)
+            finally:
+                runtime.close()
+            if cmd_name == "analyze":
+                idx = rest.index("--workspace")
+                self.assertEqual(Path(rest[idx + 1]), case)
                 return CompletedProcess(command, 0, json.dumps({"workdir": str(job)}), "")
-            self.assertEqual(Path(args.workdir), job.resolve())
+            self.assertEqual(Path(rest[0]), job.resolve())
             return CompletedProcess(command, 0, "{}", "")
 
         with tempfile.TemporaryDirectory() as folder:

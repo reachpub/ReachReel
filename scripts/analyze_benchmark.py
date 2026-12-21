@@ -763,16 +763,24 @@ def replay(spec, folder: Path, *, package_root: Path) -> None:
         "reachreel",
         "--ui-language",
         "en",
-        "--content-language",
-        spec.get("content_language", "en"),
         "--no-cache",
     ]
-    options = ["--config", str(spec["config"])] if "config" in spec else []
+    content_language = spec.get("content_language", "en")
+    options = ["--config-path", str(spec["config"])] if "config" in spec else []
     pythonpath = os.pathsep.join(filter(None, (str(package_root), os.environ.get("PYTHONPATH"))))
     env = {"PYTHONPATH": pythonpath, "PYTHONDONTWRITEBYTECODE": "1"}
     stages = {}
     required = _stages_for(spec)
-    stage_args = {"analyze": ["analyze", str(spec["source"]), "--workspace", str(folder)]}
+    stage_args = {
+        "analyze": [
+            "analyze",
+            str(spec["source"]),
+            "--workspace",
+            str(folder),
+            "--content-language",
+            content_language,
+        ]
+    }
     if "preview" in required:
         stage_args["analyze"].append("--suggest-cuts")
     progress = folder / "stages.json"
@@ -782,15 +790,15 @@ def replay(spec, folder: Path, *, package_root: Path) -> None:
         atomic_write_json(progress, stages)
         start = time.monotonic()
         try:
-            result = run([*cli, *arguments, *options, "--json"], check=False, timeout=1600, env=env,
+            result = run([*cli, *arguments, *options, "--format", "json"], check=False, timeout=1600, env=env,
                          stderr_log=folder / f"{stage}.log")
             (folder / f"{stage}.json").write_text(result.stdout, encoding="utf-8")
             if stage == "analyze" and result.returncode == 0:
                 job = Path(json.loads(result.stdout)["workdir"]).resolve()
                 if not job.is_relative_to(folder.resolve()) or job == folder.resolve():
                     raise ValueError(f"Analysis returned a work directory outside the case: {job}")
-                stage_args["script"] = ["script", str(job)]
-                stage_args["preview"] = ["edit", str(job), "--suggest-cuts"]
+                stage_args["script"] = ["script", str(job), "--content-language", content_language]
+                stage_args["preview"] = ["suggest-cuts", str(job)]
         except (KeyError, OSError, RuntimeError, TypeError, ValueError) as exc:
             stages[stage] = {"status": "failed", "seconds": round(time.monotonic() - start, 3),
                              "returncode": None, "error": str(exc)}

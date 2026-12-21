@@ -18,11 +18,14 @@ from tempfile import TemporaryDirectory
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from apcore_kit.core import ModuleError
+
 from .. import __version__
-from ..core.cache import tts_cache_dir
-from ..core.config import STYLE_PRESETS, Settings, normalize_quality, normalize_subtitle_render
+from ..capabilities import create_runtime
+from ..capabilities.errors import HTTP_STATUS_CODES
+from ..core.config import STYLE_PRESETS, normalize_quality, normalize_subtitle_render
 from ..core.util import atomic_write_json, host_platform, read_json
-from ..domain.cuts import load_cuts, parse_ranges, parse_timestamp
+from ..domain.cuts import load_cuts
 from ..domain.models import Cue
 from ..engines.tts import (
     KOKORO_EN_GB_VOICES,
@@ -30,21 +33,14 @@ from ..engines.tts import (
     KOKORO_ZH_VOICES,
     QWEN3_EN_VOICES,
     QWEN3_ZH_VOICES,
-    synthesize_segments,
     voice_metadata,
 )
 from ..media.audio import AUDIO_EXTS
 from ..media.edit_export import NARRATION_MODES
 from ..media.scenes import load_scenes, project_source_scenes
 from ..media.subtitles import read_srt, write_srt
-from ..pipeline.orchestrator import (
-    EDIT_FORMATS,
-    MANIFEST_SCHEMA_VERSION,
-    Pipeline,
-    _load_segments,
-    doctor_report,
-    workdir_status,
-)
+from ..pipeline.context import HostContext, use_host_context
+from ..pipeline.orchestrator import EDIT_FORMATS, _load_segments
 from ..pipeline.stage_inputs import LEGACY_RENDER_NAME, resolve_rendered_output
 from .runner import JobRunner, expand_stage_dependencies
 
@@ -193,7 +189,12 @@ class StudioState:
         self.token = token or secrets.token_urlsafe(24)
         self.default_lang = default_lang
         self.runner = JobRunner()
+        self.runtime = create_runtime(include_internal=True)
         self._lock = threading.Lock()
+
+    def close(self) -> None:
+        self.runner.stop()
+        self.runtime.close()
 
     def discover_jobs(self) -> dict[str, Path]:
         jobs: dict[str, Path] = {}
@@ -220,39 +221,16 @@ class StudioState:
             return None
         return self.discover_jobs().get(job_id)
 
-    def load_pipeline(self, workdir: Path) -> tuple[Pipeline, dict[str, Any]]:
-        manifest = _read_dict(workdir / "manifest.json")
-        source = manifest if manifest else _read_dict(workdir / "scenes.json")
-        video_raw = str((source.get("video") or {}).get("path") or "").strip()
-        video = Path(video_raw) if video_raw else workdir / "source.mp4"
-        old_settings = manifest.get("settings") or {}
-        snapshot = manifest.get("settings_snapshot") or {}
-        render_settings = manifest.get("render_settings") or {}
-        modern = manifest.get("schema_version") == MANIFEST_SCHEMA_VERSION
-        saved = {**render_settings, **snapshot} if modern else {**snapshot, **render_settings}
-        inherited = {
-            **{
-                key: old_settings.get(key)
-                for key in ("vision_model", "llm_model", "tts_engine", "voice", "subtitle_model")
-            },
-            **saved,
-        }
-        settings = Settings.load(self.config_path, inherited=inherited)
-        pipeline = Pipeline(
-            video,
-            settings,
-            workdir=workdir,
-            resume=True,
-            force=False,
-            create_dir=False,
+    def call_capability(self, capability_id: str, inputs: dict[str, Any]) -> dict[str, Any]:
+        """Invoke a registered capability with Studio's bound config_path."""
+        host = HostContext(
+            config_path=str(self.config_path) if self.config_path is not None else None,
         )
-        bgm_source = manifest.get("bgm_source") or old_settings.get("bgm")
-        if bgm_source:
-            pipeline.bgm_source = Path(bgm_source)
-        return pipeline, manifest
+        with use_host_context(host):
+            return self.runtime.call(capability_id, inputs)
 
     def job_card(self, job_id: str, workdir: Path) -> dict[str, Any]:
-        status = workdir_status(workdir)
+        status = self.call_capability("reel.job.status", {"workdir": str(workdir)})
         thumb = None
         frames_dir = workdir / "frames"
         if frames_dir.is_dir():
@@ -276,7 +254,7 @@ class StudioState:
         }
 
     def job_detail(self, job_id: str, workdir: Path) -> dict[str, Any]:
-        status = workdir_status(workdir)
+        status = self.call_capability("reel.job.status", {"workdir": str(workdir)})
         manifest = _read_dict(workdir / "manifest.json")
         script_data = _read_dict(workdir / "script.json")
         timeline_data = _read_dict(workdir / "timeline.json")
@@ -436,8 +414,32 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _send_error_json(self, status: int, code: str, message: str) -> None:
-            self._send_json(status, {"ok": False, "error": {"code": code, "message": message}})
+        def _send_error_json(
+            self,
+            status: int,
+            code: str,
+            message: str,
+            *,
+            suggestion: str | None = None,
+            retryable: bool | None = None,
+        ) -> None:
+            error_obj: dict[str, Any] = {"code": code, "message": message}
+            if suggestion:
+                error_obj["suggestion"] = suggestion
+            if retryable is not None:
+                error_obj["retryable"] = retryable
+            self._send_json(status, {"ok": False, "error": error_obj})
+
+        def _send_module_error(self, exc: ModuleError, fallback_code: str) -> None:
+            code = exc.code or fallback_code
+            status = HTTP_STATUS_CODES.get(code, int(HTTPStatus.BAD_REQUEST))
+            self._send_error_json(
+                status,
+                code,
+                exc.message or str(exc),
+                suggestion=exc.suggestion,
+                retryable=exc.retryable,
+            )
 
         def _read_json_body(self) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length")
@@ -599,8 +601,10 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/doctor":
-                settings = Settings.load(state.config_path)
-                self._send_json(HTTPStatus.OK, doctor_report(settings))
+                try:
+                    self._send_json(HTTPStatus.OK, state.call_capability("reel.diagnostics.doctor", {}))
+                except ModuleError as exc:
+                    self._send_module_error(exc, "doctor_failed")
                 return
 
             if path == "/api/voices":
@@ -717,29 +721,35 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 seg_id = int(parts[4])
                 try:
                     body = self._read_json_body()
-                    pipeline, _ = state.load_pipeline(workdir)
-                    start_arg: float | str | None = None
+                    edit_inputs: dict[str, Any] = {
+                        "workdir": str(workdir),
+                        "segment_id": seg_id,
+                    }
+                    if "text" in body and body["text"] is not None:
+                        edit_inputs["text"] = body["text"]
+                    if "voice" in body and body["voice"] is not None:
+                        edit_inputs["voice"] = body["voice"]
+                    if "instruct" in body and body["instruct"] is not None:
+                        edit_inputs["voice_instructions"] = body["instruct"]
+                    if "speed" in body and body["speed"] is not None:
+                        edit_inputs["voice_speed"] = float(body["speed"])
                     if "start_override" in body:
                         raw_start = body["start_override"]
-                        if raw_start is None or (
-                            isinstance(raw_start, str) and raw_start.strip().lower() in {"", "auto"}
-                        ):
-                            start_arg = "auto"
-                        elif isinstance(raw_start, str):
-                            start_arg = parse_timestamp(raw_start)
-                        else:
-                            start_arg = float(raw_start)
-                    res = pipeline.tune(
-                        segment_id=seg_id,
-                        text=body.get("text") if "text" in body else None,
-                        voice=body.get("voice") if "voice" in body else None,
-                        instruct=body.get("instruct") if "instruct" in body else None,
-                        speed=float(body["speed"]) if "speed" in body and body["speed"] is not None else None,
-                        start=start_arg,
-                        gain_db=float(body["gain_db"]) if "gain_db" in body and body["gain_db"] is not None else None,
-                        enabled=bool(body["enabled"]) if "enabled" in body and body["enabled"] is not None else None,
-                        clear_audio_override=bool(body.get("clear_audio_override", False)),
-                    )
+                        edit_inputs["segment_start"] = (
+                            "auto"
+                            if raw_start is None or (isinstance(raw_start, str) and raw_start.strip().lower() in {"", "auto"})
+                            else str(raw_start)
+                        )
+                    if "gain_db" in body and body["gain_db"] is not None:
+                        edit_inputs["voice_volume_db"] = float(body["gain_db"])
+                    if "enabled" in body and body["enabled"] is not None:
+                        edit_inputs["enabled"] = bool(body["enabled"])
+                    if body.get("clear_audio_override"):
+                        edit_inputs["use_generated_voiceover"] = True
+                    res = state.call_capability("reel.job.edit", edit_inputs)
+                except ModuleError as exc:
+                    self._send_module_error(exc, "tune_failed")
+                    return
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "tune_failed", str(exc))
                     return
@@ -770,16 +780,20 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
                 if sub == "cuts":
                     try:
-                        pipeline, _ = state.load_pipeline(workdir)
+                        cut_inputs: dict[str, Any] = {"workdir": str(workdir)}
                         if body.get("reset"):
-                            res = pipeline.tune(reset_cuts=True)
+                            cut_inputs["reset_cuts"] = True
                         elif "cut_ranges" in body and isinstance(body["cut_ranges"], str):
-                            res = pipeline.tune(cut_ranges=parse_ranges(body["cut_ranges"]))
+                            cut_inputs["remove_ranges"] = body["cut_ranges"]
                         elif "clips" in body and isinstance(body["clips"], list):
-                            ranges = [(float(c["start"]), float(c["end"])) for c in body["clips"]]
-                            res = pipeline.tune(keep_ranges=ranges)
+                            ranges = [f"{float(c['start'])}-{float(c['end'])}" for c in body["clips"]]
+                            cut_inputs["keep_ranges"] = ",".join(ranges)
                         else:
                             raise ValueError("Provide 'clips', 'cut_ranges', or 'reset: true'.")
+                        res = state.call_capability("reel.job.edit", cut_inputs)
+                    except ModuleError as exc:
+                        self._send_module_error(exc, "cuts_failed")
+                        return
                     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                         self._send_error_json(HTTPStatus.BAD_REQUEST, "cuts_failed", str(exc))
                         return
@@ -799,11 +813,16 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                             )
                             for item in raw_cues
                         ]
-                        pipeline, _ = state.load_pipeline(workdir)
                         with TemporaryDirectory(prefix=".reachreel-srt-") as tmp:
                             staged = Path(tmp) / "edited.srt"
                             write_srt(cues, staged)
-                            res = pipeline.import_artifacts(subtitles_file=staged)
+                            res = state.call_capability(
+                                "reel.job.import_artifacts",
+                                {"workdir": str(workdir), "subtitles_path": str(staged)},
+                            )
+                    except ModuleError as exc:
+                        self._send_module_error(exc, "subtitles_failed")
+                        return
                     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                         self._send_error_json(HTTPStatus.BAD_REQUEST, "subtitles_failed", str(exc))
                         return
@@ -891,36 +910,18 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     return
                 seg_id = int(parts[4])
                 try:
-                    pipeline, _ = state.load_pipeline(workdir)
-                    segments = _load_segments(_read_dict(workdir / "script.json"))
-                    found = next(
-                        ((idx, s) for idx, s in enumerate(segments, start=1) if s.id == seg_id),
-                        None,
+                    res = state.call_capability(
+                        "reel.internal.audition_segment",
+                        {
+                            "workdir": str(workdir),
+                            "segment_id": seg_id,
+                            "force": bool(body.get("force", False)),
+                        },
                     )
-                    if found is None:
-                        raise ValueError(f"Segment {seg_id} not found.")
-                    seg_index, target = found
-                    if not target.enabled:
-                        raise ValueError(f"Segment {seg_id} is disabled; enable it before auditioning.")
-                    shared_dir = (
-                        tts_cache_dir(pipeline.shared_cache_root)
-                        if pipeline.shared_cache_root is not None
-                        else None
-                    )
-                    synthesize_segments(
-                        [target],
-                        pipeline.tts_dir,
-                        pipeline.settings,
-                        speed=pipeline.settings.tts_speed,
-                        force=bool(body.get("force", False)),
-                        shared_dir=shared_dir,
-                        workdir=workdir,
-                        start_index=seg_index,
-                    )
-                    audio_path = Path(target.audio_path).resolve()
-                    if not audio_path.is_file() or not audio_path.is_relative_to(workdir.resolve()):
-                        raise RuntimeError("Segment synthesis produced no readable audio file.")
-                    rel = audio_path.relative_to(workdir.resolve()).as_posix()
+                    rel = res["relative_audio_path"]
+                except ModuleError as exc:
+                    self._send_module_error(exc, "audition_failed")
+                    return
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "audition_failed", str(exc))
                     return
@@ -929,7 +930,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         "segment_id": seg_id,
-                        "duration": round(target.duration, 3),
+                        "duration": res["duration"],
                         "audio_url": f"/api/jobs/{job_id}/preview/{rel}",
                     },
                 )
@@ -938,8 +939,13 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
             sub = parts[3]
             if len(parts) == 4 and sub == "undo":
                 try:
-                    pipeline, _ = state.load_pipeline(workdir)
-                    res = pipeline.undo_last_edit(dry_run=bool(body.get("dry_run", False)))
+                    res = state.call_capability(
+                        "reel.job.undo",
+                        {"workdir": str(workdir), "preview_only": bool(body.get("dry_run", False))},
+                    )
+                except ModuleError as exc:
+                    self._send_module_error(exc, "undo_failed")
+                    return
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "undo_failed", str(exc))
                     return
@@ -955,32 +961,37 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     if not kind or not b64:
                         raise ValueError("Import requires 'kind' and 'content_base64'.")
                     raw_bytes = base64.b64decode(b64, validate=True)
-                    pipeline, _ = state.load_pipeline(workdir)
                     with TemporaryDirectory(prefix=".reachreel-upload-") as tmp:
                         tmp_root = Path(tmp).resolve()
                         staged = (tmp_root / filename).resolve()
                         if not staged.is_relative_to(tmp_root):
                             raise ValueError("Invalid upload filename.")
                         staged.write_bytes(raw_bytes)
-                        kwargs: dict[str, Any] = {"dry_run": dry_run}
+                        import_inputs: dict[str, Any] = {
+                            "workdir": str(workdir),
+                            "preview_only": dry_run,
+                        }
                         if kind == "script":
-                            kwargs["script_file"] = staged
+                            import_inputs["script_path"] = str(staged)
                         elif kind == "subtitles":
-                            kwargs["subtitles_file"] = staged
+                            import_inputs["subtitles_path"] = str(staged)
                         elif kind == "narration":
-                            kwargs["narration_file"] = staged
+                            import_inputs["narration_audio_path"] = str(staged)
                         elif kind == "segment_audio":
                             seg_id = int(body["segment_id"])
-                            kwargs["segment_audio"] = [(seg_id, staged)]
+                            import_inputs["segment_audio"] = [f"{seg_id}={staged}"]
                         elif kind == "bgm":
-                            kwargs["bgm_file"] = staged
+                            import_inputs["background_music_path"] = str(staged)
                         elif kind == "cuts":
-                            kwargs["cuts_file"] = staged
+                            import_inputs["cut_list_path"] = str(staged)
                         elif kind == "timeline":
-                            kwargs["timeline_file"] = staged
+                            import_inputs["timeline_path"] = str(staged)
                         else:
                             raise ValueError(f"Unsupported import kind: {kind}")
-                        res = pipeline.import_artifacts(**kwargs)
+                        res = state.call_capability("reel.job.import_artifacts", import_inputs)
+                except ModuleError as exc:
+                    self._send_module_error(exc, "import_failed")
+                    return
                 except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "import_failed", str(exc))
                     return
@@ -995,12 +1006,19 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         raise ValueError(f"Unsupported format: {fmt}")
                     if mode not in NARRATION_MODES:
                         raise ValueError(f"Unsupported narration_mode: {mode}")
-                    pipeline, _ = state.load_pipeline(workdir)
-                    dest = pipeline.export_edit(
-                        video_format=fmt,
-                        narration_mode=mode,
-                        overwrite=True,
+                    res = state.call_capability(
+                        "reel.delivery.export",
+                        {
+                            "workdir": str(workdir),
+                            "video_format": fmt,
+                            "split_narration": mode == "segments",
+                            "overwrite": True,
+                        },
                     )
+                    dest = res["output"]
+                except ModuleError as exc:
+                    self._send_module_error(exc, "export_failed")
+                    return
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "export_failed", str(exc))
                     return
@@ -1024,7 +1042,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     if asr_engine not in {"mlx-whisper", "none"}:
                         raise ValueError(f"Unsupported ASR mode: {asr_engine}")
                     if raw_stages is None or raw_stages == "pending":
-                        status = workdir_status(workdir)
+                        status = state.call_capability("reel.job.status", {"workdir": str(workdir)})
                         stages = [
                             s for s in (status.get("pending_stages") or [])
                             if not (no_qa and s == "qa")
@@ -1045,6 +1063,9 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         qa_strict=qa_strict,
                         config_path=state.config_path,
                     )
+                except ModuleError as exc:
+                    self._send_module_error(exc, "stages_failed")
+                    return
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "stages_failed", str(exc))
                     return
@@ -1136,6 +1157,6 @@ def serve_studio(
     except KeyboardInterrupt:
         print("\nStopping ReachReel Studio...")
     finally:
-        state.runner.stop()
+        state.close()
         httpd.server_close()
     return 0

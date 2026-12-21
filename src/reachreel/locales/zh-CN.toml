@@ -279,7 +279,7 @@ invalid_value = "{key} 需要 {expected}。"
 
 [error]
 config_missing = "找不到配置文件：{path}"
-voices_output_requires_preview = "请用 --preview 选择要试听的音色，再用 --output-file 保存试听文件。"
+voices_output_requires_preview = "请用 --preview 选择要试听的音色，再用 --output-path 保存试听文件。"
 verbosity_conflict = "--quiet 和 --verbose 不能同时使用"
 command_language = "{command} 不支持 {option}。要切换界面语言，请使用 --ui-language。"
 package_path = "发布素材包的相关工作文件必须位于工作目录内。"

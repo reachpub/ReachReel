@@ -104,8 +104,8 @@ Migrate to `.po` once there are enough contributors to need Poedit/Weblate; the 
 ### 3.3 CLI
 
 ```bash
-reachreel make video.mp4 --language en --ui-language zh
-reachreel doctor --json          # structure is language-independent; the panel renders it itself
+reachreel --ui-language zh-CN make video.mp4 --content-language en
+reachreel doctor --format json   # structure is language-independent; the panel renders it itself
 ```
 
 All `help=` in `argparse` goes through `t()`. The CLI reads `--ui-language` and `--language` before building the parser so they also localize help and ReachReel's argument validation messages.

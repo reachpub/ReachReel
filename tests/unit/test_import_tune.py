@@ -12,7 +12,9 @@ from fractions import Fraction
 from pathlib import Path
 from unittest.mock import call, patch
 
-from reachreel.cli.main import build_parser, main
+import click
+
+from reachreel.cli.root import build_cli, main
 from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json, read_json
 from reachreel.domain.cuts import build_keep_cuts
@@ -502,7 +504,7 @@ class ImportAndTunePipelineTest(unittest.TestCase):
     def test_trim_black_previews_and_applies_only_source_edges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             video, workdir = _seed_workdir(Path(tmp))
-            args = ["edit", str(workdir), "--trim-black-edges", "--json"]
+            args = ["edit", str(workdir), "--trim-black-edges", "--format", "json"]
             with (
                 patch("reachreel.pipeline.orchestrator.detect_black_intervals", return_value=[
                     (0, 1.5), (8, 10), (18.75, 19.967),
@@ -515,7 +517,7 @@ class ImportAndTunePipelineTest(unittest.TestCase):
                 for preview, expected in ((True, True), (False, True), (False, False)):
                     stdout = io.StringIO()
                     with contextlib.redirect_stdout(stdout):
-                        code = main([*args, "--dry-run"] if preview else args)
+                        code = main([*args, "--preview-only"] if preview else args)
                     self.assertEqual(code, 0, stdout.getvalue())
                     result = json.loads(stdout.getvalue())
                     self.assertEqual(result["cut_suggestions"], [
@@ -755,33 +757,107 @@ class ImportAndTunePipelineTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _, workdir = _seed_workdir(root)
-            cache = root / "alternate-cache"
+            custom_cache = root / "custom-cache"
             for command, method in (("edit", "tune"), ("import", "import_artifacts")):
+                captured: list[tuple[str, bool, bool]] = []
+
+                def fake_run(pipe: Pipeline, _bucket: list[tuple[str, bool, bool]] = captured, **kwargs):
+                    _bucket.append((
+                        pipe.settings.cache_dir,
+                        pipe.settings.cache_enabled,
+                        bool(kwargs.get("force_selected", True)),
+                    ))
+                    return pipe.output_path
+
                 with (
                     self.subTest(command=command),
                     patch.object(Pipeline, method, return_value={}),
-                    patch.object(Pipeline, "run", autospec=True) as run_pipeline,
+                    patch.object(Pipeline, "run", fake_run),
                     patch.object(Pipeline, "run_summary", return_value={"exit_code": 0}),
-                    patch("reachreel.cli.main.workdir_status", return_value={"pending_stages": ["tts"]}),
+                    patch("reachreel.pipeline.edit_service.workdir_status", return_value={"pending_stages": ["tts"]}),
                     contextlib.redirect_stdout(io.StringIO()),
                 ):
                     self.assertEqual(main([
-                        "--cache-dir", str(cache), command, str(workdir),
-                        "--update-video", "--no-cache", "--json",
+                        "--cache-dir", str(custom_cache), "--no-cache",
+                        command, str(workdir), "--update-video", "--format", "json",
                     ]), 0)
-                    settings = run_pipeline.call_args.args[0].settings
-                    self.assertEqual(settings.cache_dir, str(cache))
-                    self.assertFalse(settings.cache_enabled)
+                    self.assertEqual(captured, [(str(custom_cache), False, False)])
+
+    def test_edit_update_video_does_not_overwrite_edited_script_when_script_setting_pending(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            _, workdir = _seed_workdir(root)
+            manifest = read_json(workdir / "manifest.json")
+            manifest["pending_settings_stages"] = ["script"]
+            manifest["subtitle_engine"] = "none"
+            atomic_write_json(workdir / "manifest.json", manifest)
+
+            captured_kwargs: list[dict[str, object]] = []
+
+            def fake_run(pipe: Pipeline, **kwargs):
+                captured_kwargs.append(kwargs)
+                return pipe.output_path
+
+            with (
+                patch.object(Pipeline, "run", fake_run),
+                patch.object(Pipeline, "run_summary", return_value={"exit_code": 0, "ok": True}),
+                contextlib.redirect_stdout(io.StringIO()),
+            ):
+                rc = main([
+                    "edit", str(workdir), "--segment-id", "1", "--text", "new-text",
+                    "--update-video", "--format", "json",
+                ])
+            self.assertEqual(rc, 0)
+            self.assertEqual(read_json(workdir / "script.json")["segments"][0]["text"], "new-text")
+            self.assertEqual(len(captured_kwargs), 1)
+            self.assertIs(captured_kwargs[0]["force_selected"], False)
+            self.assertEqual(captured_kwargs[0]["asr_engine"], "none")
+
+    def test_workdir_lock_contention_classified_as_busy_in_all_languages(self) -> None:
+        import fcntl
+        import os
+
+        from apcore_kit.core import ModuleError
+
+        from reachreel.capabilities import create_runtime
+        from reachreel.i18n import current_language, set_language
+
+        previous = current_language()
+        self.addCleanup(set_language, previous)
+        with tempfile.TemporaryDirectory() as tmp:
+            _, workdir = _seed_workdir(Path(tmp).resolve())
+            fd = os.open(workdir, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                runtime = create_runtime()
+                try:
+                    for lang in ("en", "zh-CN"):
+                        with self.subTest(lang=lang):
+                            set_language(lang)
+                            with self.assertRaises(ModuleError) as exc_ctx:
+                                runtime.call(
+                                    "reel.job.edit",
+                                    {"workdir": str(workdir), "segment_id": 1, "text": "Blocked"},
+                                )
+                            self.assertEqual(exc_ctx.exception.code, "REEL_WORKDIR_BUSY")
+                            self.assertTrue(exc_ctx.exception.retryable)
+                finally:
+                    runtime.close()
+            finally:
+                os.close(fd)
 
     def test_cli_edit_preview_reports_the_source(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            video, workdir = _seed_workdir(Path(tmp).resolve())
-            with self.assertLogs("reachreel", level="INFO") as logs, contextlib.redirect_stdout(io.StringIO()):
+            _, workdir = _seed_workdir(Path(tmp).resolve())
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
                 self.assertEqual(main([
-                    "--ui-language", "en", "edit", str(workdir), "--narration-segment", "1",
-                    "--text", "New opening", "--dry-run",
+                    "edit", str(workdir), "--segment-id", "1",
+                    "--text", "New opening", "--preview-only", "--format", "json",
                 ]), 0)
-            self.assertIn(f"Preview edits · {video}", "\n".join(logs.output))
+            payload = json.loads(buf.getvalue())
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["dry_run"])
             self.assertEqual(read_json(workdir / "script.json")["segments"][0]["text"], "Opening line.")
 
     def test_cli_skip_restore_and_use_generated_voiceover(self) -> None:
@@ -792,17 +868,17 @@ class ImportAndTunePipelineTest(unittest.TestCase):
             audio_path = "imports/line-1.wav"
             original["segments"][0]["audio_override"] = audio_path
             atomic_write_json(script_path, original)
-            edit = ["edit", str(workdir), "--narration-segment", "1", "--json"]
+            edit = ["edit", str(workdir), "--segment-id", "1", "--format", "json"]
 
-            self.assertEqual(main([*edit, "--skip-segment"]), 0)
+            self.assertEqual(main([*edit, "--no-enabled"]), 0)
             self.assertFalse(read_json(script_path)["segments"][0]["enabled"])
 
-            self.assertEqual(main([*edit, "--restore-segment"]), 0)
+            self.assertEqual(main([*edit, "--enabled"]), 0)
             restored = read_json(script_path)["segments"][0]
             self.assertTrue(restored.get("enabled", True))
             self.assertEqual(restored["audio_override"], audio_path)
 
-            self.assertEqual(main([*edit, "--use-generated-voiceover", "--dry-run"]), 0)
+            self.assertEqual(main([*edit, "--use-generated-voiceover", "--preview-only"]), 0)
             self.assertEqual(read_json(script_path)["segments"][0]["audio_override"], audio_path)
             self.assertEqual(main([*edit, "--use-generated-voiceover"]), 0)
             self.assertNotIn("audio_override", read_json(script_path)["segments"][0])
@@ -815,21 +891,28 @@ class ImportAndTunePipelineTest(unittest.TestCase):
             cuts = build_keep_cuts([(2.0, 19.0)], 20.0).to_dict()
             cut_file = root / "editor-cuts.json"
             atomic_write_json(cut_file, cuts)
-            import_cuts = ["import", str(workdir), "--cut-list", str(cut_file), "--json"]
+            import_cuts = ["import", str(workdir), "--cut-list-path", str(cut_file), "--format", "json"]
 
-            self.assertEqual(main([*import_cuts, "--dry-run"]), 0)
+            self.assertEqual(main([*import_cuts, "--preview-only"]), 0)
             self.assertFalse((workdir / "cuts.json").exists())
             self.assertEqual(main(import_cuts), 0)
             self.assertEqual(read_json(workdir / "cuts.json"), cuts)
             self.assertEqual((workdir / "final.mp4").read_bytes(), b"fake-final")
 
     def test_cli_wiring_edit_import_resume_export(self) -> None:
-        parser = build_parser()
-        # resume now accepts subtitle layout options (zero-overlap global path).
-        res_args = parser.parse_args(["make", "output/job", "--subtitle-size", "52"])
-        self.assertEqual(res_args.subtitle_size, 52)
-        exp_args = parser.parse_args(["export", "output/job", "--split-narration"])
-        self.assertTrue(exp_args.split_narration)
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            make_cmd = cli.get_command(ctx, "make")
+            self.assertIsNotNone(make_cmd)
+            res_ctx = make_cmd.make_context("make", ["output/job", "--subtitle-size", "52"])
+            self.assertEqual(res_ctx.params["subtitle_size"], 52)
+            exp_cmd = cli.get_command(ctx, "export")
+            self.assertIsNotNone(exp_cmd)
+            exp_ctx = exp_cmd.make_context("export", ["output/job", "--split-narration"])
+            self.assertTrue(exp_ctx.params["split_narration"])
+        finally:
+            runtime.close()
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -840,7 +923,7 @@ class ImportAndTunePipelineTest(unittest.TestCase):
                     [
                         "edit",
                         str(workdir),
-                        "--narration-segment",
+                        "--segment-id",
                         "1",
                         "--segment-start",
                         "00:01.5",
@@ -850,7 +933,8 @@ class ImportAndTunePipelineTest(unittest.TestCase):
                         "0.95",
                         "--voice-instructions",
                         "Conversational",
-                        "--json",
+                        "--format",
+                        "json",
                     ]
                 )
             self.assertEqual(code, 0)
@@ -864,7 +948,7 @@ class ImportAndTunePipelineTest(unittest.TestCase):
             self.assertEqual(updated["speed"], 0.95)
             self.assertEqual(updated["instruct"], "Conversational")
 
-            # Dry-run import via CLI.
+            # Preview import via CLI.
             srt_file = root / "in.srt"
             srt_file.write_text("1\n00:00:00,200 --> 00:00:01,500\nCLI line\n", encoding="utf-8")
             saved_srt = (workdir / "subtitles.srt").read_bytes()
@@ -874,11 +958,12 @@ class ImportAndTunePipelineTest(unittest.TestCase):
                     [
                         "import",
                         str(workdir),
-                        "--subtitles",
+                        "--subtitles-path",
                         str(srt_file),
-                        "--dry-run",
+                        "--preview-only",
                         "--update-video",
-                        "--json",
+                        "--format",
+                        "json",
                     ]
                 )
             self.assertEqual(code2, 0)

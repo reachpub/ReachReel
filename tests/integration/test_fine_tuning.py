@@ -157,7 +157,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
                 workdir,
                 "--subtitle-timing",
                 "segments",
-                "--no-background-music",
+                "--no-bgm",
                 "--subtitle-mode", "selectable",
                 "--skip-video-check",
             ),
@@ -185,7 +185,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
             )
             original_srt = (workdir / "subtitles.srt").read_bytes()
             preview = run(
-                _cli("import", workdir, "--subtitles", edited_srt, "--dry-run", "--update-video", "--json"),
+                _cli("import", workdir, "--subtitles-path", edited_srt, "--preview-only", "--update-video", "--format", "json"),
                 timeout=120,
             )
             preview_payload = json.loads(preview.stdout)
@@ -193,7 +193,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
             self.assertNotIn("apply", preview_payload)
             self.assertEqual((workdir / "subtitles.srt").read_bytes(), original_srt)
             self.assertEqual(sha1_file(movie), movie_hash)
-            saved = run(_cli("import", workdir, "--subtitles", edited_srt, "--json"), timeout=120)
+            saved = run(_cli("import", workdir, "--subtitles-path", edited_srt, "--format", "json"), timeout=120)
             saved_payload = json.loads(saved.stdout)
             self.assertTrue(saved_payload["ok"])
             self.assertNotIn("apply", saved_payload)
@@ -201,7 +201,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
             self.assertEqual(sha1_file(movie), movie_hash)
 
             proc = run(
-                _cli("import", workdir, "--subtitles", edited_srt, "--update-video", "--subtitle-timing", "segments", "--skip-video-check", "--json"),
+                _cli("import", workdir, "--subtitles-path", edited_srt, "--update-video", "--subtitle-timing", "segments", "--skip-video-check", "--format", "json"),
                 timeout=120,
             )
             payload = json.loads(proc.stdout)
@@ -218,13 +218,14 @@ class FineTuningIntegrationTest(unittest.TestCase):
                 _cli(
                     "import",
                     workdir,
-                    "--narration-segment-audio",
+                    "--segment-audio",
                     f"1={custom_seg1}",
                     "--update-video",
                     "--subtitle-timing",
                     "segments",
                     "--skip-video-check",
-                    "--json",
+                    "--format",
+                    "json",
                 ),
                 timeout=120,
             )
@@ -234,7 +235,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
 
             # 3. Save a cut, then update the video.
             movie_hash_before_cut = sha1_file(movie)
-            saved_cut = run(_cli("edit", workdir, "--remove-ranges", "1.0-3.0", "--json"), timeout=120)
+            saved_cut = run(_cli("edit", workdir, "--remove-ranges", "1.0-3.0", "--format", "json"), timeout=120)
             cut_payload = json.loads(saved_cut.stdout)
             self.assertTrue(cut_payload["ok"])
             self.assertNotIn("apply", cut_payload)
@@ -242,7 +243,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
             self.assertEqual(sha1_file(movie), movie_hash_before_cut)
 
             proc3 = run(
-                _cli("edit", workdir, "--remove-ranges", "1.0-3.0", "--update-video", "--subtitle-timing", "segments", "--json"),
+                _cli("edit", workdir, "--remove-ranges", "1.0-3.0", "--update-video", "--subtitle-timing", "segments", "--format", "json"),
                 timeout=120,
             )
             payload3 = json.loads(proc3.stdout)
@@ -256,7 +257,7 @@ class FineTuningIntegrationTest(unittest.TestCase):
             # 4. Export separate clips, move segment 2 in XML, and import it back.
             edit_dir = root / "edit-segs"
             exported = run(
-                _cli("export", workdir, "--split-narration", "--output-dir", edit_dir, "--json"),
+                _cli("export", workdir, "--split-narration", "--output-dir", edit_dir, "--format", "json"),
                 timeout=120,
             )
             self.assertEqual(json.loads(exported.stdout)["narration_mode"], "segments")
@@ -283,13 +284,14 @@ class FineTuningIntegrationTest(unittest.TestCase):
                 _cli(
                     "import",
                     workdir,
-                    "--timeline",
+                    "--timeline-path",
                     edited_xml,
                     "--update-video",
                     "--subtitle-timing",
                     "segments",
                     "--skip-video-check",
-                    "--json",
+                    "--format",
+                    "json",
                 ),
                 timeout=120,
             )

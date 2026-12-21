@@ -10,7 +10,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from reachreel.cli.main import main
+from reachreel.cli.root import main
 from reachreel.core.config import Settings, settings_to_dict
 from reachreel.core.util import atomic_write_json, read_json
 from reachreel.domain.models import VideoInfo
@@ -58,12 +58,12 @@ class OllamaSettingsPersistenceTest(unittest.TestCase):
             info = VideoInfo(str(video), 1.0, 160, 90, 24.0, False)
             with (
                 redirect_stdout(io.StringIO()) as stdout,
-                patch("reachreel.cli.main.setup_logging"),
+                patch("reachreel.cli.root.setup_logging"),
                 patch("reachreel.pipeline.orchestrator.probe_video", return_value=info),
                 patch.dict(os.environ, {}, clear=True),
             ):
                 status = main([
-                    "--no-cache", "make", str(video), "--workspace", str(root), "--only", "probe", "--json",
+                    "make", str(video), "--workspace", str(root), "--only", "probe", "--format", "json",
                     "--ollama-url", self.credential_url,
                 ])
 
@@ -76,5 +76,5 @@ class OllamaSettingsPersistenceTest(unittest.TestCase):
             workdir = Path(directory)
             manifest = workdir / "manifest.json"
             atomic_write_json(manifest, {"settings_snapshot": {"ollama_url": self.credential_url}})
-            self.assertEqual(main(["check-video", str(workdir), "--json"]), 1)
+            self.assertEqual(main(["check-video", str(workdir), "--format", "json"]), 1)
             self.assertEqual(read_json(manifest)["settings_snapshot"]["ollama_url"], self.endpoint)

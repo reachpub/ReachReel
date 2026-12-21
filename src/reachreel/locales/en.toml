@@ -279,7 +279,7 @@ invalid_value = "{key} expects {expected}."
 
 [error]
 config_missing = "Configuration file not found: {path}"
-voices_output_requires_preview = "--output-file requires --preview to generate a voice sample."
+voices_output_requires_preview = "--output-path requires --preview to generate a voice sample."
 verbosity_conflict = "--quiet and --verbose are mutually exclusive"
 command_language = "{command} does not accept {option}. Use --ui-language to change the interface language."
 package_path = "Publishing artifacts must stay inside the work directory."

@@ -51,7 +51,7 @@ reachreel config edit                      # 用 $EDITOR 打开
 reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh 相同）
 ```
 
-`config set` 会先校验配置项名称和取值，写入时保留注释和其他配置项，并打印真正生效的值。脚本可用 `config list --json` 和 `config get --json`。`data_root`、`workspace`、`bgm_dir`、`bgm_file`、`tts_ref_audio` 是路径，`config list` 会显示解析后的绝对路径。
+`config set` 会先校验配置项名称和取值，写入时保留注释和其他配置项，并打印真正生效的值。脚本可用 `config list --format json` 和 `config get --format json`。`data_root`、`workspace`、`bgm_dir`、`bgm_file`、`tts_ref_audio` 是路径，`config list` 会显示解析后的绝对路径。
 
 <a name="precedence"></a>
 
@@ -87,8 +87,8 @@ reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh
 3. 从两个源码目录之外运行下面的命令，并使用配置副本的绝对路径。将解析后的路径、模型、语言、音频和画质设置与旧任务及预期映射逐项核对。配置文件可以成功加载，同时忽略未知键。
 
 ```bash
-reachreel config list --config "/path/to/converted.toml" --json
-reachreel doctor --config "/path/to/converted.toml" --json
+reachreel config list --config "/path/to/converted.toml" --format json
+reachreel doctor --config "/path/to/converted.toml" --format json
 ```
 
 | 用途 | 旧名称 | 当前名称 |
@@ -168,7 +168,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-model reachreel-qwen3-vl:8b-32k --suggest-cuts --format json
 ```
 
 分析期间通过 `ollama ps` 核对实际上下文和模型内存。在独立工作目录用原模型做对照，比较人工标注的动作、主体归属、无依据的断言和裁剪结果。下一次运行省略模型覆盖参数，就会恢复使用配置中的模型。 [Ollama Modelfile 参考](https://docs.ollama.com/modelfile)

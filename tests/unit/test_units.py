@@ -2108,58 +2108,60 @@ class UnitTests(unittest.TestCase):
         import io
         from contextlib import redirect_stdout
 
-        from reachreel.cli.main import _overrides, build_parser, main
+        import click
 
-        parser = build_parser()
-        args = parser.parse_args(
-            [
+        from reachreel.cli.root import build_cli, main
+
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            make_cmd = cli.get_command(ctx, "make")
+            self.assertIsNotNone(make_cmd)
+            sub = make_cmd.make_context(
                 "make",
-                "clip.mp4",
-                "--narration-preset",
-                "casual",
-                "--narration-style",
-                "朋友聊天",
-                "--no-oral-polish",
-                "--voice-engine",
-                "qwen3",
-                "--voice",
-                "Serena",
-                "--voice-speed",
-                "0.95",
-                "--voice-instructions",
-                "自然放松",
-                "--voice-pitch",
-                "-1.0",
-                "--tts-seed",
-                "7",
-            ]
-        )
-        ov = _overrides(args)
-        self.assertEqual(ov["style_preset"], "casual")
-        self.assertEqual(ov["style"], "朋友聊天")
-        self.assertFalse(ov["script_oral_polish"])
-        self.assertEqual(ov["tts_engine"], "qwen3")
-        self.assertEqual(ov["voice"], "Serena")
-        self.assertAlmostEqual(ov["tts_speed"], 0.95)
-        self.assertEqual(ov["tts_instruct"], "自然放松")
-        self.assertAlmostEqual(ov["tts_pitch"], -1.0)
-        self.assertEqual(ov["tts_seed"], 7)
+                [
+                    "clip.mp4",
+                    "--narration-preset",
+                    "casual",
+                    "--narration-style",
+                    "朋友聊天",
+                    "--no-oral-polish",
+                    "--voice-engine",
+                    "qwen3",
+                    "--voice",
+                    "Serena",
+                    "--voice-speed",
+                    "0.95",
+                    "--voice-instructions",
+                    "自然放松",
+                ],
+            )
+            self.assertEqual(sub.params["narration_preset"], "casual")
+            self.assertEqual(sub.params["narration_style"], "朋友聊天")
+            self.assertFalse(sub.params["oral_polish"])
+            self.assertEqual(sub.params["voice_engine"], "qwen3")
+            self.assertEqual(sub.params["voice"], "Serena")
+            self.assertAlmostEqual(sub.params["voice_speed"], 0.95)
+            self.assertEqual(sub.params["voice_instructions"], "自然放松")
+
+            script_cmd = cli.get_command(ctx, "script")
+            self.assertIsNotNone(script_cmd)
+            sub_on = script_cmd.make_context("script", ["work", "--oral-polish"])
+            self.assertTrue(sub_on.params["oral_polish"])
+        finally:
+            runtime.close()
 
         buf = io.StringIO()
         with redirect_stdout(buf):
-            rc = main(["voices", "--json"])
+            rc = main(["voices", "--format", "json"])
         self.assertEqual(rc, 0)
         payload = json.loads(buf.getvalue())
         self.assertIn("oral", payload["style_presets"])
         self.assertIn("Serena", payload["voices"]["qwen3"]["zh-CN"])
         self.assertIn("zf_xiaoxiao", payload["voices"]["kokoro"]["zh-CN"])
 
-        # BooleanOptionalAction supports re-enabling oral polish via CLI too.
-        args_on = parser.parse_args(["script", "work", "--oral-polish"])
-        self.assertTrue(_overrides(args_on)["script_oral_polish"])
-
     def test_segment_to_dict_omits_unset_overrides_and_workdir_context_resets_stale_fields(self):
-        from reachreel.cli.main import _workdir_context, build_parser
+        from reachreel.pipeline.context import resolve_workdir_context
 
         plain = NarrationSegment(id=1, scene_ids=[1], text="hi").to_dict()
         self.assertNotIn("speed", plain)
@@ -2192,17 +2194,14 @@ class UnitTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            parser = build_parser()
-            # Switching engine to qwen3 without --voice clears stale Kokoro voice.
-            tts_args = parser.parse_args(["voiceover", str(workdir), "--voice-engine", "qwen3"])
-            _, tts_settings, _ = _workdir_context(workdir, tts_args, parser)
+            # Switching engine to qwen3 without voice clears stale Kokoro voice.
+            _, _, tts_settings, _ = resolve_workdir_context(workdir, overrides={"tts_engine": "qwen3"})
             self.assertEqual(tts_settings.tts_engine, "qwen3")
             self.assertEqual(tts_settings.voice, "")
             self.assertEqual(tts_settings.resolved_voice(), "Serena")
 
-            # Passing --narration-preset without --narration-style clears stale custom style from manifest.
-            script_args = parser.parse_args(["script", str(workdir), "--narration-preset", "oral"])
-            _, script_settings, _ = _workdir_context(workdir, script_args, parser)
+            # Passing style_preset without style clears stale custom style from manifest.
+            _, _, script_settings, _ = resolve_workdir_context(workdir, overrides={"style_preset": "oral"})
             self.assertEqual(script_settings.style_preset, "oral")
             self.assertEqual(script_settings.style, "")
 

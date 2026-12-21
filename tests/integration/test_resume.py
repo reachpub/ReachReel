@@ -16,7 +16,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from reachreel.cli.main import main
+from reachreel.cli.root import main
 from reachreel.core.config import Settings
 from reachreel.core.util import (
     atomic_write_json,
@@ -114,7 +114,9 @@ class ResumeTest(unittest.TestCase):
         self.addCleanup(profile_patch.stop)
         profile_patch.start()
         mocks = (
-            patch("reachreel.cli.main.setup_logging"),
+            patch("reachreel.cli.root.setup_logging"),
+            patch("reachreel.pipeline.context.default_config", return_value=None),
+            patch("reachreel.core.config.default_data_root", return_value=self.job.parent / "data-root"),
             patch("reachreel.pipeline.orchestrator.generate_script", side_effect=generate_script),
             patch("reachreel.engines.tts.SayEngine.language"),
         )
@@ -135,13 +137,16 @@ class ResumeTest(unittest.TestCase):
             expected,
             f"reachreel {args}\n{output.getvalue()}\n{errors.getvalue()}",
         )
-        return output.getvalue().strip() if expected == 0 else errors.getvalue().strip()
+        return output.getvalue().strip() if expected == 0 else (output.getvalue() + "\n" + errors.getvalue()).strip()
 
     def job_cli(self, command: str, source: Path, job: Path, *options: str | Path) -> str:
         if (job / "manifest.json").is_file() or (job / "scenes.json").is_file():
             return self.cli(command, job, *options)
-        name_builder = "_make_job_name" if command == "make" else "Pipeline.default_workdir_name"
-        with patch(f"reachreel.cli.main.{name_builder}", return_value=job.name):
+        with (
+            patch("reachreel.pipeline.context.default_workdir_name", return_value=job.name),
+            patch("reachreel.pipeline.orchestrator.Pipeline.default_workdir_name", return_value=job.name),
+            patch("reachreel.pipeline.production_service.make_job_name", return_value=job.name),
+        ):
             return self.cli(command, source, "--workspace", job.parent, *options)
 
     def start_script(self, *stage_options: str | Path) -> str:
@@ -157,11 +162,11 @@ class ResumeTest(unittest.TestCase):
         manifest = self.job / "manifest.json"
         with patch("reachreel.pipeline.orchestrator.perf_counter",
                    side_effect=[0, 7.25, 10, 10.125, 20, 23.5]):
-            first = json.loads(self.job_cli("analyze", self.source, self.job, "--json"))
+            first = json.loads(self.job_cli("analyze", self.source, self.job, "--format", "json"))
             self.assertEqual(first.get("elapsed_seconds"), 7.25)
             self.assertEqual(read_json(manifest).get("analysis_elapsed_seconds"), 7.25)
 
-            repeated = json.loads(self.cli("analyze", self.job, "--json"))
+            repeated = json.loads(self.cli("analyze", self.job, "--format", "json"))
             self.assertEqual(repeated["elapsed_seconds"], 0.125)
             self.assertEqual(read_json(manifest)["analysis_elapsed_seconds"], 0.125)
 
@@ -172,7 +177,7 @@ class ResumeTest(unittest.TestCase):
         self.start_script("--only", "analyze,script")
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
-        self.cli("mix", self.job, "--no-background-music")
+        self.cli("mix", self.job, "--no-bgm")
         self.cli("render", self.job, "--subtitle-mode", "selectable")
         return self._recorded_output()
 
@@ -241,8 +246,8 @@ class ResumeTest(unittest.TestCase):
                 self.assertEqual(subtitles.read_text(encoding="utf-8"), content)
 
     def test_applying_an_edit_with_no_enabled_narration_renders_without_subtitles(self) -> None:
-        self.start_script("--only", "analyze,script", "--no-background-music")
-        self.cli("edit", self.job, "--narration-segment", "1", "--skip-segment", "--update-video", "--subtitle-timing", "segments", "--fail-on-warning")
+        self.start_script("--only", "analyze,script", "--no-bgm")
+        self.cli("edit", self.job, "--segment-id", "1", "--no-enabled", "--update-video", "--subtitle-timing", "segments", "--fail-on-warning")
         segment, = read_json(self.job / "timeline.json")["segments"]
         self.assertFalse(segment["enabled"])
         self.assertEqual((self.job / "subtitles.srt").read_text(encoding="utf-8").strip(), "")
@@ -252,13 +257,13 @@ class ResumeTest(unittest.TestCase):
 
     def test_generated_empty_script_resumes_and_delivers_without_synthesis(self) -> None:
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]) as generate:
-            self.start_script("--only", "analyze", "--no-background-music")
+            self.start_script("--only", "analyze", "--no-bgm")
             self.cli("edit", self.job, "--keep-ranges", "0.000-0.800")
             self.cli("script", self.job)
             script = read_json(self.job / "script.json")
             self.assertEqual(script["segments"], [])
             self.assertEqual(script["generation"]["status"], "no_grounded_narration")
-            status = json.loads(self.cli("status", self.job, "--json"))
+            status = json.loads(self.cli("status", self.job, "--format", "json"))
             self.assertEqual(status["next_stage"], "tts")
             self.cli("make", self.job, "--subtitle-timing", "segments", "--fail-on-warning")
         generate.assert_called_once()
@@ -270,7 +275,7 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(mix.getnframes(), 38_400)
             self.assertFalse(any(mix.readframes(mix.getnframes())))
         self.assertEqual(read_json(self.job / "qa.json")["summary"]["status"], "pass")
-        status = json.loads(self.cli("status", self.job, "--json"))
+        status = json.loads(self.cli("status", self.job, "--format", "json"))
         self.assertTrue(status["complete"])
         self.assertEqual(status["narration_status"], "no_grounded_narration")
 
@@ -307,7 +312,7 @@ class ResumeTest(unittest.TestCase):
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
             self.cli("script", self.job)
         self.cli(
-            "make", self.job, "--subtitle-timing", "segments", "--no-background-music",
+            "make", self.job, "--subtitle-timing", "segments", "--no-bgm",
             "--quality", "high", "--skip-video-check",
         )
         final = self._recorded_output()
@@ -327,7 +332,7 @@ class ResumeTest(unittest.TestCase):
 
         self.assertLess(frame_error(list(range(1, 8)), list(range(7))), 9.0)
         self.assertLess(frame_error([78], [len(times) - 1]), 9.0)
-        qa = json.loads(self.cli("check-video", self.job, "--json"))
+        qa = json.loads(self.cli("check-video", self.job, "--format", "json"))
         frame_check = next((check for check in qa["checks"] if check["id"] == "cut_frame_timing"), None)
         self.assertIsNotNone(frame_check, "QA must report measured cut frame timing")
         assert frame_check is not None
@@ -377,7 +382,7 @@ class ResumeTest(unittest.TestCase):
             atomic_write_json(self.job / "manifest.json", manifest)
 
         replace_render(flipped)
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
         self.assertEqual(checks["cut_frame_timing"]["status"], "pass")
         content = checks["cut_frame_content"]
@@ -388,7 +393,7 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(verified_content["status"], "pass")
 
         replace_render(local_change)
-        self.cli("check-video", self.job, "--json", expected=1)
+        self.cli("check-video", self.job, "--format", "json", expected=1)
         checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
         self.assertEqual(checks["cut_frame_timing"]["status"], "pass")
         self.assertEqual(checks["cut_frame_content"]["status"], "fail")
@@ -402,7 +407,7 @@ class ResumeTest(unittest.TestCase):
         self.assertTrue(0 <= x < x + w <= 1 and 0 <= y < y + h <= 1)
 
         replace_render(shifted)
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
         self.assertEqual(checks["duration_match"]["status"], "pass")
         self.assertEqual(checks["cut_frame_timing"]["status"], "fail")
@@ -422,8 +427,8 @@ class ResumeTest(unittest.TestCase):
         self.cli("edit", self.job, "--keep-ranges", "0.200-1.900,2.450-5.750")
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
             self.cli("script", self.job)
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--skip-video-check")
-        report = json.loads(self.cli("check-video", self.job, "--json"))
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--skip-video-check")
+        report = json.loads(self.cli("check-video", self.job, "--format", "json"))
         baseline = next(row for row in report["checks"] if row["id"] == "cut_audio_alignment")
         self.assertEqual(baseline["status"], "pass", baseline)
         self.assertEqual(baseline["details"]["measured_windows"], 2)
@@ -439,7 +444,7 @@ class ResumeTest(unittest.TestCase):
         manifest = read_json(self.job / "manifest.json")
         manifest["artifact_inputs"]["render"]["output"] = StageInputs(self.job, source).rendered_key()
         atomic_write_json(self.job / "manifest.json", manifest)
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         report = read_json(self.job / "qa.json")
         checks = {row["id"]: row for row in report["checks"]}
         for check_id in ("cut_frame_timing", "cut_frame_content", "av_duration_match"):
@@ -473,25 +478,25 @@ class ResumeTest(unittest.TestCase):
             },
         }]}
         atomic_write_json(self.job / "script.json", script)
-        unsafe = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.335-5.900", "--dry-run", "--json"))
+        unsafe = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.335-5.900", "--preview-only", "--format", "json"))
         self.assertEqual([item["segment_id"] for item in unsafe["narration_evidence_lost"]], [1])
         self.assertEqual(read_json(self.job / "script.json"), script)
         self.assertFalse((self.job / "cuts.json").exists())
-        safe = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.334-1.919", "--dry-run", "--json"))
+        safe = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.334-1.919", "--preview-only", "--format", "json"))
         self.assertEqual(safe["narration_evidence_lost"], [])
-        applied = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.335-5.900", "--json"))
+        applied = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.335-5.900", "--format", "json"))
         self.assertEqual(applied["narration_evidence_lost"], unsafe["narration_evidence_lost"])
         self.assertFalse(read_json(self.job / "script.json")["segments"][0]["enabled"])
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
         self.assertEqual((self.job / "subtitles.srt").read_text().strip(), "")
         self.assertFalse(any(stream["codec_type"] == "subtitle" for stream in
                              ffprobe_json(self._recorded_output())["streams"]))
-        self.cli("check-video", self.job, "--fail-on-warning", "--json")
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json")
 
         # Simulate an existing cut saved before the preview checked native timestamps.
         atomic_write_json(self.job / "script.json", script)
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
         self.assertEqual(checks["cut_frame_timing"]["status"], "pass")
         self.assertEqual(checks["narration_cut_evidence"]["status"], "fail")
@@ -518,7 +523,7 @@ class ResumeTest(unittest.TestCase):
             },
         }]})
         self.cli("edit", self.job, "--keep-ranges", "0-0.900,1.334-5.900")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
         segment, = read_json(self.job / "timeline.json")["segments"]
         self.assertEqual(segment["start"], .900)
         self.assertIn("00:00:00,900 --> 00:00:03,900", (self.job / "subtitles.srt").read_text())
@@ -526,7 +531,7 @@ class ResumeTest(unittest.TestCase):
             samples = memoryview(track.readframes(track.getnframes())).cast("h")
             onset = next(index for index, value in enumerate(samples) if abs(value) > 100)
             self.assertAlmostEqual(onset / track.getframerate(), .900, delta=.015)
-        qa = json.loads(self.cli("check-video", self.job, "--fail-on-warning", "--json"))
+        qa = json.loads(self.cli("check-video", self.job, "--fail-on-warning", "--format", "json"))
         timing = next((check for check in qa["checks"] if check["id"] == "narration_evidence_timing"), None)
         self.assertIsNotNone(timing)
         assert timing is not None
@@ -535,23 +540,23 @@ class ResumeTest(unittest.TestCase):
         manifest = read_json(self.job / "manifest.json")
         manifest["artifact_inputs"]["tts"].pop("narration_timing", None)
         atomic_write_json(self.job / "manifest.json", manifest)
-        status = json.loads(self.cli("status", self.job, "--json"))
+        status = json.loads(self.cli("status", self.job, "--format", "json"))
         self.assertEqual(status["next_stage"], "tts")
-        resumed = json.loads(self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check", "--json"))
+        resumed = json.loads(self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check", "--format", "json"))
         self.assertEqual(resumed["stages_executed"], ["tts", "subtitles", "mix", "render"])
 
-        self.cli("edit", self.job, "--narration-segment", "1", "--segment-start", ".300")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("edit", self.job, "--segment-id", "1", "--segment-start", ".300")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
         locked, = read_json(self.job / "timeline.json")["segments"]
         self.assertEqual(locked["start"], .300)
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
         self.assertEqual(checks["narration_cut_evidence"]["status"], "pass")
         self.assertEqual(checks["narration_evidence_timing"]["status"], "warn")
 
-        self.cli("edit", self.job, "--narration-segment", "1", "--segment-start", "auto", "--keep-ranges", "0-0.900,1.334-3.900")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("edit", self.job, "--segment-id", "1", "--segment-start", "auto", "--keep-ranges", "0-0.900,1.334-3.900")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         checks = {check["id"]: check for check in read_json(self.job / "qa.json")["checks"]}
         self.assertEqual(checks["narration_evidence_timing"]["details"]["tail_overruns"], [{
             "segment_id": 1, "end": 3.9, "edit_end": 3.466,
@@ -580,15 +585,15 @@ class ResumeTest(unittest.TestCase):
         ], [{(.5, 1.)}, {(3., 3.5)}])
         recorded = self.job.parent / "one-second.wav"
         run([ffmpeg_bin(), "-v", "error", "-i", self.voice, "-t", "1", recorded], timeout=30)
-        self.cli("import", self.job, "--narration-segment-audio", f"1={recorded}", "--narration-segment-audio", f"2={recorded}")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("import", self.job, "--segment-audio", f"1={recorded}", "--segment-audio", f"2={recorded}")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
         timeline = read_json(self.job / "timeline.json")["segments"]
         self.assertEqual([line["start"] for line in timeline if line.get("enabled", True)], [1., 3.5])
         subtitles = (self.job / "subtitles.srt").read_text(encoding="utf-8")
         self.assertIn("00:00:01,000 --> 00:00:02,000", subtitles)
         self.assertIn("00:00:03,500 --> 00:00:04,500", subtitles)
         self.cli("check-video", self.job, "--fail-on-warning")
-        preview = json.loads(self.cli("edit", self.job, "--keep-ranges", ".6-6", "--dry-run", "--json"))
+        preview = json.loads(self.cli("edit", self.job, "--keep-ranges", ".6-6", "--preview-only", "--format", "json"))
         self.assertEqual({row["segment_id"] for row in preview["narration_evidence_lost"]}, {1})
 
     def test_generated_sentences_follow_separate_actions_and_manual_compound_lines_are_flagged(self) -> None:
@@ -615,9 +620,9 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual([segment["text"] for segment in script["segments"]], [first, second])
         recorded = self.job.parent / "one-second.wav"
         run([ffmpeg_bin(), "-v", "error", "-i", self.voice, "-t", "1", recorded], timeout=30)
-        self.cli("import", self.job, "--narration-segment-audio", f"1={recorded}", "--narration-segment-audio", f"2={recorded}")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
-        qa = json.loads(self.cli("check-video", self.job, "--fail-on-warning", "--json"))
+        self.cli("import", self.job, "--segment-audio", f"1={recorded}", "--segment-audio", f"2={recorded}")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
+        qa = json.loads(self.cli("check-video", self.job, "--fail-on-warning", "--format", "json"))
         timeline = read_json(self.job / "timeline.json")["segments"]
         self.assertEqual([line["start"] for line in timeline], [1.5, 4.])
         self.assertIn("00:00:04,000 --> 00:00:05,000", (self.job / "subtitles.srt").read_text())
@@ -631,10 +636,10 @@ class ResumeTest(unittest.TestCase):
                 "witnesses": [line["action_evidence"]["witnesses"][0] for line in script["segments"]],
             },
         }]})
-        self.cli("import", self.job, "--script", combined, "--narration-segment-audio", f"1={recorded}")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
+        self.cli("import", self.job, "--script-path", combined, "--segment-audio", f"1={recorded}")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
         self.assertEqual([line["text"] for line in read_json(self.job / "script.json")["segments"]], [narration])
-        self.cli("check-video", self.job, "--fail-on-warning", "--json", expected=1)
+        self.cli("check-video", self.job, "--fail-on-warning", "--format", "json", expected=1)
         checks = {row["id"]: row for row in read_json(self.job / "qa.json")["checks"]}
         conflict, = checks["narration_evidence_timing"]["details"]["disjoint_clauses"]
         self.assertEqual(conflict["segment_id"], 1)
@@ -665,8 +670,8 @@ class ResumeTest(unittest.TestCase):
         for source in (silent, audible, audible_head):
             with self.subTest(source=source):
                 job = self.job.parent / source.stem
-                analysis = json.loads(self.job_cli("analyze", source, job, "--suggest-cuts", "--json"))
-                tune = json.loads(self.cli("edit", job, "--suggest-cuts", "--json"))
+                analysis = json.loads(self.job_cli("analyze", source, job, "--suggest-cuts", "--format", "json"))
+                tune = json.loads(self.cli("suggest-cuts", job, "--format", "json"))
                 self.assertEqual(tune["cut_suggestions"], analysis["cut_suggestions"])
                 self.assertEqual(tune["source_revision"], analysis["source_revision"])
                 self.assertFalse((job / "cuts.json").exists())
@@ -692,7 +697,7 @@ class ResumeTest(unittest.TestCase):
                     "text": "The color bars are visible.", "start": start, "end": end,
                 }]}
                 with patch("reachreel.engines.vlm.analyze_scene", return_value=result):
-                    preview = json.loads(self.job_cli("analyze", silent, job, "--suggest-cuts", "--json"))
+                    preview = json.loads(self.job_cli("analyze", silent, job, "--suggest-cuts", "--format", "json"))
                 self.assertFalse((job / "script.json").exists())
                 self.assertEqual([row["id"] for row in preview["cut_suggestions"]], expected)
         for name, track, expected in (
@@ -706,7 +711,7 @@ class ResumeTest(unittest.TestCase):
                     {"time": time, "state": state} for time, state in track
                 ]}
                 with patch("reachreel.engines.vlm.analyze_scene", return_value={**complete, "visibility": visibility}):
-                    partial = json.loads(self.job_cli("analyze", silent, job, "--suggest-cuts", "--json"))
+                    partial = json.loads(self.job_cli("analyze", silent, job, "--suggest-cuts", "--format", "json"))
                 self.assertEqual([row["id"] for row in partial["cut_suggestions"]], expected)
                 if name == "recovered-before-tail":
                     _, recovered_tail = partial["cut_suggestions"]
@@ -716,23 +721,35 @@ class ResumeTest(unittest.TestCase):
 
         work_root = self.job.parent / "contract"
         preview_file = self.job.parent / "approved-preview.json"
-        contract = json.loads(self.cli("contract", "--json"))["workflows"]["analyze_and_deliver"]
-        values = {"<video>": str(silent), "<workspace>": str(work_root), "<scene_id>": "1",
-                  "<preview_file>": str(preview_file), "<cut_id>": head["id"]}
+        discovered = {item["id"] for item in json.loads(self.cli("inspect", "list", "--format", "json"))}
+        for cap in ("analyze", "evidence", "suggest-cuts", "edit", "script", "make", "check-video", "undo"):
+            self.assertIn(cap, discovered)
+        steps = {
+            "analyze": ["analyze", str(silent), "--workspace", str(work_root), "--format", "json"],
+            "evidence": ["evidence", "<workdir>", "--mode", "scene", "--scene", "1", "--format", "json"],
+            "suggest_cuts": ["suggest-cuts", "<workdir>", "--format", "json"],
+            "preview_selection": ["edit", "<workdir>", "--cut-suggestions-path", str(preview_file), "--accept-cuts", head["id"], "--preview-only", "--format", "json"],
+            "review_cut": ["evidence", "<workdir>", "--mode", "cut", "--cut-suggestions-path", str(preview_file), "--cut-id", head["id"], "--format", "json"],
+            "accept_selection": ["edit", "<workdir>", "--cut-suggestions-path", str(preview_file), "--accept-cuts", head["id"], "--format", "json"],
+            "script": ["script", "<workdir>", "--format", "json"],
+            "make": ["make", "<workdir>", "--format", "json"],
+            "qa": ["check-video", "<workdir>", "--format", "json"],
+            "review_rendered_cuts": ["evidence", "<workdir>", "--mode", "rendered_cuts", "--format", "json"],
+        }
+        values: dict[str, str] = {}
 
         def argv(name: str) -> list[str]:
-            return [values.get(word, word) for word in contract["steps"][name]["argv"]]
+            return [values.get(word, word) for word in steps[name]]
 
         def execute(name: str, *options: str) -> dict:
-            result = json.loads(self.cli(*argv(name), *options))
-            self.assertTrue(set(contract["steps"][name]["json_fields"]) <= result.keys(), name)
-            return result
+            return json.loads(self.cli(*argv(name), *options))
 
         tail_job = self.job.parent / audible_head.stem
         tail_preview = self.job.parent / "tail-preview.json"
         atomic_write_json(tail_preview, results[audible_head])
-        tail_argv = {"<workdir>": str(tail_job), "<cut_id>": quiet_tail["id"], "<preview_file>": str(tail_preview)}
-        tail_review = json.loads(self.cli(*(tail_argv.get(word, word) for word in contract["steps"]["review_cut"]["argv"])))
+        tail_review = json.loads(self.cli(
+            "evidence", tail_job, "--mode", "cut", "--cut-suggestions-path", tail_preview, "--cut-id", quiet_tail["id"], "--format", "json",
+        ))
         self.assertTrue(tail_review["source_audio"])
         self.assertEqual(tail_review["removed_source_range"], [quiet_tail["start"], quiet_tail["end"]])
         self.assertIsNone(tail_review["after"]["join_time"])
@@ -742,7 +759,7 @@ class ResumeTest(unittest.TestCase):
         self.assertFalse((tail_job / "cuts.json").exists())
 
         analysis = execute("analyze")
-        job = Path(analysis[contract["steps"]["analyze"]["workdir_field"]])
+        job = Path(analysis["workdir"])
         values["<workdir>"] = str(job)
         self.assertEqual(job.parent, work_root)
         self.assertEqual(Path(analysis["output"]), job / "scenes.json")
@@ -757,7 +774,7 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(combined["narration_timing"]["status"], "conflict")
         atomic_write_json(preview_file, combined)
         self.assertTrue(execute("preview_selection")["can_apply"])
-        both = execute("preview_selection", "--accept-cut", tail["id"])
+        both = execute("preview_selection", "--accept-cuts", tail["id"])
         self.assertFalse(both["can_apply"])
         self.assertFalse((job / "cuts.json").exists())
         script_path.unlink()
@@ -775,8 +792,8 @@ class ResumeTest(unittest.TestCase):
         self.assertTrue(Path(execute("review_cut")["index"]).is_file())
         committed = execute("accept_selection")
         self.assertEqual(committed["cuts"]["clips"], [{"id": 1, "start": head["end"], "end": 7.0}])
-        self.assertIn("cuts_revision", self.cli(*argv("accept_selection")[:-1], expected=1))
-        delivered = execute("make", "--no-background-music", "--voice-engine", "say")
+        self.assertIn("cuts_revision", self.cli(*argv("accept_selection")[:-2], expected=1))
+        delivered = execute("make", "--no-bgm", "--voice-engine", "say")
         self.assertTrue(Path(delivered["output"]).is_file())
         self.assertEqual(execute("qa")["summary"]["exit_code"], 0)
         delivery_review = execute("review_rendered_cuts")
@@ -786,7 +803,7 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(head_review["after_source_range"], [head["end"], 7.0])
         self.assertEqual(head_review["output_range"], [0.0, 1.0])
         self.assertTrue(Path(head_review["path"]).is_file())
-        self.cli("edit", job, "--undo")
+        self.cli("undo", job)
         self.assertFalse((job / "cuts.json").exists())
 
     def test_suggest_cuts_can_shorten_the_silent_remainder_of_an_audible_tail(self) -> None:
@@ -803,7 +820,7 @@ class ResumeTest(unittest.TestCase):
             "motion_evidence": {"before": .25, "after": 1.75},
         }]}
         options = (footage, self.job, "--content-language", "en")
-        preview = json.loads(self.job_cli("analyze", *options, "--suggest-cuts", "--json"))
+        preview = json.loads(self.job_cli("analyze", *options, "--suggest-cuts", "--format", "json"))
         tail, = preview["cut_suggestions"]
         self.assertEqual(tail["id"], "tail")
         self.assertGreaterEqual(tail["start"], 5.0)
@@ -826,7 +843,7 @@ class ResumeTest(unittest.TestCase):
         config = self.job.parent / "analysis.toml"
         config.write_text("max_scene_seconds = 12\n", encoding="utf-8")
         options = (fixture, self.job, "--content-language", "en", "--config", config)
-        preview = json.loads(self.job_cli("analyze", *options, "--suggest-cuts", "--json"))
+        preview = json.loads(self.job_cli("analyze", *options, "--suggest-cuts", "--format", "json"))
         first, second = preview["cut_suggestions"]
         self.assertEqual((first["reason"], second["reason"]), ("stationary_pause", "stationary_pause"))
         self.assertLessEqual(first["end"], 4.35)
@@ -840,21 +857,21 @@ class ResumeTest(unittest.TestCase):
             "from_frame": 1, "to_frame": 2, "cut_review": {"peak": 3.45, "residual": 4.0},
         })
         atomic_write_json(path, data)
-        preview = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        preview = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         first, second = preview["cut_suggestions"]
         self.assertLessEqual(first["end"], 2.75)
         self.assertGreaterEqual(second["start"], 5.60)
         self.assertEqual(first["evidence"]["protected_in_pause"], [[3.25, 3.65]])
         saved_preview = self.job.parent / "protected-preview.json"
         atomic_write_json(saved_preview, preview)
-        trial = json.loads(self.cli("edit", self.job, "--cut-suggestions-file", saved_preview, "--accept-cut", first["id"],
-                                    "--accept-cut", second["id"], "--dry-run", "--json"))
+        trial = json.loads(self.cli("edit", self.job, "--cut-suggestions-path", saved_preview, "--accept-cuts", first["id"],
+                                    "--accept-cuts", second["id"], "--preview-only", "--format", "json"))
         self.assertTrue(trial["can_apply"])
         data["scenes"][0]["frame_facts"] = [{
             "text": "The color bars are visible.", "start": 6.958, "end": 7.208,
         }]
         atomic_write_json(path, data)
-        protected = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        protected = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         first, second = protected["cut_suggestions"]
         self.assertFalse((self.job / "script.json").exists())
         self.assertEqual(second["evidence"]["protected_in_pause"], [[3.25, 3.65], [6.958, 7.208]])
@@ -867,9 +884,9 @@ class ResumeTest(unittest.TestCase):
             "-vf", "fade=t=in:st=0.75:d=0.75,fade=t=out:st=2.25:d=0.75",
             "-c:v", "libx264", video,
         ], timeout=30)
-        self.job_cli("make", video, self.job, "--only", "probe", "--json")
-        options = ("edit", self.job, "--trim-black-edges", "--json")
-        preview = json.loads(self.cli(*options, "--dry-run"))
+        self.job_cli("make", video, self.job, "--only", "probe", "--format", "json")
+        options = ("edit", self.job, "--trim-black-edges", "--format", "json")
+        preview = json.loads(self.cli(*options, "--preview-only"))
         head, tail = preview["cut_suggestions"]
         self.assertGreaterEqual(head["end"], .65)
         self.assertLessEqual(head["end"], .75)
@@ -902,9 +919,9 @@ class ResumeTest(unittest.TestCase):
             ("The pattern moves first.", .25, 1.25), ("The pattern moves again.", 4.5, 5.417)
         )]}
         analysis_preview = json.loads(self.job_cli(
-            "analyze", quiet, self.job, "--content-language", "en", "--suggest-cuts", "--json",
+            "analyze", quiet, self.job, "--content-language", "en", "--suggest-cuts", "--format", "json",
         ))
-        preview = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        preview = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(preview["cut_suggestions"], analysis_preview["cut_suggestions"])
         self.assertEqual([row["reason"] for row in preview["cut_suggestions"]], ["stationary_pause"])
         pause, = preview["cut_suggestions"]
@@ -916,25 +933,25 @@ class ResumeTest(unittest.TestCase):
         with patch("reachreel.engines.vlm.analyze_scene",
                    return_value={**self.analyze_scene.return_value, "review_failures": 1}):
             partial = json.loads(self.job_cli("analyze", quiet, partial_job, "--content-language", "en",
-                                          "--suggest-cuts", "--json"))
+                                          "--suggest-cuts", "--format", "json"))
         flag, = partial.get("quality_flags", [])
         self.assertEqual(flag, {"code": "vlm.review_incomplete", "params": {"scene": 1, "count": 1},
                                 "severity": "warning"})
         self.assertEqual(read_json(partial_job / "manifest.json")["quality_flags"], [flag])
         self.assertEqual(read_json(partial_job / "vlm_cache.json")["scenes"], {})
         self.assertEqual(partial["cut_suggestions"], [])
-        self.assertEqual(json.loads(self.cli("edit", partial_job, "--suggest-cuts", "--json"))["cut_suggestions"], [])
-        self.assertTrue(json.loads(self.cli("evidence", partial_job, "--scene", "1", "--json"))["items"])
-        self.assertTrue(json.loads(self.cli("script", partial_job, "--json"))["ok"])
+        self.assertEqual(json.loads(self.cli("suggest-cuts", partial_job, "--format", "json"))["cut_suggestions"], [])
+        self.assertTrue(json.loads(self.cli("evidence", partial_job, "--mode", "scene", "--scene", "1", "--format", "json"))["items"])
+        self.assertTrue(json.loads(self.cli("script", partial_job, "--format", "json"))["ok"])
         recovered = json.loads(self.job_cli("analyze", quiet, partial_job, "--content-language", "en",
-                                        "--suggest-cuts", "--json"))
+                                        "--suggest-cuts", "--format", "json"))
         self.assertEqual(recovered["quality_flags"], [])
         self.assertEqual([row["id"] for row in recovered["cut_suggestions"]], [pause["id"]])
         held_audio = json.loads(self.job_cli("analyze", audible, self.job.parent / "audible",
-                                        "--suggest-cuts", "--json"))
+                                        "--suggest-cuts", "--format", "json"))
         self.assertEqual(held_audio["cut_suggestions"], [])
         moving = json.loads(self.job_cli("analyze", self.source, self.job.parent / "moving",
-                                    "--suggest-cuts", "--json"))
+                                    "--suggest-cuts", "--format", "json"))
         self.assertEqual(moving["cut_suggestions"], [])
 
         analysis_path = self.job / "scenes.json"
@@ -945,7 +962,7 @@ class ResumeTest(unittest.TestCase):
             "from_frame": 1, "to_frame": 2, "cut_review": {"peak": 2.95, "residual": 4.0},
         })
         atomic_write_json(analysis_path, analysis)
-        blocked = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        blocked = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(blocked["cut_suggestions"], [])
         analysis = json.loads(original)
         analysis["scenes"][0]["visibility"] = {
@@ -956,12 +973,12 @@ class ResumeTest(unittest.TestCase):
             ],
         }
         atomic_write_json(analysis_path, analysis)
-        blocked = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        blocked = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(blocked["cut_suggestions"], [])
         analysis["scenes"][0].pop("visibility")
         analysis["scenes"][0]["picture_changes"] = [{"time": 2.85, "kind": "flash"}]
         atomic_write_json(analysis_path, analysis)
-        blocked = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        blocked = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(blocked["cut_suggestions"], [])
 
         source_scene, = json.loads(original)["scenes"]
@@ -971,14 +988,14 @@ class ResumeTest(unittest.TestCase):
                        "timed_actions": [right_action]}
         split_analysis = {**json.loads(original), "scenes": [left_scene, right_scene]}
         atomic_write_json(analysis_path, split_analysis)
-        split_preview = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        split_preview = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(len(split_preview["cut_suggestions"]), 1)
         split_pause, = split_preview["cut_suggestions"]
         self.assertEqual(split_pause["id"], pause["id"])
         self.assertEqual(split_pause["evidence"]["scene_ids"], [1, 2])
         right_scene["source_start_kind"] = "picture_change"
         atomic_write_json(analysis_path, split_analysis)
-        blocked = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        blocked = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(blocked["cut_suggestions"], [])
         analysis_path.write_bytes(original)
 
@@ -991,52 +1008,52 @@ class ResumeTest(unittest.TestCase):
             "audio_override": "locked-voice.wav",
         }]}
         atomic_write_json(script_path, script)
-        saved_preview = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        saved_preview = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(saved_preview["narration_timing"]["status"], "checked")
         atomic_write_json(preview_file, saved_preview)
         shutil.copyfile(self.voice, voice)
-        preview = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        preview = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(preview.get("narration_timing", {}).get("status"), "conflict")
         before = sha1_file(self.job / "manifest.json")
-        options = ("edit", self.job, "--cut-suggestions-file", preview_file, "--accept-cut", pause["id"])
-        trial = json.loads(self.cli(*options, "--dry-run", "--json"))
+        options = ("edit", self.job, "--cut-suggestions-path", preview_file, "--accept-cuts", pause["id"])
+        trial = json.loads(self.cli(*options, "--preview-only", "--format", "json"))
         self.assertFalse(trial["can_apply"])
         self.assertEqual(trial["narration_timing"], preview["narration_timing"])
         conflict, = trial["narration_timing"]["conflicts"]
         self.assertEqual((conflict["kind"], conflict["segment_id"], conflict["end"]), ("tail_overrun", 1, 5.0))
-        self.assertIn("narration", self.cli(*options, expected=1))
+        self.assertIn("narration", self.cli(*options, expected=2))
         self.assertFalse((self.job / "cuts.json").exists())
         self.assertEqual(sha1_file(self.job / "manifest.json"), before)
 
         script["segments"].append({"id": 2, "text": "Another line.", "scene_ids": [1]})
         atomic_write_json(script_path, script)
-        partial = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))["narration_timing"]
+        partial = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))["narration_timing"]
         self.assertEqual(partial["status"], "conflict")
         self.assertEqual(partial["unmeasured_segment_ids"], [2])
 
         script["segments"].pop()
         script["segments"][0].pop("audio_override")
         atomic_write_json(script_path, script)
-        unmeasured = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))["narration_timing"]
+        unmeasured = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))["narration_timing"]
         self.assertEqual(unmeasured["status"], "unmeasured")
         self.assertEqual(unmeasured["unmeasured_segment_ids"], [1])
         self.cli("voiceover", self.job, "--voice-engine", "say")
-        measured = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))["narration_timing"]
+        measured = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))["narration_timing"]
         self.assertEqual(measured["conflicts"], trial["narration_timing"]["conflicts"])
         script_path.unlink()
 
         with patch("reachreel.pipeline.orchestrator.generate_script", return_value=[]):
             self.cli("script", self.job)
-        preview = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        preview = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         atomic_write_json(preview_file, preview)
         before = sha1_file(self.job / "manifest.json")
-        options = ("edit", self.job, "--cut-suggestions-file", preview_file, "--accept-cut", pause["id"], "--json")
-        trial = json.loads(self.cli(*options, "--dry-run"))
+        options = ("edit", self.job, "--cut-suggestions-path", preview_file, "--accept-cuts", pause["id"], "--format", "json")
+        trial = json.loads(self.cli(*options, "--preview-only"))
         self.assertEqual(trial["cuts"], preview["proposed_cuts"])
         self.assertFalse((self.job / "cuts.json").exists())
         self.assertEqual(sha1_file(self.job / "manifest.json"), before)
-        review_args = ("evidence", self.job, "--cut-suggestions-file", preview_file, "--cut-id", pause["id"])
-        review = json.loads(self.cli(*review_args, "--json"))
+        review_args = ("evidence", self.job, "--mode", "cut", "--cut-suggestions-path", preview_file, "--cut-id", pause["id"])
+        review = json.loads(self.cli(*review_args, "--format", "json"))
         self.assertFalse((self.job / "cuts.json").exists())
         self.assertEqual(review["removed_source_range"], [pause["start"], pause["end"]])
         self.assertEqual(review["after"]["join_time"], 1.0)
@@ -1054,14 +1071,14 @@ class ResumeTest(unittest.TestCase):
         kept = applied["cuts"]["clips"]
         self.assertEqual([clip["id"] for clip in kept], [1, 2])
         self.assertEqual((kept[0]["end"], kept[1]["start"]), (pause["start"], pause["end"]))
-        self.assertIn("cuts_revision", self.cli(*options[:-1], expected=1))
+        self.assertIn("cuts_revision", self.cli(*options[:-2], expected=1))
         self.assertIn("cuts_revision", self.cli(*review_args, expected=1))
-        updated = json.loads(self.cli("edit", self.job, "--suggest-cuts", "--json"))
+        updated = json.loads(self.cli("suggest-cuts", self.job, "--format", "json"))
         self.assertEqual(updated["cut_suggestions"], [])
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check")
-        qa = json.loads(self.cli("check-video", self.job, "--fail-on-warning", "--json"))
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check")
+        qa = json.loads(self.cli("check-video", self.job, "--fail-on-warning", "--format", "json"))
         self.assertEqual(next(check["status"] for check in qa["checks"] if check["id"] == "cut_frame_timing"), "pass")
-        delivery_args = ("evidence", self.job, "--rendered-cuts", "--json")
+        delivery_args = ("evidence", self.job, "--mode", "rendered_cuts", "--format", "json")
         movie = self._recorded_output()
         digest = sha1_file(movie)
         delivery_review = json.loads(self.cli(*delivery_args))
@@ -1081,13 +1098,13 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(sha1_file(movie), digest)
         self.assertEqual(json.loads(self.cli(*delivery_args)), delivery_review)
 
-        self.cli("edit", self.job, "--undo")
-        self.assertIn("reachreel render", self.cli(*delivery_args[:-1], expected=1))
+        self.cli("undo", self.job)
+        self.assertIn("reachreel render", self.cli(*delivery_args[:-2], expected=1))
         self.assertEqual(sha1_file(movie), digest)
 
     def test_qa_rejects_old_video_after_upstream_artifacts_change(self) -> None:
         final = self._render_job()
-        delivery = json.loads(self.cli("evidence", self.job, "--rendered-cuts", "--json"))
+        delivery = json.loads(self.cli("evidence", self.job, "--mode", "rendered_cuts", "--format", "json"))
         self.assertEqual(delivery["items"], [])
         self.assertTrue(Path(delivery["index"]).is_file())
         old_final = sha1_file(final)
@@ -1098,7 +1115,7 @@ class ResumeTest(unittest.TestCase):
         atomic_write_json(script, data)
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
-        self.cli("mix", self.job, "--no-background-music")
+        self.cli("mix", self.job, "--no-bgm")
         self.assertEqual(sha1_file(final), old_final)
 
         for command in (
@@ -1165,7 +1182,7 @@ class ResumeTest(unittest.TestCase):
         atomic_write_json(script, data)
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
-        self.cli("mix", self.job, "--no-background-music")
+        self.cli("mix", self.job, "--no-bgm")
         self.assertEqual(read_json(self.job / "timeline.json")["segments"][0]["start"], 3.0)
         self.job_cli("analyze", self.source, self.job, "--config", second)
 
@@ -1185,7 +1202,7 @@ class ResumeTest(unittest.TestCase):
             ],
             timeout=30,
         )
-        self.assertIn("reachreel analyze", self.cli("export", self.job, expected=2))
+        self.assertIn("reachreel analyze", self.cli("export", self.job, expected=1))
         self.assertFalse((self.job / "edit").exists())
         self.assertIn("reachreel analyze", self.cli("voiceover", self.job, expected=1))
 
@@ -1215,11 +1232,11 @@ class ResumeTest(unittest.TestCase):
         self.analyze_scene.reset_mock()
         self.synthesize.reset_mock()
 
-        preview = json.loads(self.cli("make", self.job, "--dry-run", "--json", "--skip-video-check"))
+        preview = json.loads(self.cli("plan", self.job, "--format", "json", "--skip-video-check"))
         self.assertEqual(preview["bgm"]["file"], str(track))
         self.assertEqual(manifest_path.read_bytes(), manifest_before)
         self.assertFalse((self.job / "mix.wav").exists())
-        result = json.loads(self.cli("make", self.job, "--json", "--skip-video-check"))
+        result = json.loads(self.cli("make", self.job, "--format", "json", "--skip-video-check"))
 
         self.assertEqual(result["stages_executed"], ["mix", "render"])
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(track))
@@ -1231,7 +1248,7 @@ class ResumeTest(unittest.TestCase):
         override.write_text(f'bgm_file = "{replacement}"\n', encoding="utf-8")
         self.cli("make", self.job, "--config", override, "--skip-video-check")
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
-        self.cli("make", self.job, "--no-background-music", "--skip-video-check")
+        self.cli("make", self.job, "--no-bgm", "--skip-video-check")
         self.assertIsNone(read_json(manifest_path)["bgm_source"])
 
     def test_resume_with_only_saved_bgm_source_preserves_track_and_overrides(self) -> None:
@@ -1272,14 +1289,14 @@ class ResumeTest(unittest.TestCase):
         self.synthesize.reset_mock()
 
         with contextlib.chdir(outside):
-            preview = json.loads(self.cli("make", self.job, "--dry-run", "--json", "--skip-video-check"))
+            preview = json.loads(self.cli("plan", self.job, "--format", "json", "--skip-video-check"))
             after = {
                 path.relative_to(self.job): (path.stat().st_mtime_ns, sha1_file(path))
                 for path in self.job.rglob("*") if path.is_file()
             }
             self.assertEqual(after, before)
             self.assertFalse(default_music.exists())
-            result = json.loads(self.cli("make", self.job, "--json", "--skip-video-check"))
+            result = json.loads(self.cli("make", self.job, "--format", "json", "--skip-video-check"))
 
         self.assertEqual(preview["bgm"]["file"], str(track))
         self.assertEqual(result["stages_executed"], ["mix", "render"])
@@ -1295,26 +1312,26 @@ class ResumeTest(unittest.TestCase):
         self.cli("make", self.job, "--background-music-dir", override_music, "--skip-video-check")
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
 
-        self.cli("import", self.job, "--background-music", track)
+        self.cli("import", self.job, "--background-music-path", track)
         imported = Path(read_json(manifest_path)["bgm_source"])
         self.assertEqual(imported.parent, self.job / "imports")
         self.assertEqual(sha1_file(imported), sha1_file(track))
-        imported_preview = json.loads(self.cli("make", self.job, "--dry-run", "--json", "--skip-video-check"))
+        imported_preview = json.loads(self.cli("plan", self.job, "--format", "json", "--skip-video-check"))
         self.assertEqual(imported_preview["bgm"]["file"], str(imported))
-        imported_result = json.loads(self.cli("make", self.job, "--json", "--skip-video-check"))
+        imported_result = json.loads(self.cli("make", self.job, "--format", "json", "--skip-video-check"))
         self.assertEqual(imported_result["stages_executed"], ["mix", "render"])
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(imported))
 
         override = outside / "replacement.toml"
         override.write_text(f'bgm_file = "{replacement}"\n', encoding="utf-8")
         config_preview = json.loads(self.cli(
-            "make", self.job, "--config", override, "--dry-run", "--json", "--skip-video-check",
+            "plan", self.job, "--config", override, "--format", "json", "--skip-video-check",
         ))
         self.assertEqual(config_preview["bgm"]["file"], str(replacement))
         self.cli("make", self.job, "--config", override, "--skip-video-check")
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
 
-        self.cli("import", self.job, "--background-music", track)
+        self.cli("import", self.job, "--background-music-path", track)
         override.write_text(f'bgm_dir = "{override_music}"\n', encoding="utf-8")
         self.cli("make", self.job, "--config", override, "--skip-video-check")
         self.assertEqual(read_json(manifest_path)["bgm_source"], str(replacement))
@@ -1359,7 +1376,7 @@ class ResumeTest(unittest.TestCase):
         self.assertTrue(all(call.args[0].model == "changed" for call in self.analyze_scene.call_args_list))
 
     def test_resume_from_script_to_quality_check(self) -> None:
-        self.assertEqual(Path(self.start_script("--only", "analyze,script")), self.job / "script.json")
+        self.assertEqual(Path(json.loads(self.start_script("--only", "analyze,script"))["output"]), self.job / "script.json")
         self.assertTrue((self.job / "script.json").is_file())
         self.assertTrue((self.job / "script.md").is_file())
         manifest = read_json(self.job / "manifest.json")
@@ -1369,45 +1386,46 @@ class ResumeTest(unittest.TestCase):
 
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
-        self.cli("mix", self.job, "--no-background-music")
-        self.assertEqual(self.cli("render", self.job, "--subtitle-mode", "selectable"), f"{final} (burned=False)")
+        self.cli("mix", self.job, "--no-bgm")
+        render_res = json.loads(self.cli("render", self.job, "--subtitle-mode", "selectable"))
+        self.assertEqual((Path(render_res["output"]), render_res["burned_subtitles"]), (final, False))
         self.cli("check-video", self.job)
 
         qa = self.job / "qa.json"
         self.assertTrue(final.is_file())
         self.assertIn("subtitle", {stream["codec_type"] for stream in ffprobe_json(final)["streams"]})
-        self.assertEqual(json.loads(self.cli("status", self.job, "--json"))["artifacts"]["output"], str(final))
+        self.assertEqual(json.loads(self.cli("status", self.job, "--format", "json"))["artifacts"]["output"], str(final))
         self.assertEqual(read_json(self.job / "manifest.json")["output"], str(final))
         self.assertEqual(read_json(qa)["output"], str(final))
         self.assertEqual(read_json(qa)["summary"]["fail"], 0)
         self.assertIn("qa", read_json(self.job / "manifest.json"))
 
-        result = self.job_cli(
+        result = json.loads(self.job_cli(
             "make", self.source, self.job, "--only", "render",
             "--height", "120", "--subtitle-mode", "selectable",
-        )
-        self.assertEqual(Path(result), final)
+        ))
+        self.assertEqual(Path(result["output"]), final)
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(manifest["render_settings"]["output_height"], 120)
         self.assertNotIn("qa", manifest)
 
-        result = self.job_cli("make", self.source, self.job, "--only", "check-video")
-        self.assertEqual(Path(result.splitlines()[-1]), qa)
+        result = json.loads(self.job_cli("make", self.source, self.job, "--only", "check-video"))
+        self.assertEqual(Path(result["output"]), qa)
         self.assertEqual(read_json(qa)["summary"]["fail"], 0)
 
     def test_analyze_hands_off_to_script(self) -> None:
         self.assertEqual(
-            Path(self.job_cli("analyze", self.source, self.job)),
+            Path(json.loads(self.job_cli("analyze", self.source, self.job))["output"]),
             self.job / "scenes.json",
         )
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(Path(manifest["video"]["path"]), self.source)
-        self.assertEqual(Path(self.cli("script", self.job)), self.job / "script.json")
+        self.assertEqual(Path(json.loads(self.cli("script", self.job))["output"]), self.job / "script.json")
         self.assertTrue((self.job / "script.json").is_file())
 
     def test_shared_language_keeps_voiceover_linked_to_the_saved_script(self) -> None:
         self.job_cli(
-            "make", self.source, self.job, "--language", "en", "--voice-engine", "say", "--only", "analyze,script",
+            "make", self.source, self.job, "--content-language", "en", "--voice-engine", "say", "--only", "analyze,script",
         )
         manifest_path = self.job / "manifest.json"
         self.assertEqual(read_json(manifest_path)["settings_snapshot"]["tts_language"], "")
@@ -1432,14 +1450,14 @@ class ResumeTest(unittest.TestCase):
                 "kind": "frame_fact", "start": 2., "end": 5.5,
             }]},
         }]})
-        report = json.loads(self.cli("evidence", self.job, "--scene", "1", "--json"))
+        report = json.loads(self.cli("evidence", self.job, "--mode", "scene", "--scene", "1", "--format", "json"))
         item, = report["items"]
         self.assertEqual(item["kind"], "frame_fact")
         self.assertEqual([frame["decoded_seconds"] for frame in item["frames"]], [2., 5.5])
-        rejected = json.loads(self.cli("edit", self.job, "--keep-ranges", "0-5.5", "--dry-run", "--json"))
+        rejected = json.loads(self.cli("edit", self.job, "--keep-ranges", "0-5.5", "--preview-only", "--format", "json"))
         self.assertEqual(rejected["narration_evidence_lost"][0]["segment_id"], 1)
-        self.cli("edit", self.job, "--keep-ranges", "1-6", "--json")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--fail-on-warning")
+        self.cli("edit", self.job, "--keep-ranges", "1-6", "--format", "json")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--fail-on-warning")
         self.assertEqual(read_json(self.job / "timeline.json")["segments"][0]["start"], 1.)
         self.assertIn("00:00:01,000", (self.job / "subtitles.srt").read_text())
         self.assertTrue(read_json(self.job / "qa.json")["summary"]["strict"])
@@ -1457,14 +1475,14 @@ class ResumeTest(unittest.TestCase):
                 "scene_id": 1, "claim": part, "fact": claim, "start": 1.25, "end": 1.75,
             } for part in ("the pattern turns", "then moves left")]},
         }]})
-        report = json.loads(self.cli("evidence", self.job, "--scene", "1", "--json"))
+        report = json.loads(self.cli("evidence", self.job, "--mode", "scene", "--scene", "1", "--format", "json"))
         item, = report["items"]
         self.assertEqual(item["kind"], "phase_evidence")
         self.assertEqual([frame["decoded_seconds"] for frame in item["frames"]], [1.25, 1.5, 1.75])
-        unsafe = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.5-6", "--dry-run", "--json"))
+        unsafe = json.loads(self.cli("edit", self.job, "--keep-ranges", "1.5-6", "--preview-only", "--format", "json"))
         self.assertEqual(unsafe["narration_evidence_lost"][0]["segment_id"], 1)
-        self.cli("edit", self.job, "--keep-ranges", "1-5.75", "--json")
-        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--fail-on-warning")
+        self.cli("edit", self.job, "--keep-ranges", "1-5.75", "--format", "json")
+        self.cli("make", self.job, "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--fail-on-warning")
         line, = read_json(self.job / "timeline.json")["segments"]
         self.assertEqual((line["start"], line["end"]), (.75, 3.75))
         self.assertEqual(len(line["action_evidence"]["witnesses"]), 2)
@@ -1513,11 +1531,9 @@ class ResumeTest(unittest.TestCase):
         }
         self.job_cli("analyze", self.source, self.job)
         self.analyze_scene.reset_mock()
-        report = json.loads(self.cli("evidence", self.job, "--scene", "1", "--json"))
+        report = json.loads(self.cli("evidence", self.job, "--mode", "scene", "--scene", "1", "--format", "json"))
         self.analyze_scene.assert_not_called()
         items = {row["kind"]: row for row in report["items"]}
-        contract = json.loads(self.cli("contract", "--json"))["workflows"]["analyze_and_deliver"]["evidence"]
-        self.assertEqual(contract.get("action_status_field"), "items[].action_status")
         start = items["action_start"]
         self.assertEqual(start["action_status"], "review_only")
         self.assertEqual([frame["decoded_seconds"] for frame in start["frames"]], [.417, .458])
@@ -1536,7 +1552,6 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual([frame["decoded_seconds"] for frame in items["visibility_return"]["frames"]], [2.5, 3.0])
         self.assertNotIn("action_status", items["visibility_return"])
         self.assertEqual(items["tracking_lost"]["frames"][0]["decoded_seconds"], 2.0)
-        self.assertEqual(contract["entity_box_field"], "items[].frames[].entities")
         overview = items["entity_observations"]
         self.assertEqual([frame["decoded_seconds"] for frame in overview["frames"]], [.417, .458])
         self.assertEqual([item["label"] for item in overview["frames"][1]["entities"]], ["board", "idle drill"])
@@ -1563,7 +1578,7 @@ class ResumeTest(unittest.TestCase):
         self.start_script("--only", "analyze,script")
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
-        self.cli("mix", self.job, "--no-background-music")
+        self.cli("mix", self.job, "--no-bgm")
 
         # Manual caption changes are a supported input to render.
         subtitles = self.job / "subtitles.srt"
@@ -1579,7 +1594,7 @@ class ResumeTest(unittest.TestCase):
         self.assertIn("reachreel subtitle", self.cli("render", self.job, "--subtitle-mode", "selectable", expected=1))
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
         self.assertIn("reachreel mix", self.cli("render", self.job, "--subtitle-mode", "selectable", expected=1))
-        self.cli("mix", self.job, "--no-background-music")
+        self.cli("mix", self.job, "--no-bgm")
         self.cli("render", self.job, "--subtitle-mode", "selectable")
 
     def test_subtitle_and_mix_require_explicit_tts(self) -> None:
@@ -1591,9 +1606,9 @@ class ResumeTest(unittest.TestCase):
                 self.cli("voiceover", self.job)
             for command in (
                 ("subtitle", self.job, "--subtitle-timing", "segments"),
-                ("mix", self.job, "--no-background-music"),
+                ("mix", self.job, "--no-bgm"),
                 ("make", self.job, "--only", "subtitle,mix",
-                 "--subtitle-timing", "segments", "--no-background-music"),
+                 "--subtitle-timing", "segments", "--no-bgm"),
             ):
                 with self.subTest(dependency=dependency.name, command=command[0]):
                     dependency.unlink(missing_ok=True)
@@ -1614,7 +1629,7 @@ class ResumeTest(unittest.TestCase):
         self.cli("voiceover", self.job)
         self.cli("subtitle", self.job, "--subtitle-timing", "segments")
         with patch.dict(os.environ, {"REACHREEL_WHISPER_MODEL": "env-model"}):
-            self.cli("mix", self.job, "--no-background-music", "--config", changed)
+            self.cli("mix", self.job, "--no-bgm", "--config", changed)
 
         manifest = read_json(self.job / "manifest.json")
         self.assertEqual(manifest["settings_snapshot"]["bgm_volume"], 0.15)
@@ -1650,7 +1665,7 @@ class ResumeTest(unittest.TestCase):
             })
 
         with patch("reachreel.engines.vlm.OllamaClient.chat", side_effect=choose_close_view) as model:
-            result = json.loads(self.cli("prepare-post", self.job, "--video-context", "A test clip.", "--json"))
+            result = json.loads(self.cli("prepare-post", self.job, "--video-context", "A test clip.", "--format", "json"))
         prompt = model.call_args.args[0][0]["content"]
         self.assertIn("A moving test pattern.", prompt)
         self.assertIn("A test clip.", prompt)
@@ -1675,13 +1690,16 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(read_json(self.job / "manifest.json")["publishing_package"], result)
 
     def test_run_package_shortcut_and_dry_run(self) -> None:
-        planned = json.loads(self.start_script("--only", "analyze", "--prepare-post", "--dry-run", "--json"))
+        planned = json.loads(self.job_cli(
+            "plan", self.source, self.job, "--content-language", "en", "--voice-engine", "say",
+            "--only", "analyze", "--prepare-post", "--format", "json",
+        ))
         self.assertTrue(planned["publishing_package"])
         self.assertFalse(self.job.exists())
         response = '{"titles":["Moving Shapes","Shifting Colors"],"description":"Shapes move.","cover_candidate":1}'
         with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=response):
             summary = json.loads(self.start_script(
-                "--prepare-post", "--subtitle-timing", "segments", "--no-background-music", "--subtitle-mode", "selectable", "--skip-video-check", "--json",
+                "--prepare-post", "--subtitle-timing", "segments", "--no-bgm", "--subtitle-mode", "selectable", "--skip-video-check", "--format", "json",
             ))
         self.assertTrue(Path(summary["publishing_package"]["cover"]).is_file())
         self.assertEqual(summary["stages_executed"][-1], "render")

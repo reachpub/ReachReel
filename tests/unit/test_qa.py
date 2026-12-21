@@ -1,15 +1,16 @@
-import argparse
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import click
 import numpy as np
 
-from reachreel.cli.main import _workdir_context, build_parser, main
+from reachreel.cli.root import build_cli, main
 from reachreel.core.config import Settings, settings_to_dict
 from reachreel.domain.cuts import build_keep_cuts
+from reachreel.pipeline.context import resolve_workdir_context
 from reachreel.pipeline.orchestrator import (
     STAGE_ORDER,
     _flag_stage,
@@ -103,13 +104,19 @@ class QATests(unittest.TestCase):
         self.assertEqual(data["vision_model"], "qwen3-vl:8b-instruct")
 
     def test_stage_commands_are_registered(self):
-        parser = build_parser()
-        for command in ("script", "voiceover", "subtitle", "mix", "render", "check-video", "licenses"):
-            args = parser.parse_args([command, "/tmp/workdir"])
-            self.assertEqual(args.command, command)
-        args = parser.parse_args(["make", "/tmp/video.mp4", "--skip-video-check", "--fail-on-warning"])
-        self.assertTrue(args.skip_video_check)
-        self.assertTrue(args.fail_on_warning)
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            for command in ("script", "voiceover", "subtitle", "mix", "render", "check-video", "licenses"):
+                cmd = cli.get_command(ctx, command)
+                self.assertIsNotNone(cmd, f"Missing command: {command}")
+            make_cmd = cli.get_command(ctx, "make")
+            self.assertIsNotNone(make_cmd)
+            sub = make_cmd.make_context("make", ["/tmp/video.mp4", "--skip-video-check", "--fail-on-warning"])
+            self.assertTrue(sub.params["skip_video_check"])
+            self.assertTrue(sub.params["fail_on_warning"])
+        finally:
+            runtime.close()
 
     def test_licenses_command_writes_report(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -126,51 +133,63 @@ class QATests(unittest.TestCase):
             self.assertEqual(code, 0)
             text = (Path(tmp) / "licenses.md").read_text(encoding="utf-8")
             custom_output = Path(tmp) / "reports" / "music-credits.md"
-            self.assertEqual(main(["licenses", tmp, "--output-file", str(custom_output)]), 0)
+            self.assertEqual(main(["licenses", tmp, "--output-path", str(custom_output)]), 0)
             self.assertEqual(custom_output.read_text(encoding="utf-8"), text)
         self.assertIn("Calm", text)
         self.assertIn("CC0-1.0", text)
 
     def test_cache_commands_are_registered(self):
-        parser = build_parser()
-        self.assertEqual(parser.parse_args(["cache", "info"]).cache_command, "info")
-        clean = parser.parse_args(["cache", "clean", "--dry-run"])
-        self.assertEqual(clean.cache_command, "clean")
-        self.assertTrue(clean.dry_run)
-        args = parser.parse_args(["--no-cache", "make", "/tmp/video.mp4"])
-        self.assertTrue(args.no_cache)
-        preset = parser.parse_args(
-            ["make", "/tmp/video.mp4", "--subtitle-preset", "douyin"]
-        )
-        self.assertEqual(preset.subtitle_preset, "douyin")
-        self.assertTrue(parser.parse_args(["doctor", "--json"]).json)
-        doc_en = parser.parse_args(
-            ["doctor", "--content-language", "en", "--voice-language", "en-GB", "--voice", "bf_emma"]
-        )
-        self.assertEqual(doc_en.content_language, "en")
-        self.assertEqual(doc_en.voice_language, "en-GB")
-        self.assertEqual(doc_en.voice, "bf_emma")
-        run_en = parser.parse_args(["make", "/tmp/video.mp4", "--content-language", "en"])
-        self.assertEqual(run_en.content_language, "en")
-        review = parser.parse_args(["make", "/tmp/video.mp4", "--review-script"])
-        self.assertTrue(review.review_script)
-        mix = parser.parse_args(["mix", "/tmp/workdir", "--background-music-fade-out", "3"])
-        self.assertEqual(mix.background_music_fade_out, 3.0)
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            cache_cmd = cli.get_command(ctx, "cache")
+            self.assertIsNotNone(cache_cmd)
+            self.assertIsNotNone(cache_cmd.get_command(click.Context(cache_cmd), "info"))
+            clean_cmd = cache_cmd.get_command(click.Context(cache_cmd), "clean")
+            self.assertIsNotNone(clean_cmd)
+            clean_ctx = clean_cmd.make_context("clean", ["--preview"])
+            self.assertTrue(clean_ctx.params["preview"])
+
+            make_cmd = cli.get_command(ctx, "make")
+            preset = make_cmd.make_context("make", ["/tmp/video.mp4", "--subtitle-preset", "douyin"])
+            self.assertEqual(preset.params["subtitle_preset"], "douyin")
+            run_en = make_cmd.make_context("make", ["/tmp/video.mp4", "--content-language", "en"])
+            self.assertEqual(run_en.params["content_language"], "en")
+            review = make_cmd.make_context("make", ["/tmp/video.mp4", "--review-script"])
+            self.assertTrue(review.params["review_script"])
+
+            doctor_cmd = cli.get_command(ctx, "doctor")
+            doc_ctx = doctor_cmd.make_context("doctor", ["--format", "json"])
+            self.assertEqual(doc_ctx.params["format"], "json")
+            doc_en = doctor_cmd.make_context(
+                "doctor", ["--voice-engine", "kokoro", "--voice", "bf_emma"]
+            )
+            self.assertEqual(doc_en.params["voice_engine"], "kokoro")
+            self.assertEqual(doc_en.params["voice"], "bf_emma")
+
+            mix_cmd = cli.get_command(ctx, "mix")
+            mix_ctx = mix_cmd.make_context("mix", ["/tmp/workdir", "--background-music-fade-out", "3"])
+            self.assertEqual(mix_ctx.params["background_music_fade_out"], 3.0)
+        finally:
+            runtime.close()
 
     def test_every_subcommand_help_renders(self):
-        # argparse applies %-formatting to help strings; a stray "%" in a locale
-        # string crashes `--help` only when that subcommand is queried.
-        parser = build_parser()
-        parser.format_help()
-        actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
-        self.assertTrue(actions)
-        for action in actions:
-            for name, subparser in action.choices.items():
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            self.assertIn("reachreel", cli.get_help(ctx).lower())
+            names = cli.list_commands(ctx)
+            self.assertTrue(names)
+            for name in names:
                 with self.subTest(subcommand=name):
-                    self.assertIn(name, subparser.format_help())
+                    cmd = cli.get_command(ctx, name)
+                    self.assertIsNotNone(cmd)
+                    sub_ctx = click.Context(cmd, info_name=name, parent=ctx)
+                    self.assertIn(name, cmd.get_help(sub_ctx))
+        finally:
+            runtime.close()
 
     def test_manifest_render_settings_are_reused_by_stage_commands(self):
-        parser = build_parser()
         with tempfile.TemporaryDirectory() as tmp:
             workdir = Path(tmp) / "work"
             workdir.mkdir()
@@ -194,16 +213,16 @@ class QATests(unittest.TestCase):
                 json.dumps(manifest), encoding="utf-8"
             )
 
-            args = parser.parse_args(["render", str(workdir)])
-            _, reused, _ = _workdir_context(workdir, args, parser)
+            _, _, reused, _ = resolve_workdir_context(workdir)
             self.assertEqual(reused.output_height, 720)
             self.assertEqual(reused.quality, "balanced")
             self.assertEqual(reused.subtitle_size, 44)
             self.assertEqual(reused.subtitle_preset, "douyin")
 
             # CLI overrides still win over the manifest.
-            args = parser.parse_args(["render", str(workdir), "--height", "480", "--quality", "high"])
-            _, overridden, _ = _workdir_context(workdir, args, parser)
+            _, _, overridden, _ = resolve_workdir_context(
+                workdir, overrides={"output_height": 480, "quality": "high"}
+            )
             self.assertEqual(overridden.output_height, 480)
             self.assertEqual(overridden.quality, "high")
             self.assertEqual(overridden.subtitle_size, 44)
@@ -249,11 +268,15 @@ class QATests(unittest.TestCase):
             parse_only("bogus")
 
     def test_run_dry_run_and_only_flags(self):
-        args = build_parser().parse_args(
-            ["make", "/tmp/video.mp4", "--dry-run", "--only", "analyze,script"]
-        )
-        self.assertTrue(args.dry_run)
-        self.assertEqual(args.only, "analyze,script")
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            plan_cmd = cli.get_command(ctx, "plan")
+            self.assertIsNotNone(plan_cmd)
+            sub = plan_cmd.make_context("plan", ["/tmp/video.mp4", "--only", "analyze,script"])
+            self.assertEqual(sub.params["only"], "analyze,script")
+        finally:
+            runtime.close()
 
     def test_qa_config_table(self):
         content = (

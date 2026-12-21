@@ -92,7 +92,7 @@ jobs:
         # multi-gigabyte MLX/Kokoro/Whisper wheels are skipped.
         run: >-
           uv pip install --python .venv/bin/python
-          'platformdirs>=4.0' numpy 'opencv-python-headless>=4.10,<6'
+          'apcore-kit[cli]>=0.3.1,<0.4' 'platformdirs>=4.0' numpy 'opencv-python-headless>=4.10,<6'
 
       - name: Lint
         run: uvx ruff@0.17.6 check src/reachreel tests scripts

@@ -2,6 +2,31 @@
 
 # 变更记录
 
+## [0.11.0] - 2026-12-21
+
+### 新增
+
+- 将能力运行时、CLI 与 Studio 服务端迁移至 `apcore 0.35.0` 和 `apcore-kit[cli] 0.3.1`，采用静态 `FeaturePlugin` 插件注册（`diagnostics`、`stages`、`production`、`catalog`、`delivery`、`editing`）。
+- 抽取无 `apcore` 依赖的共享应用服务层（`pipeline/context.py`、`pipeline/diagnostics.py`、`pipeline/production_service.py`、`pipeline/edit_service.py`、`pipeline/delivery_service.py`），供 CLI 与 Studio 共用。
+- 新增原生能力自省命令（`reachreel inspect list|describe|validate`）、独立只读预览/建议命令（`plan`、`batch-plan`、`suggest-cuts`）以及顶层 `undo` 命令。
+- 在 `ErrorCodeRegistry` 中注册 ReachReel 领域错误码（`REEL_*`），统一 CLI 退出码与 Studio HTTP 状态码映射。
+
+### 变更
+
+- 与 `apcore-kit[cli]` 对齐的 **CLI 破坏性变更**：
+  - 将 `--json` 替换为 `--format json|table|yaml|jsonl`（并支持 `--fields` 字段筛选）。
+  - 将 `contract --json` 替换为 `reachreel inspect list|describe|validate`。
+  - 将 `make`/`run` 的业务预览 `--dry-run` 拆分为 `plan`/`batch-plan`，将 `edit`/`import`/`undo` 的预览改为 `--preview-only`（`cache clean --preview`），保留 `--dry-run` 用于 `apcore` 预检验证。
+  - 将 `export` 与 `pick` 的 `--format mp4|mov` 重命名为 `--video-format mp4|mov`，将 `licenses` 与 `voices` 的 `--output-file` 重命名为 `--output-path`，布尔开关统一为正向 `--bgm/--no-bgm`、`--enabled/--no-enabled` 与 `--speech/--no-speech`。
+  - 将全局选项（`--ui-language`、`--config`、`--verbose`、`--quiet`、`--cache-dir`、`--no-cache`）收敛到顶层 `reachreel` Click 根命令。
+- 将 Studio HTTP 路由统一接入 `ReachReelRuntime`，传递显式 `config_path`，并保持 `python -m reachreel.capabilities.worker` 子进程隔离执行。
+
+### 修复
+
+- 修复 Studio 取消任务时按整个进程组存活状态判定，并在子进程忽略 `SIGTERM` 时升级为 `SIGKILL`。
+- 修复 `edit --update-video` 与 `import --update-video` 保留刚保存的编辑文案（`force_selected=False`）及已有 `subtitle_engine` 设置。
+- 为 `run` 的素材索引与批次输出补齐工作区边界校验，并在 JSON 输出期间隔离第三方库对标准输出的污染。
+
 ## [0.10.1] - 2026-12-12
 
 ### 新增

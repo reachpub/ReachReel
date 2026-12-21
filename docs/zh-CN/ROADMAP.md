@@ -47,7 +47,7 @@
 - **P0-8 BGM 元数据（已完成）**：`inputs/bgm/manifest.json`、`manifest.bgm_metadata`、`reachreel licenses`。
 - **P0-4 字幕安全区（已完成）**：平台预设、标点/单词断句、按停顿加权的时间分配、硬性行数/字数约束。
 - **P0-7 跨工作目录缓存（已完成）**。VLM 在续跑时重试失败的镜头，`make --rebuild` / `analyze --refresh` 跳过本地及共享缓存的读取。TTS 按内容缓存成功合成的音频。
-- **P0-9 macOS 部分（已完成）**：UTF-8 子进程、`platformdirs` 缓存、`doctor --json`、中文/空格路径集成 smoke。
+- **P0-9 macOS 部分（已完成）**：UTF-8 子进程、`platformdirs` 缓存、`doctor --format json`、中文/空格路径集成 smoke。
 - **P1-3 人工确认闸门（已完成）**：`--review-script` 生成 `script.md` 并在 TTS 前停下。
 - **P1-4 音频（已完成）**：两遍 `loudnorm`（失败回退单遍）和 BGM 结尾淡出。
 - 旋转/竖屏显示分辨率修正。
@@ -78,10 +78,10 @@ reachreel render      output/xxx
 reachreel check-video output/xxx
 
 reachreel make output/xxx --only analyze,script
-reachreel make output/xxx --only analyze,script --dry-run
+reachreel plan output/xxx --only analyze,script
 ```
 
-`--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render` 和 `check-video`。`analyze` 覆盖整个分析过程：整片分析加逐镜头分析。选中的阶段按流水线顺序执行，缺少输入时会提示补跑命令。`--dry-run` 只读取探测信息和缓存状态，不调用模型或写入文件。
+`--only` 接受 `probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render` 和 `check-video`。`analyze` 覆盖整个分析过程：整片分析加逐镜头分析。选中的阶段按流水线顺序执行，缺少输入时会提示补跑命令。`plan` 只读取探测信息和缓存状态，不调用模型或写入文件。
 
 **验收**：改文案不必重跑 VLM；改字幕不必重跑 TTS；每步可单独重试。已通过。
 
@@ -159,7 +159,7 @@ macOS 已完成：
 
 - `util.run` 子进程使用 UTF-8 + replacement；
 - 共享缓存改用 `platformdirs`（`~/Library/Caches/reachreel`），并兼容旧目录；
-- `doctor --json` 输出可用性矩阵；
+- `doctor --format json` 输出可用性矩阵；
 - 集成 smoke 在中文/空格路径下跑通并烧录字幕。
 
 Windows/桌面端待做：

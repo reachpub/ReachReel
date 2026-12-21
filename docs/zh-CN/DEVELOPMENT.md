@@ -56,7 +56,7 @@ flowchart LR
     R --> OUT["video_narrated.mp4"]
 ```
 
-入口：`src/reachreel/cli/main.py`。编排：`src/reachreel/pipeline/orchestrator.py` 的 `Pipeline`。
+入口：`src/reachreel/cli/root.py`（基于 Click + `apcore_kit.cli` 与 `src/reachreel/capabilities/`）。编排：`src/reachreel/pipeline/`（`Pipeline`、`production_service`、`edit_service`、`delivery_service`）。插件架构详见 [CAPABILITY_RUNTIME.md](CAPABILITY_RUNTIME.md)。
 
 ### 阶段顺序
 
@@ -95,7 +95,8 @@ qa
 
 | 文件 | 职责 | 关键函数/类 |
 |---|---|---|
-| `src/reachreel/cli/main.py` | 参数解析、子命令 | `main`, `build_parser` |
+| `src/reachreel/cli/root.py` | Click + `apcore_kit.cli` 根入口、全局参数、退出码 | `main`, `build_cli` |
+| `src/reachreel/capabilities/` | `apcore 0.35` 运行时、`FeaturePlugin` 宿主、内置插件、Studio Worker | `create_runtime`, `BUILTIN_PLUGINS` |
 | `src/reachreel/core/config.py` | 配置 dataclass、TOML、环境变量、优先级 | `Settings`, `Settings.load` |
 | `src/reachreel/core/util.py` | 子进程、ffprobe、JSON、时间戳 | `run`, `ffprobe_json`, `ffmpeg_full`, `srt_timestamp` |
 | `src/reachreel/core/paths.py` | 平台配置目录与数据根，位于代码仓库之外 | `config_path`, `data_root` |
@@ -268,7 +269,7 @@ qa
 
 保存脚本时，ReachReel 保留已通过核验的复句开头。同一场景里，即使缺少时间见证，措辞相近的分句也可能描述各自独立的动作。生成稿可能保留重复背景，可在审稿时编辑。
 
-脚本阶段在标准错误中记下逐段拒绝的 `stage`、`segment_id`、`scene_ids` 和 `reason`。段落 ID 对应最终稿重新编号前的草稿行号。批次告警无法确定具体 ID 时使用短横线。Ollama 正文为空时，日志会在能够取得的情况下记录 `finish_reason`，例如 `length`。回退告警记录最终旁白的来源。这些日志省略提示和草稿原文，使用 `--json` 时仍写入标准错误。
+脚本阶段在标准错误中记下逐段拒绝的 `stage`、`segment_id`、`scene_ids` 和 `reason`。段落 ID 对应最终稿重新编号前的草稿行号。批次告警无法确定具体 ID 时使用短横线。Ollama 正文为空时，日志会在能够取得的情况下记录 `finish_reason`，例如 `length`。回退告警记录最终旁白的来源。这些日志省略提示和草稿原文，使用 `--format json` 时仍写入标准错误。
 
 ### 4.5 `timeline.json`
 
@@ -374,7 +375,7 @@ qa
 
 用 `make` 更新已有任务的制作设置时，每个阶段成功后将仍待更新的阶段存入 `pending_settings_stages`。如果制作中断，重试会使用已保存的设置完成这些阶段。每个阶段完成后都会移除对应条目。
 
-`analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `analyze` 阶段的耗时，从记录输入指纹开始，涵盖整片分析、镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --json` 以 `elapsed_seconds` 返回同一阶段的耗时。
+`analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `analyze` 阶段的耗时，从记录输入指纹开始，涵盖整片分析、镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --format json` 以 `elapsed_seconds` 返回同一阶段的耗时。
 
 `quality_flags` 记录没有中断流程的降级情况。当前 code：
 
@@ -647,10 +648,10 @@ factor = clamp(factor, 1.0, max_speedup)
 1. **显式传入 `--workspace <dir>`** 指定父目录。ReachReel 在其下自动创建上图所示的命令对应目录，并跳过确认。该父目录与 `config.toml` 的 `workspace` 和 `reachreel studio --workspace` 含义一致。
 2. **`config.toml` 中用户显式配置了 `workspace`**（与代码内置默认值区分，相对路径按 `data_root` 解析）→ **直接执行，不弹确认**。
 3. **两者均未指定（零配置直接调用 CLI）** → 默认解析到 `<data_root>/output/...`：
-   - **交互终端（`sys.stdin.isatty()` 且未传 `--json`）**：打印只读源路径（适用时附带扫描计数摘要）与解析后的目标完整绝对路径，弹出 `[Y/n]` 确认（传 `-y` / `--yes` 可跳过）。
+   - **交互终端（`sys.stdin.isatty()` 且未传 `--format json`）**：打印只读源路径（适用时附带扫描计数摘要）与解析后的目标完整绝对路径，弹出 `[Y/n]` 确认（传 `-y` / `--yes` 可跳过）。
    - **输出位于源目录内的安全提醒**：如果解析后的输出路径落入源素材目录内部或与之重合（例如把 `data_root` 指到了素材目录），明确警告将在源目录内新建子目录且不改动原片，确认默认值改为保守的 `[y/N]`，并自动将该输出目录排除出递归扫描。
    - **目标目录不可写检查**：如果解析出的父目录无写入权限（例如 `/` 或只读挂载卷），提前快速失败并提示传 `--workspace <可写目录>`。
-   - **非交互环境（脚本、CI、Agent、管道或 `--json`）**：绝不阻塞等待 `stdin`；直接按解析出的默认路径执行，并在日志或 JSON 返回中明示实际写入路径。
+   - **非交互环境（脚本、CI、Agent、管道或 `--format json`）**：绝不阻塞等待 `stdin`；直接按解析出的默认路径执行，并在日志或 JSON 返回中明示实际写入路径。
 4. **桌面端 / 本地服务（`reachreel studio`）**：无 CWD 假设，沿用 [桌面版与多前端架构](DESKTOP_ARCHITECTURE.md) 定义的 `platformdirs` 应用数据目录或界面选定目录。
 
 #### 选项职责划分
@@ -660,16 +661,16 @@ factor = clamp(factor, 1.0, max_speedup)
 | 选项 | 适用范围 | 职责 |
 |---|---|---|
 | `--output-dir <dir>` | `export` | 剪辑素材包的具体保存目录 |
-| `--output-file <file>` | `licenses`、`voices --preview` | 授权报告或试听音频的具体保存文件 |
+| `--output-path <file>` | `licenses`、`voices --preview` | 授权报告或试听音频的具体保存文件 |
 | `--workspace <dir>` | 新建目录类入口命令与 `studio` | 覆盖 `workspace` 的父级根目录，用于自动命名子目录 |
 | `-y`, `--yes` | 新建目录类入口命令与破坏性维护命令（`cache clean`） | 跳过 `Y/n` 交互确认 |
 | `-q`, `--quiet` | 全局（与 `--verbose` 对称） | 精简常规进度日志，仅保留错误与最终输出路径；**绝不**隐式跳过 `Y/n` 确认 |
 | `--verbose` | 全局 | 输出详细调试日志 |
-| `--json` | 契约输出命令 | 向 stdout 输出结构化 JSON；自动抑制人类可读过程日志且非交互不阻塞 |
+| `--format json` | 契约输出命令 | 向 stdout 输出结构化 JSON；自动抑制人类可读过程日志且非交互不阻塞 |
 
-已有工作目录可直接传给 `make` 或 `analyze`，原片路径从 `manifest.json` 或旧任务的 `scenes.json` 读取。脚本应读取 `--json` 返回的 `workdir` 或 `catalog_dir`。旧命令见[迁移说明](USER_GUIDE.md#71-reachreel-make)。
+已有工作目录可直接传给 `make` 或 `analyze`，原片路径从 `manifest.json` 或旧任务的 `scenes.json` 读取。脚本应读取 `--format json` 返回的 `workdir` 或 `catalog_dir`。旧命令见[迁移说明](USER_GUIDE.md#71-reachreel-make)。
 
-进度通过标准错误流上的 INFO 日志显示，`--quiet` 和 `--json` 会隐藏这些日志。阶段和文件的日志在开始或取得进展时才输出，由 `core.progress` 在等待期间定期显示已用时间。总量已知时，按实际处理单位报告进度，并在已处理计数旁显示失败数。合成进度根据 FFmpeg 的输出时间戳计算，成片发布后才到 100%。
+进度通过标准错误流上的 INFO 日志显示，`--quiet` 和 `--format json` 会隐藏这些日志。阶段和文件的日志在开始或取得进展时才输出，由 `core.progress` 在等待期间定期显示已用时间。总量已知时，按实际处理单位报告进度，并在已处理计数旁显示失败数。合成进度根据 FFmpeg 的输出时间戳计算，成片发布后才到 100%。
 
 #### 制作检查点
 
@@ -751,7 +752,7 @@ VLM 阶段在前置条件变化后重新检测镜头并抽帧。直接运行后�
 
 ### 7.5 加 CLI 子命令
 
-在 `cli.build_parser` 加 subparser，在 `main` 分支调用 `Pipeline` 的某个阶段（或独立流水线类）。任何新建输出目录的新命令必须复用 §5.12 的共享输出目录解析、`Y/n` 确认与 `-y`/`-q`/`--json` 约定。已有：
+按 [CAPABILITY_RUNTIME.md](CAPABILITY_RUNTIME.md) 的四步 `FeaturePlugin` 模式添加：在 `src/reachreel/pipeline/<feature>_service.py` 编写纯业务逻辑，在 `src/reachreel/capabilities/features/<feature>/` 新建插件并注册到 `BUILTIN_PLUGINS`，通过 `tests/unit/test_plugin_conformance.py` 验证。任何新建输出目录的新命令必须复用 `pipeline.context.resolve_output_dir` 与 §5.12 的 `-q`/`--format json` 约定。已有：
 
 - `reachreel script <workdir>`：只重写文案；
 - `reachreel voiceover <workdir>`：只重配音 + 时间轴；
@@ -760,7 +761,7 @@ VLM 阶段在前置条件变化后重新检测镜头并抽帧。直接运行后�
 - `reachreel render <workdir>`：只重渲染；
 - `reachreel check-video <workdir>`：只跑质量检查；
 - `reachreel make ... --only analyze,script`：按流水线顺序只跑选中阶段。`--only` 每个阶段（或阶段组）只认一个面向用户的名字（`probe`、`analyze`、`script`、`voiceover`、`subtitle`、`mix`、`render`、`check-video`、`all`）；`analyze` 展开为 `profile` + `vlm` 两个阶段，内部阶段名只供内部调用（`allow_internal`）使用；
-- `reachreel make ... --dry-run`：只打印计划与缓存状态，不写文件；
+- `reachreel plan ...`：只打印计划与缓存状态，不写文件；
 - `reachreel make <folder-or-selection>`：逐条调用单视频流水线。
 
 后续可加：
@@ -963,7 +964,7 @@ ffmpeg -hide_banner -loglevel error -y \
 ```bash
 reachreel make /tmp/vf_test.mp4 \
   --workspace /tmp/vf_work \
-  --voice-engine say --subtitle-timing segments --no-background-music --subtitle-mode selectable
+  --voice-engine say --subtitle-timing segments --no-bgm --subtitle-mode selectable
 ```
 
 完整跑通（需要模型）：

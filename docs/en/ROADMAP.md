@@ -47,7 +47,7 @@ Validated on two real clips:
 - **P0-8 BGM metadata (done)**: `inputs/bgm/manifest.json`, `manifest.bgm_metadata`, and `reachreel licenses`.
 - **P0-4 subtitle safe areas (done)**: platform presets, punctuation/word-aware splitting, pause-weighted timing, hard line limits.
 - **P0-7 cross-workdir cache (done)**. VLM retries failed scenes on resume and `make --rebuild` / `analyze --refresh` bypasses local and shared cache reads. TTS caches successful audio by content.
-- **P0-9 macOS slice (done)**: UTF-8 subprocesses, `platformdirs` cache, `doctor --json`, and a Chinese/space-path integration smoke.
+- **P0-9 macOS slice (done)**: UTF-8 subprocesses, `platformdirs` cache, `doctor --format json`, and a Chinese/space-path integration smoke.
 - **P1-3 review gate (done)**: `--review-script` writes `script.md` and stops before TTS.
 - **P1-4 audio (done)**: two-pass `loudnorm` with single-pass fallback and BGM fade-out.
 - Rotation/portrait display resolution fix.
@@ -78,10 +78,10 @@ reachreel render      output/xxx
 reachreel check-video output/xxx
 
 reachreel make output/xxx --only analyze,script
-reachreel make output/xxx --only analyze,script --dry-run
+reachreel plan output/xxx --only analyze,script
 ```
 
-`--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. `analyze` covers the whole analysis: the whole-video profile plus the per-shot pass. The pipeline runs the selected stages in order and shows the next command when an input is missing. `--dry-run` reads probe and cache information without calling models or writing files.
+`--only` accepts `probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, and `check-video`. `analyze` covers the whole analysis: the whole-video profile plus the per-shot pass. The pipeline runs the selected stages in order and shows the next command when an input is missing. `plan` reads probe and cache information without calling models or writing files.
 
 **Acceptance**: editing the script does not require rerunning the VLM; editing subtitles does not require rerunning TTS; every step can be retried independently. Passed.
 
@@ -159,7 +159,7 @@ Done on macOS:
 
 - `util.run` subprocesses use UTF-8 with replacement;
 - the shared cache uses `platformdirs` (`~/Library/Caches/reachreel`) with a legacy-directory fallback;
-- `doctor --json` exposes the availability matrix;
+- `doctor --format json` exposes the availability matrix;
 - the integration smoke runs from a Chinese/space path and burns subtitles.
 
 Remaining for Windows/desktop:

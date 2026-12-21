@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "reachreel"
-version = "0.10.1"
+version = "0.11.0"
 description = "Fully local video narration pipeline: Ollama VLM -> script -> Kokoro TTS -> Whisper subtitles -> BGM ducking -> FFmpeg"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -39,6 +39,7 @@ classifiers = [
   "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
+  "apcore-kit[cli]>=0.3.1,<0.4",
   "mlx-audio>=0.6.7",
   "mlx-whisper>=0.4.3",
   "misaki[zh]>=0.9",
@@ -78,7 +79,7 @@ docs = [
 dev = ["pytest", "ruff"]
 
 [project.scripts]
-reachreel = "reachreel.cli.main:main"
+reachreel = "reachreel.cli.root:main"
 
 [project.urls]
 Homepage = "https://github.com/reachpub/ReachReel"

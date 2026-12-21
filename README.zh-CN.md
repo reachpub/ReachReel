@@ -1,9 +1,9 @@
-[English](README.md) | **简体中文**
+[English](https://github.com/reachpub/ReachReel/blob/main/README.md) | **简体中文**
 
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-wordmark-dark.svg">
-    <img alt="ReachReel" src="docs/assets/logo-wordmark.svg" width="320">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/reachpub/ReachReel/main/docs/assets/logo-wordmark-dark.svg">
+    <img alt="ReachReel" src="https://raw.githubusercontent.com/reachpub/ReachReel/main/docs/assets/logo-wordmark.svg" width="320">
   </picture>
 </h1>
 

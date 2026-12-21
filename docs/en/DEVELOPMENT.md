@@ -56,7 +56,7 @@ flowchart LR
     R --> OUT["video_narrated.mp4"]
 ```
 
-Entry point: `src/reachreel/cli/main.py`. Orchestration: the `Pipeline` class in `src/reachreel/pipeline/orchestrator.py`.
+Entry point: `src/reachreel/cli/root.py` (Click + `apcore_kit.cli` over `src/reachreel/capabilities/`). Orchestration: `src/reachreel/pipeline/` (`Pipeline`, `production_service`, `edit_service`, `delivery_service`). See [CAPABILITY_RUNTIME.md](CAPABILITY_RUNTIME.md) for the plugin architecture.
 
 ### Stage order
 
@@ -95,7 +95,8 @@ qa
 
 | File | Responsibility | Key functions/classes |
 |---|---|---|
-| `src/reachreel/cli/main.py` | Argument parsing, subcommands | `main`, `build_parser` |
+| `src/reachreel/cli/root.py` | Click + `apcore_kit.cli` CLI root, global options, exit codes | `main`, `build_cli` |
+| `src/reachreel/capabilities/` | `apcore 0.35` runtime, `FeaturePlugin` host, built-in feature plugins, Studio worker | `create_runtime`, `BUILTIN_PLUGINS` |
 | `src/reachreel/core/config.py` | Config dataclasses, TOML, environment variables, precedence | `Settings`, `Settings.load` |
 | `src/reachreel/core/util.py` | Subprocesses, ffprobe, JSON, timestamps | `run`, `ffprobe_json`, `ffmpeg_full`, `srt_timestamp` |
 | `src/reachreel/core/paths.py` | Platform config file and data root, outside the code checkout | `config_path`, `data_root` |
@@ -268,7 +269,7 @@ An invalid quote is ignored and logged with its position in the review response.
 
 ReachReel preserves the openings of accepted compound lines when saving the script. Similar wording can describe separate actions, even in the same scene and without timed witnesses. Repeated background can remain in the generated script and can be edited during review.
 
-Script-stage warnings on stderr identify the `stage`, `segment_id`, `scene_ids` and `reason` for a rejected line. The segment ID identifies its row in the draft before the saved script is renumbered. A batch warning uses a dash for identifiers it cannot assign. An empty body can include Ollama's `finish_reason`, such as `length`, when available. The fallback warning records which source supplied the final lines. These records omit prompts and draft text and also appear with `--json`.
+Script-stage warnings on stderr identify the `stage`, `segment_id`, `scene_ids` and `reason` for a rejected line. The segment ID identifies its row in the draft before the saved script is renumbered. A batch warning uses a dash for identifiers it cannot assign. An empty body can include Ollama's `finish_reason`, such as `length`, when available. The fallback warning records which source supplied the final lines. These records omit prompts and draft text and also appear with `--format json`.
 
 ### 4.5 `timeline.json`
 
@@ -374,7 +375,7 @@ Key fields:
 
 When `make` updates saved production settings, each successful stage records any remaining stages in `pending_settings_stages`. A retry can finish those stages with the saved settings after an interruption. Each stage clears its entry when it finishes.
 
-`analysis_elapsed_seconds` measures the latest successful `analyze` stage, from capturing inputs through the whole-video pass, technical scene preparation, and per-shot visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --json` returns this stage measurement as `elapsed_seconds`.
+`analysis_elapsed_seconds` measures the latest successful `analyze` stage, from capturing inputs through the whole-video pass, technical scene preparation, and per-shot visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --format json` returns this stage measurement as `elapsed_seconds`.
 
 `quality_flags` records degradations that did not stop the run. Current codes:
 
@@ -647,10 +648,10 @@ Resolution precedence (highest priority first):
 1. **Explicit `--workspace <dir>`** selects the parent under which ReachReel creates the command-specific directory shown above. The command runs without a confirmation prompt. This is the same parent used by `workspace` in `config.toml` and `reachreel studio --workspace`.
 2. **Explicit `workspace` in `config.toml`** (distinguished from the built-in code default, resolved against `data_root`) -> execute immediately, no confirmation prompt.
 3. **Zero-config fallback (`<data_root>/output/...`)**:
-   - **Interactive terminal (`sys.stdin.isatty()` and not `--json`)**: print the read-only source path (plus discovery summary where applicable) and the resolved absolute output path, then prompt `[Y/n]` (skipped with `-y` / `--yes`).
+   - **Interactive terminal (`sys.stdin.isatty()` and not `--format json`)**: print the read-only source path (plus discovery summary where applicable) and the resolved absolute output path, then prompt `[Y/n]` (skipped with `-y` / `--yes`).
    - **Output-inside-source guard**: if the resolved output path is inside or equal to the source directory (for example when `data_root` points at the footage folder), print an explicit warning that original media will not be modified, switch the prompt default to conservative `[y/N]`, and exclude the output directory from recursive input scanning.
    - **Unwritable destination guard**: if the resolved parent directory is not writable (for example `/` or a read-only mount), fail fast and suggest passing `--workspace <writable_dir>`.
-   - **Non-interactive environment (scripts, CI, agents, pipes, or `--json`)**: never block waiting on `stdin`; proceed with the resolved default path and emit the exact output path in logs or JSON output.
+   - **Non-interactive environment (scripts, CI, agents, pipes, or `--format json`)**: never block waiting on `stdin`; proceed with the resolved default path and emit the exact output path in logs or JSON output.
 4. **Desktop / local service (`reachreel studio`)**: no CWD assumption; use `platformdirs` application data directories or UI-selected directories as defined in [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md).
 
 #### Flag semantics
@@ -660,16 +661,16 @@ Keep confirmation, logging verbosity, and machine output strictly orthogonal (do
 | Flag | Scope | Responsibility |
 |---|---|---|
 | `--output-dir <dir>` | `export` | Exact destination directory for the editing bundle |
-| `--output-file <file>` | `licenses`, `voices --preview` | Exact destination file for the license report or voice sample |
+| `--output-path <file>` | `licenses`, `voices --preview` | Exact destination file for the license report or voice sample |
 | `--workspace <dir>` | Directory-creating entry commands and `studio` | Parent root overriding `workspace` for auto-named subdirectories |
 | `-y`, `--yes` | Directory-creating entry commands and destructive maintenance (`cache clean`) | Skip interactive `Y/n` confirmation prompts |
 | `-q`, `--quiet` | Global (symmetric with `--verbose`) | Suppress routine progress logs; keep errors and final output path; **never** implicitly answers `Y/n` |
 | `--verbose` | Global | Detailed debug logging |
-| `--json` | Machine contract commands | Structured JSON on stdout; suppresses human prose logs and never blocks on `Y/n` |
+| `--format json` | Machine contract commands | Structured JSON on stdout; suppresses human prose logs and never blocks on `Y/n` |
 
-Pass an existing work directory directly to `make` or `analyze`. The original video path comes from `manifest.json` or from `scenes.json` for older analysis jobs. Scripts should read `workdir` or `catalog_dir` from the `--json` result. See the [migration guidance](USER_GUIDE.md#71-reachreel-make) for older commands.
+Pass an existing work directory directly to `make` or `analyze`. The original video path comes from `manifest.json` or from `scenes.json` for older analysis jobs. Scripts should read `workdir` or `catalog_dir` from the `--format json` result. See the [migration guidance](USER_GUIDE.md#71-reachreel-make) for older commands.
 
-Progress uses INFO logs on stderr and is suppressed by `--quiet` and `--json`. `core.progress` owns scoped elapsed-time updates because stage and file logs only report when work begins or advances. Report actual completed units when the total is known. Keep failures visible alongside processed counts. FFmpeg render progress is based on the output timestamp and stays below 100% until the movie is published.
+Progress uses INFO logs on stderr and is suppressed by `--quiet` and `--format json`. `core.progress` owns scoped elapsed-time updates because stage and file logs only report when work begins or advances. Report actual completed units when the total is known. Keep failures visible alongside processed counts. FFmpeg render progress is based on the output timestamp and stays below 100% until the movie is published.
 
 #### Production checkpoints
 
@@ -751,7 +752,7 @@ The VLM stage refreshes scene detection and frames when its prerequisites change
 
 ### 7.5 Add a CLI subcommand
 
-Add a subparser in `cli.build_parser`, and call one of `Pipeline`'s stages (or a dedicated pipeline class) in a `main` branch. Any new command that creates a new output directory must reuse the shared output resolution, `Y/n` confirmation, and `-y`/`-q`/`--json` convention in §5.12. Existing:
+Follow the 4-step `FeaturePlugin` pattern in [CAPABILITY_RUNTIME.md](CAPABILITY_RUNTIME.md): put pure business logic in `src/reachreel/pipeline/<feature>_service.py`, add a plugin under `src/reachreel/capabilities/features/<feature>/`, register it in `BUILTIN_PLUGINS`, and verify `tests/unit/test_plugin_conformance.py`. Any new command that creates a new output directory must reuse `pipeline.context.resolve_output_dir` and the `-q`/`--format json` convention in §5.12. Existing:
 
 - `reachreel script <workdir>`: rewrite the script only;
 - `reachreel voiceover <workdir>`: redo the voiceover + timeline only;
@@ -760,7 +761,7 @@ Add a subparser in `cli.build_parser`, and call one of `Pipeline`'s stages (or a
 - `reachreel render <workdir>`: rerender only;
 - `reachreel check-video <workdir>`: run quality checks only;
 - `reachreel make ... --only analyze,script`: run only the selected stages in pipeline order. `--only` accepts one user-facing name per stage or stage group (`probe`, `analyze`, `script`, `voiceover`, `subtitle`, `mix`, `render`, `check-video`, `all`); `analyze` expands to the `profile` + `vlm` stages, and internal stage ids are accepted only by internal callers (`allow_internal`);
-- `reachreel make ... --dry-run`: print the plan and cache status without writing files;
+- `reachreel plan ...`: print the plan and cache status without writing files;
 - `reachreel make <folder-or-selection>`: run the single-video pipeline serially for each batch item.
 
 Possible future additions:
@@ -963,7 +964,7 @@ Quick run-through (no Kokoro/Whisper download; uses `say` + the TTS timeline):
 ```bash
 reachreel make /tmp/vf_test.mp4 \
   --workspace /tmp/vf_work \
-  --voice-engine say --subtitle-timing segments --no-background-music --subtitle-mode selectable
+  --voice-engine say --subtitle-timing segments --no-bgm --subtitle-mode selectable
 ```
 
 Full run-through (requires models):

@@ -3,15 +3,14 @@ from __future__ import annotations
 
 import json
 import shlex
+from collections.abc import Iterable
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from ..core.cache import video_key
 from ..core.util import media_filename, read_json, sha1_file, sha1_text
 from ..domain.models import load_narration_segments
-from ..generation.script import narration_clause_sources
 from ..i18n import t
-from ..media.scenes import load_scenes
 
 STAGE_ARTIFACTS = {
     "probe": "manifest.json",
@@ -25,6 +24,35 @@ STAGE_ARTIFACTS = {
 }
 
 STAGE_COMMANDS = {"vlm": "analyze", "tts": "voiceover", "subtitles": "subtitle", "qa": "check-video"}
+
+STAGE_ORDER = ["probe", "profile", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"]
+_DOWNSTREAM_STAGES = {
+    "probe": ("profile", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "profile": ("vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
+    "vlm": ("script", "tts", "subtitles", "mix", "render", "qa"),
+    "script": ("tts", "subtitles", "mix", "render", "qa"),
+    "tts": ("subtitles", "mix", "render", "qa"),
+    "subtitles": ("render", "qa"),
+    "mix": ("render", "qa"),
+    "render": ("qa",),
+    "qa": (),
+}
+
+
+def affected_stages(changed: Iterable[str]) -> list[str]:
+    pending = set(changed)
+    downstream = {stage for name in pending for stage in _DOWNSTREAM_STAGES[name]}
+    return [stage for stage in STAGE_ORDER if stage in pending or stage in downstream]
+
+
+def stage_name(stage: str) -> str:
+    """Return the stage name shown in human-readable CLI output."""
+    return STAGE_COMMANDS.get(stage, stage)
+
+
+def stage_label(stage: str) -> str:
+    """Localized stage label for dry-run output and progress logs."""
+    return t(f"stage.{stage}")
 
 LEGACY_RENDER_NAME = "final.mp4"
 
@@ -124,6 +152,9 @@ class StageInputs:
         active = [segment for segment in segments if segment.enabled]
         if not active:
             return None
+        from ..generation.script import narration_clause_sources
+        from ..media.scenes import load_scenes
+
         try:
             _, scenes = load_scenes(self.workdir / "scenes.json")
             by_scene = {scene.id: scene for scene in scenes}

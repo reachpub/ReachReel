@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import unquote, urlsplit
 
-from reachreel.cli.main import main
+from reachreel.cli.root import main
 from reachreel.core.util import (
     ffmpeg_bin,
     ffprobe_duration,
@@ -49,11 +49,11 @@ class CatalogHandoffTests(unittest.TestCase):
                 patch("reachreel.pipeline.orchestrator.Pipeline.run", side_effect=AssertionError("ran narration")),
                 redirect_stdout(io.StringIO()) as stdout,
             ):
-                rc = main(["run", str(source), "--workspace", str(work), "--join-audio-fade", "0.1", *extra, "--json"])
+                rc = main(["run", str(source), "--workspace", str(work), "--join-audio-fade", "0.1", *extra, "--format", "json"])
             self.assertEqual(rc, 0, stdout.getvalue())
             return json.loads(stdout.getvalue())
 
-        preview = cli("--join-clip", first.name, "--join-clip", second.name, "--preview-joins")
+        preview = cli("--join-clips", first.name, "--join-clips", second.name, "--preview-joins")
         with_preview = preview["items"][0]
         self.assertIsNone(with_preview["output"])
         join = with_preview["join_previews"][0]
@@ -63,9 +63,12 @@ class CatalogHandoffTests(unittest.TestCase):
         self.assertLess(proposed["left_end_sec"], 1.8)
         self.assertGreater(proposed["right_start_sec"], 0.16)
 
-        argv = ["--join-clip", first.name, "0", str(proposed["left_end_sec"]),
-                "--join-clip", second.name, str(proposed["right_start_sec"]), "2", "--edit-only",
-                "--join-detail", "1", "0.7", "0.7", "1.6", "0.8"]
+        argv = [
+            "--join-clips", f"{first.name}:0-{proposed['left_end_sec']}",
+            "--join-clips", f"{second.name}:{proposed['right_start_sec']}-2",
+            "--edit-only",
+            "--join-details", json.dumps([{"join": 1, "x": 0.7, "y": 0.7, "zoom": 1.6, "seconds": 0.8}]),
+        ]
         final = cli(*argv)["items"][0]
         self.assertEqual(cli(*argv)["counts"]["reused"], 1)
         sequence = final["source_sequence"]
@@ -91,16 +94,20 @@ class CatalogHandoffTests(unittest.TestCase):
              "-c:v", "libx264", "-c:a", "aac", red], timeout=20)
         run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i", "color=blue:s=90x160:r=30:d=2",
              "-c:v", "libx264", blue], timeout=20)
-        argv = ["run", str(source), "--workspace", str(work), "--skip-video-check", "--no-cache",
-                "--join-clip", red.name, "0.25", "1.5", "--join-clip", blue.name, "0.15", "0.76", "--json"]
+        common_args = [
+            str(source), "--workspace", str(work), "--skip-video-check",
+            "--join-clips", f"{red.name}:0.25-1.5",
+            "--join-clips", f"{blue.name}:0.15-0.76",
+            "--format", "json",
+        ]
 
-        def cli(*extra: str) -> dict:
+        def cli(command: str = "run") -> dict:
             with redirect_stdout(io.StringIO()) as stdout:
-                code = main([*argv, *extra])
+                code = main(["--no-cache", command, *common_args])
             self.assertEqual(code, 0, stdout.getvalue())
             return json.loads(stdout.getvalue())
 
-        preview = cli("--dry-run")
+        preview = cli("batch-plan")
         planned = preview["items"][0]["source_sequence"]
         self.assertFalse(work.exists())
         self.assertEqual([row["relative_path"] for row in planned["clips"]], [red.name, blue.name])
@@ -151,7 +158,7 @@ class CatalogHandoffTests(unittest.TestCase):
             run([ffmpeg_bin(), "-v", "error", "-f", "lavfi", "-i",
                  f"{picture}=size={size}:rate=24", "-t", "2", "-pix_fmt", "yuv420p", source / name], timeout=20)
         with redirect_stdout(io.StringIO()) as stdout:
-            self.assertEqual(main(["scan", str(source), "--workspace", str(work), "--basic", "--json"]), 0)
+            self.assertEqual(main(["scan", str(source), "--workspace", str(work), "--basic", "--format", "json"]), 0)
         catalog = Path(json.loads(stdout.getvalue())["catalog_dir"]) / "catalog.json"
         data = json.loads(catalog.read_text())
         times = dict(zip(names, ("00", "05", "09", "25", None, "10", "29"), strict=True))
@@ -169,8 +176,8 @@ class CatalogHandoffTests(unittest.TestCase):
             }
         catalog.write_text(json.dumps(data), encoding="utf-8")
         with redirect_stdout(io.StringIO()) as stdout:
-            code = main(["run", str(source), "--workspace", str(work), "--preset", "all",
-                         "--auto-join", "--dry-run", "--json"])
+            code = main(["batch-plan", str(source), "--workspace", str(work), "--preset", "all",
+                         "--auto-join", "--format", "json"])
         self.assertEqual(code, 0, stdout.getvalue())
         preview = json.loads(stdout.getvalue())
         groups = [item["source_sequence"] for item in preview["items"] if "source_sequence" in item]
@@ -187,7 +194,7 @@ class CatalogHandoffTests(unittest.TestCase):
             redirect_stdout(io.StringIO()) as stdout,
         ):
             code = main(["run", str(source), "--workspace", str(work), "--preset", "all", "--auto-join",
-                         "--basic", "--no-cache", "--skip-video-check", "--json"])
+                         "--basic", "--skip-video-check", "--format", "json"])
         self.assertEqual(code, 0, stdout.getvalue())
         produced = json.loads(stdout.getvalue())
         self.assertEqual(produced["counts"]["complete"], 5)
@@ -204,12 +211,12 @@ class CatalogHandoffTests(unittest.TestCase):
             ffmpeg_bin(), "-hide_banner", "-nostdin", "-loglevel", "error", "-f", "lavfi",
             "-i", "testsrc2=size=160x90:rate=24:duration=3", "-pix_fmt", "yuv420p", video,
         ], timeout=20)
-        common = ["--no-cache", "--skip-video-check", "--json"]
+        common = ["--skip-video-check", "--format", "json"]
         original = [str(video), "--workspace", str(root / "work"), "--subtitle-timing", "segments"]
 
         def make(*args: str) -> dict:
             with redirect_stdout(io.StringIO()) as stdout:
-                code = main(["make", *args, *common])
+                code = main(["--no-cache", "make", *args, *common])
             self.assertEqual(code, 0, stdout.getvalue())
             return json.loads(stdout.getvalue())
 
@@ -237,14 +244,17 @@ class CatalogHandoffTests(unittest.TestCase):
             self.assertEqual(render["streams"][0]["height"], 72)
             self.assertEqual(make(delivered["workdir"])["stages_executed"], [])
 
+            from contextlib import redirect_stderr
+
             with (
                 patch("reachreel.pipeline.orchestrator.Pipeline.render_final", side_effect=RuntimeError("Render interrupted")),
                 redirect_stdout(io.StringIO()) as stdout,
+                redirect_stderr(io.StringIO()) as stderr,
             ):
                 self.assertEqual(main([
-                    "make", delivered["workdir"], "--height", "60", "--no-background-music", *common,
+                    "--no-cache", "make", delivered["workdir"], "--height", "60", "--no-bgm", *common,
                 ]), 1)
-                self.assertEqual(json.loads(stdout.getvalue())["error"], "Render interrupted")
+                self.assertIn("Render interrupted", stdout.getvalue() + stderr.getvalue())
             manifest = json.loads((Path(delivered["workdir"]) / "manifest.json").read_text())
             self.assertEqual(manifest["pending_settings_stages"], ["render"])
             retried = make(delivered["workdir"])
@@ -265,8 +275,8 @@ class CatalogHandoffTests(unittest.TestCase):
             "-i", "testsrc2=size=160x90:rate=24:duration=3", "-pix_fmt", "yuv420p", first,
         ], timeout=20)
         shutil.copyfile(first, source / "second.mp4")
-        argv = ["run", str(source), "--workspace", str(root / "work"), "--basic", "--preset", "all",
-                "--skip-video-check", "--no-cache", "--json"]
+        argv = ["--no-cache", "run", str(source), "--workspace", str(root / "work"), "--basic", "--preset", "all",
+                "--skip-video-check", "--format", "json"]
         with (
             patch("reachreel.pipeline.orchestrator.analyze_scenes", return_value=[]),
             patch("reachreel.pipeline.orchestrator.analyze_profile", return_value=VideoProfile(
@@ -306,7 +316,7 @@ class CatalogHandoffTests(unittest.TestCase):
 
         def cli(*args: str) -> tuple[int, dict]:
             with redirect_stdout(io.StringIO()) as stdout:
-                code = main(["--ui-language", "en", *args, "--json"])
+                code = main([*args, "--format", "json"])
             return code, json.loads(stdout.getvalue())
 
         work_root = root / "output"
@@ -320,10 +330,9 @@ class CatalogHandoffTests(unittest.TestCase):
         (remounted / harvest.name).rename(remounted / "Renamed.mp4")
         offline = (remounted / orchard.name).rename(root / orchard.name)
         shutil.copyfile(offline, remounted / "Not A Pick.txt")
-        args = ("make", str(saved), "--source-root", str(remounted), "--workspace", str(work_root),
-                "--language", "en", "--voice-engine", "say", "--subtitle-timing", "segments",
-                "--subtitle-mode", "selectable", "--no-background-music",
-                "--no-cache")
+        args = ("--ui-language", "en", "--no-cache", "make", str(saved), "--source-root", str(remounted), "--workspace", str(work_root),
+                "--content-language", "en", "--voice-engine", "say", "--subtitle-timing", "segments",
+                "--subtitle-mode", "selectable", "--no-bgm")
 
         def analyze(scenes, **_kwargs):
             for scene in scenes:
@@ -359,7 +368,8 @@ class CatalogHandoffTests(unittest.TestCase):
             self.assertEqual(vision.call_count, 2)
             self.assertEqual(writer.call_count, 2)
 
-            preview_code, preview = cli(*args, "--dry-run")
+            plan_args = ("--ui-language", "en", "--no-cache", "plan", *args[4:])
+            preview_code, preview = cli(*plan_args)
             self.assertEqual(preview_code, 1)
             self.assertTrue(preview["dry_run"])
             self.assertEqual(json.loads(Path(report["report"]).read_text(encoding="utf-8")), report)
@@ -386,7 +396,11 @@ class CatalogHandoffTests(unittest.TestCase):
                 self.assertEqual(manifest["batch_report"], retried["report"])
 
             changed = ranges[0]["workdir"]
-            code, render = cli("render", changed, "--subtitle-mode", "always-on", "--subtitle-size", "120")
+            code, render = cli(
+                "--ui-language", "en", "render", changed,
+                "--subtitle-mode", "always-on", "--subtitle-size", "120",
+                "--subtitle-margin-left", "0", "--subtitle-margin-right", "0", "--subtitle-margin-bottom", "0",
+            )
             self.assertEqual(code, 0, render)
             code, checked = cli(*args)
             self.assertEqual(code, 1, checked)
@@ -422,11 +436,11 @@ class CatalogHandoffTests(unittest.TestCase):
             work_root = root / "output"
             catalog = work_root / "catalogs" / source.name
             cli = [sys.executable, "-m", "reachreel", "--ui-language", "en"]
-            run([*cli, "scan", source, "--workspace", work_root, "--basic", "--json"], timeout=20)
+            run([*cli, "scan", source, "--workspace", work_root, "--basic", "--format", "json"], timeout=20)
             remounted = source.rename(root / "new mount")
             renamed = (remounted / path.name).rename(remounted / "renamed.mov")
             saved = run([*cli, "pick", catalog, "--theme", "dunes", "--preset", "all",
-                         "--name", "offline", "--top", "2", "--json"],
+                         "--name", "offline", "--top", "2", "--format", "json"],
                         env={"FFMPEG": "/unavailable", "FFPROBE": "/unavailable"}, timeout=15)
             offline = json.loads(saved.stdout)
             self.assertEqual(offline["count"], 2)
@@ -435,9 +449,9 @@ class CatalogHandoffTests(unittest.TestCase):
 
             output = root / "editor package"
             link = root / "links"
-            base = [*cli, "pick", catalog, "--preset", "all", "--source-root", remounted, "--json"]
-            run([*base, "--name", "editor", "--symlink-to", link,
-                 "--export-for-editing", output, "--format", "mov"], timeout=45)
+            base = [*cli, "pick", catalog, "--preset", "all", "--source-root", remounted, "--format", "json"]
+            run([*base, "--name", "editor", "--handoff-mode", "symlink", "--handoff-dir", link,
+                 "--export-for-editing", output, "--video-format", "mov"], timeout=45)
             self.assertTrue((link / path.name).is_symlink())
             self.assertEqual((link / path.name).resolve(), renamed)
             self.assertEqual((link / "second/dunes.mp4").resolve(), remounted / "second/dunes.mp4")
@@ -462,8 +476,8 @@ class CatalogHandoffTests(unittest.TestCase):
 
             copies = root / "copies"
             mp4 = root / "mp4 package"
-            run([*base, "--name", "copies", "--copy-to", copies,
-                 "--export-for-editing", mp4, "--format", "mp4"], timeout=45)
+            run([*base, "--name", "copies", "--handoff-mode", "copy", "--handoff-dir", copies,
+                 "--export-for-editing", mp4, "--video-format", "mp4"], timeout=45)
             self.assertFalse((copies / path.name).is_symlink())
             self.assertEqual((copies / path.name).read_bytes(), renamed.read_bytes())
             self.assertEqual((copies / "second/dunes.mp4").read_bytes(), (remounted / "second/dunes.mp4").read_bytes())

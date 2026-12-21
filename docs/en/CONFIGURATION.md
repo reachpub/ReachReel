@@ -51,7 +51,7 @@ reachreel config edit                      # open it in $EDITOR
 reachreel config init --data-dir ~/reels   # create it (same starter install.sh writes)
 ```
 
-`config set` validates the key name and the value, keeps comments and every other key, and prints the value that is actually in effect. `config list --json` and `config get --json` support scripts. `data_root`, `workspace`, `bgm_dir`, `bgm_file` and `tts_ref_audio` are paths, so `config list` shows them resolved.
+`config set` validates the key name and the value, keeps comments and every other key, and prints the value that is actually in effect. `config list --format json` and `config get --format json` support scripts. `data_root`, `workspace`, `bgm_dir`, `bgm_file` and `tts_ref_audio` are paths, so `config list` shows them resolved.
 
 ### Precedence
 
@@ -85,8 +85,8 @@ Use this table if your installation reads `config.toml` from the checkout, as re
 3. Run the following commands from a directory outside both checkouts. Use absolute paths to your copies. Compare the resolved paths and model, language, audio, and quality settings with the old job and your intended mappings. Loading a file can succeed while ignoring unknown keys.
 
 ```bash
-reachreel config list --config "/path/to/converted.toml" --json
-reachreel doctor --config "/path/to/converted.toml" --json
+reachreel config list --config "/path/to/converted.toml" --format json
+reachreel doctor --config "/path/to/converted.toml" --format json
 ```
 
 | Where | Old name | Current name |
@@ -166,7 +166,7 @@ FROM qwen3-vl:8b-instruct
 PARAMETER num_ctx 32768
 EOF
 ollama create reachreel-qwen3-vl:8b-32k -f /tmp/reachreel-vision-32k.Modelfile
-reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-model reachreel-qwen3-vl:8b-32k --suggest-cuts --json
+reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-model reachreel-qwen3-vl:8b-32k --suggest-cuts --format json
 ```
 
 Verify the effective context and model memory with `ollama ps` during analysis. Compare labeled occurrences, subject attribution, unsupported claims, and cuts against a separate work directory using the base model. Omit the model override on the next job to use the configured model again. [Ollama Modelfile reference](https://docs.ollama.com/modelfile)

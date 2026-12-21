@@ -30,6 +30,17 @@ STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
 }
 
 
+STAGE_CAPABILITIES: dict[str, str] = {
+    "vlm": "reel.stage.analyze",
+    "script": "reel.stage.script",
+    "tts": "reel.stage.voiceover",
+    "subtitles": "reel.stage.subtitle",
+    "mix": "reel.stage.mix",
+    "render": "reel.stage.render",
+    "qa": "reel.stage.check_video",
+}
+
+
 def expand_stage_dependencies(
     requested: list[str],
     *,
@@ -78,13 +89,38 @@ class JobRunner:
         )
         self._worker.start()
 
-    def _terminate_proc(self, proc: subprocess.Popen[str] | None) -> None:
-        if proc is None or proc.poll() is not None:
+    @staticmethod
+    def _pgroup_alive(pgid: int) -> bool:
+        try:
+            os.killpg(pgid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+
+    def _terminate_proc(self, proc: subprocess.Popen[str] | None, *, grace_seconds: float = 5.0) -> None:
+        if proc is None:
+            return
+        pgid = proc.pid
+        if proc.poll() is not None and not self._pgroup_alive(pgid):
             return
         with suppress(OSError, ProcessLookupError):
-            os.killpg(proc.pid, signal.SIGTERM)
+            os.killpg(pgid, signal.SIGTERM)
         with suppress(OSError):
             proc.terminate()
+        deadline = time.monotonic() + max(0.0, grace_seconds)
+        while time.monotonic() < deadline:
+            if proc.poll() is not None and not self._pgroup_alive(pgid):
+                return
+            time.sleep(0.05)
+        if proc.poll() is None or self._pgroup_alive(pgid):
+            with suppress(OSError, ProcessLookupError):
+                os.killpg(pgid, signal.SIGKILL)
+            with suppress(OSError):
+                proc.kill()
+            with suppress(subprocess.TimeoutExpired, OSError):
+                proc.wait(timeout=2.0)
 
     def stop(self) -> None:
         with self._lock:
@@ -255,25 +291,33 @@ class JobRunner:
         return event
 
     def _build_stage_command(self, item: _QueuedRun, stage: str) -> list[str]:
-        cmd = [sys.executable, "-m", "reachreel", "--ui-language", "en"]
-        cfg = ["--config", str(item.config_path)] if item.config_path else []
+        if stage not in STAGE_CAPABILITIES:
+            raise ValueError(f"Unsupported stage for studio execution: {stage}")
+        return [sys.executable, "-m", "reachreel.capabilities.worker"]
+
+    def _build_stage_request(self, item: _QueuedRun, stage: str) -> dict[str, Any]:
+        capability_id = STAGE_CAPABILITIES.get(stage)
+        if capability_id is None:
+            raise ValueError(f"Unsupported stage for studio execution: {stage}")
+        inputs: dict[str, Any] = {}
         if stage == "vlm":
-            return [*cmd, "analyze", str(item.workdir), *cfg]
-        if stage == "script":
-            return [*cmd, "script", str(item.workdir), *cfg]
-        if stage == "tts":
-            return [*cmd, "voiceover", str(item.workdir), *cfg]
+            inputs["source"] = str(item.workdir)
+        else:
+            inputs["workdir"] = str(item.workdir)
+        if item.config_path is not None:
+            inputs["config_path"] = str(item.config_path)
         if stage == "subtitles":
-            timing = "segments" if item.asr_engine == "none" else "speech"
-            return [*cmd, "subtitle", str(item.workdir), "--subtitle-timing", timing, *cfg]
-        if stage == "mix":
-            return [*cmd, "mix", str(item.workdir), *cfg]
-        if stage == "render":
-            return [*cmd, "render", str(item.workdir), *cfg]
-        if stage == "qa":
-            extra = ["--fail-on-warning"] if item.qa_strict else []
-            return [*cmd, "check-video", str(item.workdir), *cfg, *extra]
-        raise ValueError(f"Unsupported stage for studio execution: {stage}")
+            inputs["subtitle_timing"] = "segments" if item.asr_engine == "none" else "speech"
+        if stage == "qa" and item.qa_strict:
+            inputs["fail_on_warning"] = True
+        host_context: dict[str, Any] = {"ui_language": "en"}
+        if item.config_path is not None:
+            host_context["config_path"] = str(item.config_path)
+        return {
+            "capability_id": capability_id,
+            "inputs": inputs,
+            "host_context": host_context,
+        }
 
     def _loop(self) -> None:
         while True:
@@ -322,9 +366,11 @@ class JobRunner:
                 )
                 try:
                     cmd = self._build_stage_command(item, stage)
+                    req_payload = json.dumps(self._build_stage_request(item, stage), ensure_ascii=False)
                     env = {**os.environ, "PYTHONUNBUFFERED": "1"}
                     proc = subprocess.Popen(
                         cmd,
+                        stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE,
                         stderr=subprocess.STDOUT,
                         text=True,
@@ -333,6 +379,10 @@ class JobRunner:
                         env=env,
                         start_new_session=True,
                     )
+                    if proc.stdin is not None:
+                        with suppress(BrokenPipeError, OSError):
+                            proc.stdin.write(req_payload)
+                            proc.stdin.close()
                     with self._lock:
                         self._active_proc = proc
                     tail: list[str] = []

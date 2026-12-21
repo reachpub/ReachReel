@@ -260,26 +260,25 @@ reachreel pick <catalog_dir> \
   [--best-per-group] \
   [--orientation vertical|horizontal] \
   [--no-people] \
-  [--has-speech | --no-speech] \
+  [--speech | --no-speech] \
   [--top 15] \
   [--rerank] \
   [--name sunset_broll] \
   [--source-root <dir>] \
-  [--symlink-to <dir> | --copy-to <dir>] \
-  [--export-for-editing <dir> [--format mp4|mov]] \
-  [-q | --quiet] \
-  [--json]
+  [--handoff-mode symlink|copy --handoff-dir <dir>] \
+  [--export-for-editing <dir> [--video-format mp4|mov]] \
+  [--format text|json]
 ```
 
 行为说明：
 - 仅读取 `catalog.json`（秒级完成，不重新解码原片）。
-- 执行确定性的结构化筛选（`--preset`、`--quality`、`--exclude-flags`、`--best-per-group`、`--orientation`、`--no-people`、`--has-speech/--no-speech`）。
+- 执行确定性的结构化筛选（`--preset`、`--quality`、`--exclude-flags`、`--best-per-group`、`--orientation`、`--no-people`、`--speech/--no-speech`）。
 - `--theme` 匹配索引文本与素材路径。启用 `--rerank` 时，模型使用相同的索引字段，并记录每条的 `selection_reason`。若同时启用 `--best-per-group`，每个重复组只送一个符合条件的镜头参与精排。
 - 落盘 `selections/<name>.json` 并更新 `review.html` 的筛选视图。
 - 支持四种下游交接：
   1. **离线审片**：浏览器直接打开 `review.html` 核对结果。
-  2. **目录交接**：`--symlink-to <dir>`（本机零额外占空间）或 `--copy-to <dir>`（只把挑中的正片从外置盘拷回本机；支持外置盘重新挂载后通过 `--source-root <dir>` 自动重连）。
-  3. **剪辑软件交接**：`--export-for-editing <dir>` 复用 `media/edit_export.py` 导出统一剪辑素材包（同时包含 Premiere Pro / DaVinci Resolve XML、FCPXML 以及剪映/CapCut 素材，可选 `--format mp4|mov`）。 素材文件按选片顺序编号并保留原片名，例如 `clips/0001_Dunes.mp4`。时间线和交接清单引用实际文件路径。
+  2. **目录交接**：`--handoff-mode symlink --handoff-dir <dir>`（本机零额外占空间）或 `--handoff-mode copy --handoff-dir <dir>`（只把挑中的正片从外置盘拷回本机；支持外置盘重新挂载后通过 `--source-root <dir>` 自动重连）。
+  3. **剪辑软件交接**：`--export-for-editing <dir>` 复用 `media/edit_export.py` 导出统一剪辑素材包（同时包含 Premiere Pro / DaVinci Resolve XML、FCPXML 以及剪映/CapCut 素材，可选 `--video-format mp4|mov`）。 素材文件按选片顺序编号并保留原片名，例如 `clips/0001_Dunes.mp4`。时间线和交接清单引用实际文件路径。
   4. **成片制作交接**：把选片文件传给 `reachreel make`，逐条制作解说成片（Tier 2）。
 
 具名选片在 `selections/` 下记录素材身份、原片区间、筛选条件和理由。更新索引时使用建议锁，扫描覆盖 JSON 前也会检查分析过程中是否有人编辑了索引。
@@ -334,7 +333,7 @@ reachreel pick <catalog_dir> \
 
 ### 阶段 C —— MVP 2：`reachreel pick` 与下游交付闭环
 
-- 实现结构化筛选、预设切换（`broll` / `vlog` / `all`）、`--theme` 检索与可选 `--rerank`、`selections/*.json`、`--symlink-to` / `--copy-to` 含离线重连，以及对接剪辑包导出。
+- 实现结构化筛选、预设切换（`broll` / `vlog` / `all`）、`--theme` 检索与可选 `--rerank`、`selections/*.json`、`--handoff-mode symlink|copy --handoff-dir` 含离线重连，以及对接剪辑包导出。
 - **验收**：单元与集成测试验证 `pick` 全程不重解码视频、断开外置盘后可离线选片、重新挂载后正确重连并产出可用的软链/复制目录与剪辑素材包。
 - 批量交接测试覆盖已保存选片重连、按区间分别渲染、逐条报告失败和重试时复用已完成的任务。
 

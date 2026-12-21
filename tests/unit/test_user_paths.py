@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reachreel.cli.main import _default_config
 from reachreel.core.config import Settings
 from reachreel.core.paths import config_path, data_root, workspace_root
+from reachreel.pipeline.context import default_config
 
 
 class PlatformLocationTests(unittest.TestCase):
@@ -29,12 +29,12 @@ class PlatformLocationTests(unittest.TestCase):
     def test_a_config_beside_the_checkout_is_not_picked_up(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "reached" / "config.toml"
-            with patch("reachreel.cli.main.default_config_path", return_value=missing):
-                self.assertIsNone(_default_config())
+            with patch("reachreel.pipeline.context.default_config_path", return_value=missing):
+                self.assertIsNone(default_config())
             missing.parent.mkdir(parents=True)
             missing.write_text("ui_language = \"en\"\n", encoding="utf-8")
-            with patch("reachreel.cli.main.default_config_path", return_value=missing):
-                self.assertEqual(_default_config(), missing)
+            with patch("reachreel.pipeline.context.default_config_path", return_value=missing):
+                self.assertEqual(default_config(), missing)
 
 
 class DataRootResolutionTests(unittest.TestCase):

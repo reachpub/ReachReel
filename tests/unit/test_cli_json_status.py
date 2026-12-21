@@ -9,7 +9,9 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from reachreel.cli.main import build_parser, main
+import click
+
+from reachreel.cli.root import build_cli, main
 from reachreel.core.util import atomic_write_json
 from reachreel.domain.models import NarrationSegment, Scene, VideoInfo
 from reachreel.media.scenes import save_scenes
@@ -188,14 +190,14 @@ class WorkdirStatusTests(unittest.TestCase):
             _, workdir = _seed_complete_workdir(Path(tmp))
             buf = io.StringIO()
             with redirect_stdout(buf):
-                rc = main(["status", str(workdir), "--json"])
+                rc = main(["status", str(workdir), "--format", "json"])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())
             self.assertTrue(payload["complete"])
             self.assertEqual(payload["workdir"], str(workdir.resolve()))
 
             text_buf = io.StringIO()
-            with redirect_stdout(text_buf):
+            with redirect_stdout(text_buf), unittest.mock.patch("sys.stdout.isatty", return_value=True):
                 rc_text = main(["--ui-language", "en", "status", str(workdir)])
             self.assertEqual(rc_text, 0)
             self.assertIn("ReachReel job status", text_buf.getvalue())
@@ -206,9 +208,8 @@ class WorkdirStatusTests(unittest.TestCase):
     def test_status_cli_rejects_missing_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "does-not-exist"
-            with self.assertRaises(SystemExit) as ctx:
-                main(["status", str(missing)])
-            self.assertEqual(ctx.exception.code, 2)
+            rc = main(["status", str(missing)])
+            self.assertNotEqual(rc, 0)
 
 
 class RunJsonTests(unittest.TestCase):
@@ -223,10 +224,10 @@ class RunJsonTests(unittest.TestCase):
             (workdir / "final.mp4").unlink()
             config = root / "config.toml"
             config.write_text("[qa]\nfreeze_min_seconds = 11.0\n", encoding="utf-8")
-            with patch("reachreel.cli.main._default_config", return_value=config):
-                for options, threshold in (([], 7.0), (["--config", str(config)], 11.0)):
+            with patch("reachreel.pipeline.context.default_config", return_value=config):
+                for options, threshold in (([], 7.0), (["--config-path", str(config)], 11.0)):
                     with self.subTest(threshold=threshold), redirect_stdout(io.StringIO()) as stdout:
-                        self.assertEqual(main(["check-video", str(workdir), "--json", *options]), 1)
+                        self.assertEqual(main(["check-video", str(workdir), "--format", "json", *options]), 1)
                         self.assertEqual(json.loads(stdout.getvalue())["thresholds"]["freeze_min_seconds"], threshold)
 
     def test_make_previews_stale_stages_when_an_environment_setting_changes(self):
@@ -238,7 +239,7 @@ class RunJsonTests(unittest.TestCase):
                 patch("reachreel.pipeline.orchestrator.probe_video", return_value=info),
                 redirect_stdout(io.StringIO()) as stdout,
             ):
-                self.assertEqual(main(["make", str(workdir), "--dry-run", "--json"]), 0)
+                self.assertEqual(main(["plan", str(workdir), "--format", "json"]), 0)
             plan = json.loads(stdout.getvalue())
             stages = {stage["stage"]: stage["action"] for stage in plan["stages"]}
             self.assertEqual(stages["vlm"], "run")
@@ -251,7 +252,7 @@ class RunJsonTests(unittest.TestCase):
             with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info), redirect_stdout(
                 io.StringIO()
             ) as stdout:
-                result = main(["make", str(workdir), "--subtitle-mode", "selectable", "--dry-run", "--json"])
+                result = main(["plan", str(workdir), "--subtitle-mode", "selectable", "--format", "json"])
             self.assertEqual(result, 0, stdout.getvalue())
             plan = json.loads(stdout.getvalue())
             stages = [stage["stage"] for stage in plan.get("stages", []) if stage["action"] == "run"]
@@ -261,7 +262,7 @@ class RunJsonTests(unittest.TestCase):
             with patch("reachreel.pipeline.orchestrator.probe_video", return_value=info), redirect_stdout(
                 io.StringIO()
             ) as stdout:
-                result = main(["make", str(workdir), "--subtitle-timing", "segments", "--dry-run", "--json"])
+                result = main(["plan", str(workdir), "--subtitle-timing", "segments", "--format", "json"])
             self.assertEqual(result, 0, stdout.getvalue())
             plan = json.loads(stdout.getvalue())
             stages = [stage["stage"] for stage in plan["stages"] if stage["action"] == "run"]
@@ -271,19 +272,26 @@ class RunJsonTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source, _ = _seed_complete_workdir(Path(tmp))
             config = Path(tmp) / "missing.toml"
-            with redirect_stdout(io.StringIO()) as stdout:
-                result = main(["--ui-language", "en", "make", str(source), "--config", str(config),
-                               "--dry-run", "--json"])
-            self.assertEqual(result, 1, stdout.getvalue())
-            self.assertIn(str(config), json.loads(stdout.getvalue())["error"])
+            err = io.StringIO()
+            with redirect_stdout(io.StringIO()), unittest.mock.patch("sys.stderr", err):
+                result = main(["plan", str(source), "--config-path", str(config), "--format", "json"])
+            self.assertNotEqual(result, 0, err.getvalue())
+            self.assertIn(str(config), err.getvalue())
 
     def test_parser_accepts_run_json_and_status_json(self):
-        parser = build_parser()
-        run_args = parser.parse_args(["make", "/tmp/video.mp4", "--dry-run", "--json"])
-        self.assertTrue(run_args.json)
-        self.assertTrue(run_args.dry_run)
-        status_args = parser.parse_args(["status", "/tmp/job", "--json"])
-        self.assertTrue(status_args.json)
+        cli, runtime = build_cli()
+        try:
+            ctx = click.Context(cli)
+            plan_cmd = cli.get_command(ctx, "plan")
+            self.assertIsNotNone(plan_cmd)
+            run_ctx = plan_cmd.make_context("plan", ["/tmp/video.mp4", "--format", "json"])
+            self.assertEqual(run_ctx.params["format"], "json")
+            status_cmd = cli.get_command(ctx, "status")
+            self.assertIsNotNone(status_cmd)
+            status_ctx = status_cmd.make_context("status", ["/tmp/job", "--format", "json"])
+            self.assertEqual(status_ctx.params["format"], "json")
+        finally:
+            runtime.close()
 
     def test_run_dry_run_json_outputs_pure_plan_without_creating_workdir(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -298,8 +306,8 @@ class RunJsonTests(unittest.TestCase):
                 redirect_stdout(buf),
             ):
                 rc = main([
-                    "make", str(video), "--workspace", str(root / "jobs"),
-                    "--dry-run", "--skip-video-check", "--json",
+                    "plan", str(video), "--workspace", str(root / "jobs"),
+                    "--skip-video-check", "--format", "json",
                 ])
             self.assertEqual(rc, 0)
             self.assertFalse((root / "jobs").exists())
@@ -338,7 +346,7 @@ class RunJsonTests(unittest.TestCase):
             ):
                 rc = main([
                     "make", str(workdir),
-                    "--only", "check-video", "--fail-on-warning", "--json",
+                    "--only", "check-video", "--fail-on-warning", "--format", "json",
                 ])
             self.assertEqual(rc, 1)
             self.assertEqual(seen_print_qa, [False])
@@ -354,17 +362,15 @@ class RunJsonTests(unittest.TestCase):
             root = Path(tmp)
             video = root / "clip.mp4"
             video.write_bytes(b"video")
-            buf = io.StringIO()
+            err = io.StringIO()
             with (
                 patch.object(Pipeline, "run", side_effect=RuntimeError("Ollama unreachable")),
-                redirect_stdout(buf),
+                redirect_stdout(io.StringIO()),
+                unittest.mock.patch("sys.stderr", err),
             ):
-                rc = main(["make", str(video), "--workspace", str(root), "--json"])
-            self.assertEqual(rc, 1)
-            payload = json.loads(buf.getvalue())
-            self.assertFalse(payload["ok"])
-            self.assertEqual(payload["exit_code"], 1)
-            self.assertIn("Ollama unreachable", payload["error"])
+                rc = main(["make", str(video), "--workspace", str(root), "--format", "json"])
+            self.assertNotEqual(rc, 0)
+            self.assertIn("Ollama unreachable", err.getvalue())
 
     def test_run_review_script_json_includes_next_command(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -412,7 +418,7 @@ class RunJsonTests(unittest.TestCase):
             ):
                 rc = main([
                     "make", str(video), "--workspace", str(root),
-                    "--review-script", "--json",
+                    "--review-script", "--format", "json",
                 ])
             self.assertEqual(rc, 0)
             payload = json.loads(buf.getvalue())

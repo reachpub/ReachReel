@@ -1,6 +1,7 @@
 """Exercise editorial exports through the installed CLI without model providers."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -52,7 +53,7 @@ class EditExportTest(unittest.TestCase):
             for extension in ("mp4", "mov"):
                 with self.subTest(format=extension):
                     out = workdir / extension
-                    run([*cli, "--format", extension, "--output-dir", out], timeout=30)
+                    run([*cli, "--video-format", extension, "--output-dir", out], timeout=30)
                     media = ffprobe_json(out / f"video.{extension}")
                     picture = media["streams"][0]
                     self.assertEqual(picture["avg_frame_rate"], "30/1")
@@ -111,10 +112,10 @@ class EditExportTest(unittest.TestCase):
                     if extension == "mov":
                         (workdir / "mix.wav").unlink()
                     out = workdir / folder
-                    options = [] if extension == "mp4" else ["--format", "mov", "--output-dir", out]
+                    options = [] if extension == "mp4" else ["--video-format", "mov", "--output-dir", out]
                     result = run([*cli, *options], timeout=30, check=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(Path(result.stdout.strip()), out)
+                    self.assertEqual(Path(json.loads(result.stdout)["output"]), out)
                     video = out / f"video.{extension}"
                     streams = ffprobe_json(video)["streams"]
                     self.assertEqual([stream["codec_type"] for stream in streams], ["video", "audio"])

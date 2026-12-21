@@ -157,6 +157,27 @@ class QAReport:
             "checks": [check.to_dict() for check in self.checks],
         }
 
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> QAReport:
+        raw_checks = data.get("checks") or []
+        checks = [
+            Check(
+                id=str(item.get("id", "")),
+                status=str(item.get("status", PASS)),
+                message=str(item.get("message", "")),
+                details=dict(item.get("details") or {}),
+            )
+            for item in raw_checks
+            if isinstance(item, dict)
+        ]
+        return cls(
+            workdir=str(data.get("workdir", "")),
+            output=str(data.get("output", "")),
+            checks=checks,
+            summary=dict(data.get("summary") or {}),
+            thresholds=dict(data.get("thresholds") or {}),
+        )
+
 
 def _timecode_to_seconds(text: str) -> float:
     match = TIMECODE_RE.search(text)
@@ -909,7 +930,8 @@ def _narration_evidence_checks(
         _add(
             checks, "narration_evidence_timing", WARN if missed or tail_overruns or disjoint else PASS, t(message),
             missed=missed, tail_overruns=tail_overruns, segments_checked=sorted(windows),
-            output_windows=windows, disjoint_clauses=disjoint, tolerance_seconds=tolerance,
+            output_windows={str(seg_id): spans for seg_id, spans in windows.items()},
+            disjoint_clauses=disjoint, tolerance_seconds=tolerance,
         )
     return checks
 

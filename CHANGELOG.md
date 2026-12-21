@@ -2,6 +2,31 @@
 
 # Changelog
 
+## [0.11.0] - 2026-12-21
+
+### Added
+
+- Migrate the capability runtime, CLI, and Studio server to `apcore 0.35.0` and `apcore-kit[cli] 0.3.1` with static `FeaturePlugin` registration (`diagnostics`, `stages`, `production`, `catalog`, `delivery`, `editing`).
+- Extract pure `apcore`-free application services (`pipeline/context.py`, `pipeline/diagnostics.py`, `pipeline/production_service.py`, `pipeline/edit_service.py`, `pipeline/delivery_service.py`) shared by both CLI and Studio.
+- Add native capability discovery (`reachreel inspect list|describe|validate`), dedicated read-only planning/cut commands (`plan`, `batch-plan`, `suggest-cuts`), and top-level `undo`.
+- Register ReachReel domain error codes (`REEL_*`) in `ErrorCodeRegistry` with unified CLI exit codes and Studio HTTP status mapping.
+
+### Changed
+
+- **Breaking CLI changes** aligned with `apcore-kit[cli]`:
+  - Replace `--json` with `--format json|table|yaml|jsonl` (and `--fields` projection).
+  - Replace `contract --json` with `reachreel inspect list|describe|validate`.
+  - Replace business `--dry-run` on `make`/`run` with `plan`/`batch-plan`, and on `edit`/`import`/`undo` with `--preview-only` (`cache clean --preview`), reserving `--dry-run` for `apcore` preflight validation.
+  - Rename `--format mp4|mov` to `--video-format mp4|mov` on `export` and `pick`, `--output-file` to `--output-path` on `licenses` and `voices`, and boolean toggles to positive `--bgm/--no-bgm`, `--enabled/--no-enabled`, and `--speech/--no-speech`.
+  - Move global options (`--ui-language`, `--config`, `--verbose`, `--quiet`, `--cache-dir`, `--no-cache`) onto the root `reachreel` Click group.
+- Route Studio HTTP endpoints through `ReachReelRuntime` with explicit `config_path` forwarding and isolated `python -m reachreel.capabilities.worker` subprocess execution.
+
+### Fixed
+
+- Ensure Studio job cancellation inspects the full process group and escalates to `SIGKILL` when child processes ignore `SIGTERM`.
+- Ensure `edit --update-video` and `import --update-video` preserve newly edited scripts (`force_selected=False`) and saved `subtitle_engine` settings.
+- Enforce workspace boundary checks on `run` catalog and batch outputs and isolate third-party stdout writes during JSON output.
+
 ## [0.10.1] - 2026-12-12
 
 ### Added

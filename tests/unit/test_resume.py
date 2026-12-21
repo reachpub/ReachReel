@@ -6,12 +6,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from reachreel.cli.main import _workdir_context, build_parser
 from reachreel.core.config import Settings
 from reachreel.core.util import atomic_write_json, read_json
 from reachreel.domain.cuts import build_remove_cuts, save_cuts
 from reachreel.domain.models import NarrationSegment, Scene, VideoInfo
 from reachreel.i18n import t
+from reachreel.pipeline.context import resolve_workdir_context
 from reachreel.pipeline.orchestrator import Pipeline
 
 
@@ -164,10 +164,8 @@ class WorkdirSettingsTest(unittest.TestCase):
             cfg = root / "config.toml"
             cfg.write_text('bgm_volume = 0.15\nllm_model = "config"\nstyle_preset = "literary"\n'
                            '[tts]\nengine = "QWEN3"\n', encoding="utf-8")
-            parser = build_parser()
-            args = parser.parse_args(["voiceover", str(root), "--config", str(cfg)])
             with patch.dict(os.environ, {"REACHREEL_LLM_MODEL": "environment"}, clear=True):
-                _, settings, _ = _workdir_context(root, args, parser)
+                _, _, settings, _ = resolve_workdir_context(root, config_path=cfg)
             self.assertEqual(settings.bgm_volume, 0.15)
             self.assertEqual(settings.ambient_volume, 0.42)
             self.assertEqual(settings.llm_model, "environment")

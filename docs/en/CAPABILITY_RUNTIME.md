@@ -2,123 +2,440 @@
 
 # Capability runtime
 
-This design specifies an incremental migration to Python `apcore` as ReachReel's capability runtime and `apcore-surfaces[cli]` as the default CLI adapter at cutover. It covers the delivery contract, component boundaries, compatibility tests, migration and rollback. It is a proposed design, not a description of installed behavior.
+This specification defines ReachReel's clean-slate, plugin-modular architecture built on Python `apcore` (`0.35.0`) and `apcore-kit[cli]` (`0.3.1`, which re-exports `apcore` under `apcore_kit.core`). Because ReachReel is still in early development, this design drops legacy `argparse` compatibility baggage in favor of a capability-first plugin model: each feature domain is a self-contained `FeaturePlugin` registering typed `apcore` modules, `apcore_kit.cli` natively projects them into the CLI via `GroupedModuleGroup` and `ExposureFilter`, and ReachReel Studio shares the exact same runtime.
 
-Related docs: [Development](DEVELOPMENT.md), [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md), [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md), [Roadmap](ROADMAP.md).
+Related docs: [Development](DEVELOPMENT.md), [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md), [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md), [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md), [Roadmap](ROADMAP.md).
 
-## 1. Scope and delivery contract
+## 1. Architectural principles and boundaries
 
-The first release must still help a creator take their own footage through local analysis, narration review, revision and delivery. The architectural change is that CLI and Studio invoke the same typed application operations. It is not a rewrite of media processing. Desktop remains the production environment; a mobile client or remote Studio is not a prerequisite.
+ReachReel's core value is a fully local, resumable video narration factory (`workdir` + `manifest.json` + stage artifacts + QA gate). The refactoring replaces the monolithic `argparse` CLI (`cli/main.py`, ~2.2k LOC) and oversized orchestrator (`pipeline/orchestrator.py`, ~3.8k LOC) with a modular plugin-based capability runtime while keeping the proven Python media/ML core (`engines/`, `media/`, `generation/`, `domain/`) intact.
 
-| ID | Requirement | Acceptance test | Gate |
+### 1.1 Why Python `apcore 0.35.0` + `apcore-kit 0.3.1`
+
+- **Native Python fit:** ReachReel's media and ML pipeline (`mlx-audio`, `mlx-whisper`, `misaki[zh]`, `opencv-python-headless`, `numpy`, FFmpeg, Ollama) is written in Python, so adopting the Python `apcore` / `apcore-kit` runtime keeps all lower layers intact with zero sidecar or IPC overhead.
+- **Single Kit dependency with Core re-export:** `apcore-kit==0.3.1` declares `apcore>=0.35.0,<0.36` and re-exports every public Core module under `apcore_kit.core` with exact object identity (`apcore_kit.core.Registry is apcore.Registry`). ReachReel declares `apcore-kit[cli]>=0.3.1,<0.4` in `pyproject.toml` and imports Core from `apcore_kit.core` and CLI helpers from `apcore_kit.cli`.
+- **Governed 11-step pipeline without legacy middleware:** `apcore 0.35.0` replaces editable middleware chains with typed extension points (`Normalizer`, `AdmissionGuard`, `ResourceFactory`, `UnitOfWorkFactory`, `OutcomeObserver`), two-phase `Authorizer`, `ErrorCodeRegistry`, and structured `InvocationOutcome`.
+- **Plugin-first extensibility backed by Kit primitives:** instead of maintaining dual CLIs, reflecting `argparse` internals in `contract.py`, or editing central CLI files for every new feature, each feature domain lives in an isolated plugin package whose `apcore` modules automatically gain CLI projection (`GroupedModuleGroup` + `build_module_command`), `--format json|table|yaml|jsonl`, `--fields`, `--input`, `--trace`, `--dry-run` preflight, and machine-readable discovery (`inspect list|describe|validate`).
+- **Seamless path to future extensions and surfaces:** clean, schema-first plugins make optional future `apcore_kit.mcp` / `apcore_kit.a2a` exposure a ~20-line adapter, and connect directly to `apcore_kit.packs` and `apcore_kit.toolkit.BindingLoader` for [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md).
+
+### 1.2 Two-tier plugin model (and why explicit registration beats directory scanning)
+
+ReachReel separates extensibility into two clean tiers so contributors always know where new code belongs:
+
+| Plugin tier | What it extends | Implementation mechanism | Goes through `apcore Executor`? |
 |---|---|---|---|
-| R1 | Register each migrated operation once in Python `apcore`; use `apcore-surfaces[cli]` for ordinary public commands. | The installed `reachreel status <workdir>` invokes its registered capability once; a direct call with the same input returns the same report. No reflection on `argparse` or parse-and-forward argv in the final path. | M1, M5 |
-| R2 | Preserve the existing CLI, including both `reachreel` and `python -m reachreel`, and the current Studio HTTP and event contracts. | Parity tests match argv acceptance, human/JSON output, exit codes, and Studio API payloads. Both language catalogs still work. | M1–M5 |
-| R3 | Preserve work directories, single-writer behavior, evidence revisions, and stage reuse. | Reopen a pre-migration job without migration or unnecessary model work. Edit narration, resume, and verify that analysis is not rerun. Reject a stale approved cut exactly as before. | M2–M5 |
-| R4 | Preserve the difference between preflight and a ReachReel business preview. | Preview probes and reports the same plan or edit diff, does not call models or write project/config/cache state, and keeps failure and exit behavior. Invalid input never becomes a successful empty preview. | M3 |
-| R5 | Preserve local execution and consent. No new default network listener, outbound request, privileged tool exposure, or background downloader. | A prepared supported Mac completes the smoke test with network access disabled. Existing path confirmations and Studio authorization are tested; denial causes no side effect. | M0–M5 |
-| R6 | Keep Studio queue, progress, cancellation and failure isolation during migration. | A queued cancellation starts no worker; an active cancellation stops the stage worker and owned children; after restart, completed artifacts remain reusable and interrupted output is not marked current. | M4 |
-| R7 | Ship the integrated CLI from normal release artifacts. | A clean macOS environment installs the wheel and its dependencies without sibling checkouts or editable installs. CLI help and the smoke workflow work through the installed entry points. | M0, M5 |
+| **Tier A: Feature Plugins (`capabilities/features/*`)** | User-facing commands, workflows, and Studio operations (`diagnostics`, `stages`, `production`, `catalog`, `delivery`, `editing`, and future features like `cover` or `highlights`) | Thin `FeaturePlugin` protocol registering typed `apcore` modules, error codes, and TTY renderers into `FeatureHost` | **Yes** (coarse-grained operations) |
+| **Tier B: Engine / Strategy Providers (`engines/`, `media/`)** | Pluggable low-level implementations (new TTS engines like IndexTTS2/Piper, VLM/LLM adapters, action analyzers, NLE exporters) | Pure Python `Protocol` + explicit `ProviderRegistry` with **zero `apcore` imports** | **No** (never route per-frame or per-segment loops through `Executor`) |
 
-**Non-goals:** TypeScript/Bun or Python sidecar redesign, plugin discovery, a new job database, a new manifest or cache format, new evidence rules, stock or generated media, feature-length movie workflows, new providers, NLE formats, auto-publishing, LAN exposure, and enabling MCP/A2A. Future workflows may reuse application operations but do not need speculative fields or registries now. The change is internal to the local application; it does not add a network API or change a client-facing transport contract.
+**Explicit static plugin registry over runtime directory scanning:** while `apcore_kit.toolkit` provides `ConventionScanner` and `DefaultDiscoverer`, both execute every `.py` file under a directory at startup via `importlib.exec_module`, risking slow `--help` cold starts, accidental heavy ML imports, and opaque static analysis. Built-in plugins are instead listed explicitly in `capabilities/plugins.py` (`BUILTIN_PLUGINS`), keeping startup fast, deterministic, and 100% checkable by `ruff`, `mypy`, and `apdev check-imports`.
 
-The follow-on [extensions and distribution design](EXTENSIONS_AND_DISTRIBUTION.md) defines package trust, updates and provider/analyzer extension points. Its validation work can proceed alongside M0–M5; it does not make a downloader or external code loader a cutover prerequisite.
+### 1.3 Invariants we keep vs. legacy baggage we drop
 
-## 2. Architecture and component ownership
+| Keep (product & systems invariants) | Drop (early-stage baggage) |
+|---|---|
+| Disk is the source of truth: `workdir` + `manifest.json` + stage artifacts + atomic writes (`atomic_write_json`) | Dual CLI mode (`REACHREEL_CAPABILITY_CLI` toggle) and keeping `argparse` alive in parallel |
+| Single-writer `fcntl.flock` lock around workdir mutations (`_serialize_workdir_write`) | `argparse` reflection in `cli/contract.py` (replaced by native `apcore` Registry/Schema discovery) |
+| Studio OS process isolation (`JobRunner` subprocess + `SIGTERM`→`SIGKILL` process-group cancel) | Colliding legacy flag names (`--format mp4\|mov`, `--output-file`, dual pre/post global flag placement, `-s`/`-u` shims) |
+| Offline local-first execution; zero unintended `~/.apcore-cli/` config/audit files (`host_config=False`) | Legacy re-export shims in `orchestrator.py` and monolithic 2,200-line `cli/main.py` |
+| Bilingual UI (`i18n.t()`) + English-only Python source (`apdev check-chars`, `apdev check-imports`) | Overloading `--dry-run` for both `apcore` preflight and ReachReel business planning |
+| Zero Core execution timeout (`default_timeout_ms=0, global_timeout_ms=0`) so 20-minute ML/FFmpeg stages never abort at 30 s / 60 s | Editing central CLI/worker routers every time a new feature is added |
+
+**Non-goals:** rewriting `engines/`/`media/`/`generation/`/`domain/`, introducing `apcore.yaml` to replace `core/config.py` (TOML), scanning arbitrary third-party `.py` files at startup, replacing Studio's isolated subprocess worker with in-process `AsyncTaskManager`, adding a job database, or enabling MCP/A2A listeners by default.
+
+## 2. Target architecture and package layout
 
 ```text
-Human / automation CLI             Studio HTTP + serial JobRunner
-apcore_surfaces.cli + host glue    existing routes + isolated worker
-                 \                    /
-               Python apcore registry + executor
-                 typed capability adapters
-                            |
-                Pipeline and application operations
-                            |
-         generation/ engines/ media/ domain/ -> core/
-                   workdir + artifacts on disk
+CLI (Click root + GroupedModuleGroup)      Studio (HTTP/SSE + serial JobRunner)
+  - Auto-projected plugin commands           - Synchronous routes -> runtime.call()
+  - ExposureFilter hides reel.internal.*     - Long stages -> isolated worker subprocess
+  - inspect (list/describe/validate)
+  - Local utilities (studio/config/cache/voices)
+                     \                                  /
+          src/reachreel/capabilities/ (per-process composition + FeatureHost)
+          apcore_kit.core: Registry + governed Executor + APCore + ErrorCodeRegistry
+          BUILTIN_PLUGINS -> capabilities/features/{diagnostics,stages,production,...}/
+                                      |
+          src/reachreel/pipeline/ (clean, apcore-free application services)
+          context.py · diagnostics.py · edit_service.py · production_service.py
+          delivery_service.py · orchestrator.py · batch.py · catalog.py · qa.py
+                                      |
+          generation/ · engines/ · media/ · domain/  ->  core/
+                          workdir + artifacts on disk
 ```
 
-One composition factory builds a registry and executor **per process** from an explicit list of built-in capabilities. CLI and Studio worker share the factory, not a cross-process singleton. Registration and `--help` must not load models, create files, or scan for third-party modules. Expose only intended CLI aliases; in embedded mode keep the generic `apcli` group disabled. If an operation exists only for Studio or support tooling, do not publish it just because it is registered.
+### 2.1 One-way dependency direction
 
-Use a small ReachReel Click root with the public `apcore_surfaces.cli.build_module_command` to generate standard commands from registry descriptors and dispatch through the shared executor. Attach only an explicit alias allowlist. Use supported result/error hooks and host commands where required. Do not mount `create_cli()` wholesale: even with `apcli=False` it adds root flags such as caller identity assertions. `create_cli(app=..., apcli=False)` is a useful upstream smoke check, not production root assembly. Generated commands are the default, not a second automation-only CLI. Do not subclass private Surface internals or maintain a fork. Keep `apcore` out of `core/`, `domain/`, `media/`, `engines/`, `generation/` and the pipeline implementation itself. Do not route per-frame, per-cue, or per-segment loops through the executor.
+Update `AGENTS.md` (verified in CI by `apdev check-imports`) to:
 
-| Location | Ownership and reason for change |
-|---|---|
-| `src/reachreel/capabilities/` (new) | Registry composition, typed inputs/results, transport-neutral error mapping, and adapters. ReachReel needs this seam because the current `Pipeline` is an execution facade, not a callable capability contract. Keep adapters small; one group per operation family, not one file per command. |
-| `src/reachreel/pipeline/orchestrator.py` | Keep `Pipeline` as a facade throughout migration. Move coherent operation bodies only as required; keep stage sequencing, lock acquisition and state/cache coordination in the existing pipeline seam. Do not register a capability from inside the pipeline or recursively dispatch every stage from `make`. |
-| `src/reachreel/pipeline/` | Extract reports first (`workdir_status`, diagnostic report logic). Then extract edit/cut and stage bodies where needs are demonstrated by migrated callers. Pure decision code should accept explicit inputs rather than a whole `Pipeline` argument. Keep `stage_inputs.py`, `batch.py`, `catalog.py`, `qa.py` and `narration_timing.py` as owners for their existing concerns. |
-| `src/reachreel/cli/` | Keep CLI naming, language selection, output rendering and compatible parsing. Move migrated behavior out of `main.py`. Keep `contract.py`'s v1 projection until its implementation no longer depends on the old parser; never conflate the argv contract with a raw JSON Schema. |
-| `src/reachreel/server/` | Keep HTTP transport, authentication, path checks, queue and events. Migrate stage dispatch behind the existing worker boundary. Do not replace the HTTP server or make desktop packaging a dependency of this refactor. |
+```text
+{cli, server} -> capabilities -> pipeline -> {generation, engines, media, domain} -> core
+```
 
-### Operation inventory
+- `core/`, `domain/`, `media/`, `engines/`, `generation/`, and `pipeline/` **never import `apcore`, `apcore_kit`, or `click`**.
+- `capabilities/` imports `apcore_kit.core` and `pipeline/` (plus shared types from `core/` / `domain/`); never imports `cli/` or `server/`.
+- Feature plugins under `capabilities/features/<name>/` **must not import one another**; shared helpers live in `capabilities/schemas.py`, `capabilities/errors.py`, or `pipeline/`.
+- **No recursive stage dispatch:** `reel.job.make` delegates to `Pipeline.run` / `BatchPipeline.run` directly so workdir locking, manifest loads, and cache resolution remain single-pass.
 
-The IDs below are proposed internal names. Freeze public aliases now, not public access to every internal ID. `reel.job.make` continues to run the existing pipeline for a single job and delegates batch work to the existing batch flow. No second stage scheduler is introduced.
+### 2.2 Target directory structure
 
-| Group | Capability IDs or family | CLI projection / implementation seam |
+```text
+src/reachreel/
+  capabilities/
+    __init__.py            # Public exports: ReachReelRuntime, create_runtime, FeatureHost, FeaturePlugin
+    plugin.py              # Thin FeaturePlugin protocol & FeatureHost (~40 LOC)
+    plugins.py             # Explicit static BUILTIN_PLUGINS tuple (1-line entry per feature)
+    runtime.py             # Per-process Registry + governed Executor + APCoreOptions (0 timeout)
+    errors.py              # REEL_* ErrorCodeRegistry + DomainError -> ModuleError translation
+    schemas.py             # Shared Pydantic v2 base models (ConfigDict(extra="forbid")) & mixins
+    worker.py              # Isolated subprocess entry point for Studio JobRunner
+    features/              # Self-contained built-in Feature Plugins
+      diagnostics/         # Minimal reference plugin (status, doctor)
+        __init__.py        # Exports `plugin: FeaturePlugin`
+        schemas.py         # Pydantic v2 input/output models
+        modules.py         # apcore Module classes (lazy imports into pipeline/)
+        renderers.py       # Localized TTY human renderers & optional exit-code hooks
+      stages/              # analyze, script, voiceover, subtitle, mix, render, check-video
+      production/          # make, plan, run, batch-plan
+      catalog/             # scan, pick
+      delivery/            # prepare-post, export, evidence, licenses
+      editing/             # edit, suggest-cuts, import, undo, internal.audition_segment
+  pipeline/
+    context.py             # Settings overrides, manifest snapshot inheritance, path/escape validation
+    diagnostics.py         # workdir_status, doctor_report (moved cleanly out of orchestrator.py)
+    edit_service.py        # Shared edit / suggest_cuts / import / undo / audition / apply-pending
+    production_service.py  # Single-job continue/make, batch orchestration, business plan previews
+    delivery_service.py    # Publishing package, edit export, evidence, licenses
+    orchestrator.py        # Focused Pipeline stage runner & fcntl.flock single-writer coordinator
+    batch.py / catalog.py / qa.py / stage_inputs.py / narration_timing.py
+  cli/
+    main.py                # Entry point: pre-scan --config/--ui-language -> Click root -> runtime.close()
+    root.py                # Clean Click root backed by GroupedModuleGroup + ExposureFilter + inspect group
+    local_commands.py      # Host-only local utilities: studio, config, cache, voices
+  server/
+    app.py                 # HTTP/SSE + auth + preview allowlist; business routes -> runtime.call()
+    runner.py              # Single-worker serial queue spawning `python -m reachreel.capabilities.worker`
+```
+
+## 3. Integrating `FeaturePlugin` with `apcore 0.35.0` + `apcore-kit 0.3.1`
+
+Verified directly against local `apcore 0.35.0` (`core/python/v0.35.0`) and `apcore-kit 0.3.1` (`kit/python/v0.3.1`).
+
+### 3.1 Responsibility split: `apcore-kit` vs. `FeaturePlugin`
+
+`apcore-kit` owns all generic plugin infrastructure; ReachReel's `FeaturePlugin` wrapper adds only the three product-specific concerns Kit does not own (localized TTY renderers, custom QA exit codes, and atomic per-feature registration):
+
+| Concern | Owned by `apcore-kit 0.3.1` | Owned by ReachReel `FeaturePlugin` |
 |---|---|---|
-| Diagnostics | `reel.diagnostics.doctor`, `reel.job.status` | `doctor`, `status`; existing diagnostic and workdir reports; M1. |
-| Production | `reel.job.make`, `reel.batch.run`; `reel.stage.analyze`, `.script`, `.voiceover`, `.subtitle`, `.mix`, `.render`, `.check_video` | `make`, `run`, corresponding stage commands, and `check-video`; wrap current stage methods and current `Pipeline.run`. `probe` remains an internal stage and `make --only` choice, not a new top-level command. `analyze` still includes profile and per-shot work. |
-| Catalog and delivery | `reel.catalog.scan`, `.pick`; `reel.delivery.prepare_post`, `.export`; `reel.job.evidence`, `.licenses` | `scan`, `pick`, `prepare-post`, `export`, `evidence`, `licenses`; reuse catalog/selection, publishing package and evidence writers. `evidence` can write files; do not mark it read-only. |
-| Edit and preview | `reel.job.edit`, `.import_artifacts`, `.preview_make`, `.preview_run`, `.preview_edit`, `.preview_import` | Keep `edit`, `import`, their dry runs and existing cut-review/apply checks; map the four preview IDs behind existing flags, not new public commands. |
-| Local utilities | Migrate pure reports only if useful to a second caller | `contract`, `studio`, `config` (including `config edit`), `cache` and `voices` can stay host Click commands. Playback, browser/editor launch and cache cleanup must not become remotely callable as a side effect. |
+| **Module registration & metadata** | `apcore_kit.core.Registry`, `Module`, `ModuleAnnotations`, `ModuleExample`, `metadata["display"]` | Each plugin implements `schemas.py` + `modules.py` and registers into `host.registry` |
+| **CLI projection & command grouping** | `GroupedModuleGroup` + `build_module_command(..., host_config=False, print_result=False)` reads `display.cli.group` & `display.cli.alias` | Zero edits to `cli/root.py`: set `group=""` for a top-level command (`reachreel status`) or `group="cover"` for a nested group (`reachreel cover generate`) |
+| **Visibility & internal isolation** | `ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` omits internal modules from `--help` and shell completion | Studio-only capabilities use `reel.internal.*` IDs and `discoverable=False` |
+| **Interactive confirmation** | `CliApprovalHandler` + `requires_approval=True` / `destructive=True` handles `-y/--yes` | Declare the annotation; no custom `input()` prompts |
+| **Discovery & introspection** | `apcore_kit.cli.discovery` (`list`, `describe`, `validate`) + tag filtering | Tag every module with `plugin:<name>` so `reachreel inspect list --tag plugin:delivery` works automatically |
+| **Structured errors & guidance** | `ErrorCodeRegistry`, `ModuleError(suggestion=..., ai_guidance=..., retryable=...)`, `apcore_kit.cli.module_errors` | Plugins register `REEL_<DOMAIN>_*` codes into `host.error_codes` |
+| **Cross-plugin observability** | Step 11 `OutcomeObserver` (`apcore_kit.ops.LoggingObserver`, `MetricsObserver`) | Attached once in `create_runtime()`; every plugin gains logging/metrics with zero boilerplate |
+| **Localized TTY output & QA exit code** | `on_result` hook on `GroupedModuleGroup` / `build_module_command` | Plugin registers optional `HumanRenderer` into `host.renderers`; explicit `--format json\|table\|yaml` delegates straight to `format_exec_result()` |
+| **Future signed packs & external plugins** | `apcore_kit.packs.PackManager` + `apcore_kit.toolkit.BindingLoader(trusted_package_prefixes=...)` + `DisplayResolver` | Static `BUILTIN_PLUGINS` today; E1+ feeds verified packs/bindings into the exact same `Registry` |
+| **Future MCP / A2A exposure** | `apcore_kit.mcp` / `apcore_kit.a2a` consume the exact same `Registry` + `Executor` | Zero plugin rewrites; `display.mcp` and `ai_guidance` work out of the box |
 
-## 3. Data, execution and permissions
+### 3.2 Plugin host contract (`capabilities/plugin.py`) and runtime factory (`capabilities/runtime.py`)
 
-- **Input and settings:** use Pydantic models at the capability boundary, with unknown input fields rejected once existing option normalization is complete. Input paths are strings at the wire boundary; reuse ReachReel resolution, validation and output authorization, not Pydantic types as access checks. Preserve `make` routing for a file, saved job, saved selection and footage folder. Keep existing config/environment/job snapshot/explicit override precedence; omitted values must not become explicit defaults. Product settings are not loaded from `apcore.yaml`.
-- **Results:** capabilities return typed, JSON-serializable reports or artifact references; they do not print or call `sys.exit`. The adapter maps those reports to existing per-command JSON and exit codes (including a valid QA report with a nonzero exit). Prefer existing report fields and paths. Pass identifiers/paths, not media bytes; `ArtifactRef` is optional and must not replace existing manifest fields. Do not add a universal JSON envelope to shipped commands.
-- **Persistence:** keep existing `manifest.json`, source identity, stage IDs, file names, cache keys, revisions and atomic writes. Process memory may cache state or schedule a worker but is not the record of a completed stage. Do not add framework versions to media cache keys unless they affect outputs. Continue to check required/current inputs and provide the same next actionable command. Read-only operations must not acquire a write lock merely to run validation.
-- **Execution deadlines:** the inspected Core defaults are 30 seconds per call and 60 seconds per call tree. Set the embedded executor's `executor.default_timeout` and `executor.global_timeout` to `0` for migration parity; keep existing bounded model/subprocess timeouts and the Studio process watchdog or cancellation path. Do not return a timeout while releasing the job lock and leaving a writer running. M2 must demonstrate that a stage simulated to exceed the SDK defaults can complete and that an actual command timeout still fails and releases the lock.
-- **Progress and cancellation:** reuse `core/progress.py`, the current subprocess lifecycle and the Studio event stream. Any apcore progress adapter translates at the capability boundary; it is not another durable event store. `CancelToken` is cooperative and is not a process kill; preserve a bounded terminate/escalate path and test the model/FFmpeg isolation before considering in-process stages. A worker request should be one validated operation plus a job/workdir reference and safe overrides, with structured result/error and progress channels. Do not change public HTTP or NDJSON formats to fit an upstream protocol.
+Core's `ExecutorSettings` defaults to `default_timeout_ms=30_000` (30 s) and `global_timeout_ms=60_000` (60 s). Because `apcore_kit.app.create_app()` in `0.3.1` does not accept a direct `settings: ExecutorSettings` argument without loading a YAML `Config` (which requires `PyYAML`), ReachReel builds its governed runtime directly through `APCore.local(APCoreOptions(...))` from `apcore_kit.core`:
 
-| Caller | Allowed | Denied behavior |
+```python
+# src/reachreel/capabilities/plugin.py
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+from apcore_kit.core import ErrorCodeRegistry, Registry
+
+# Returns an optional exit code (e.g., QA summary.exit_code); None implies 0.
+HumanRenderer = Callable[[dict[str, Any]], int | None]
+
+
+@dataclass
+class FeatureHost:
+    registry: Registry
+    error_codes: ErrorCodeRegistry
+    renderers: dict[str, HumanRenderer] = field(default_factory=dict)
+    include_internal: bool = False
+
+    def register_module(
+        self,
+        module_id: str,
+        module: Any,
+        *,
+        renderer: HumanRenderer | None = None,
+    ) -> None:
+        self.registry.register(module_id, module)
+        if renderer is not None:
+            self.renderers[module_id] = renderer
+
+
+class FeaturePlugin(Protocol):
+    id: str       # e.g. "reachreel.diagnostics"
+    version: str  # e.g. "1.0.0"
+
+    def register(self, host: FeatureHost) -> None: ...
+```
+
+```python
+# src/reachreel/capabilities/runtime.py
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from apcore_kit.core import (
+    APCore,
+    APCoreOptions,
+    ApprovalHandler,
+    Context,
+    ErrorCodeRegistry,
+    Executor,
+    ExecutorSettings,
+    OutcomeObserver,
+    Registry,
+)
+
+from .errors import build_error_code_registry
+from .plugin import FeatureHost, FeaturePlugin, HumanRenderer
+from .plugins import BUILTIN_PLUGINS
+
+
+@dataclass
+class ReachReelRuntime:
+    client: APCore
+    registry: Registry
+    executor: Executor
+    error_codes: ErrorCodeRegistry
+    renderers: dict[str, HumanRenderer]
+    loaded_plugins: tuple[str, ...]
+
+    def call(
+        self,
+        capability_id: str,
+        inputs: dict[str, Any],
+        *,
+        context: Context[Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.executor.call(capability_id, inputs, context=context)
+
+    def close(self) -> None:
+        self.executor.close()
+
+
+def create_runtime(
+    *,
+    plugins: Sequence[FeaturePlugin] = BUILTIN_PLUGINS,
+    include_internal: bool = False,
+    approval_handler: ApprovalHandler | None = None,
+    outcome_observers: tuple[OutcomeObserver, ...] = (),
+) -> ReachReelRuntime:
+    registry = Registry()
+    error_codes = build_error_code_registry()
+    host = FeatureHost(
+        registry=registry,
+        error_codes=error_codes,
+        include_internal=include_internal,
+    )
+    loaded: list[str] = []
+    seen_ids: set[str] = set()
+    for plugin in plugins:
+        if plugin.id in seen_ids:
+            raise ValueError(f"Duplicate feature plugin id: {plugin.id}")
+        seen_ids.add(plugin.id)
+        plugin.register(host)
+        loaded.append(plugin.id)
+
+    client = APCore.local(
+        APCoreOptions(
+            registry=registry,
+            settings=ExecutorSettings(
+                default_timeout_ms=0,
+                global_timeout_ms=0,
+            ),
+            approval_handler=approval_handler,
+            outcome_observers=outcome_observers,
+        )
+    )
+    return ReachReelRuntime(
+        client=client,
+        registry=registry,
+        executor=client.executor,
+        error_codes=error_codes,
+        renderers=host.renderers,
+        loaded_plugins=tuple(loaded),
+    )
+```
+
+Key SDK details locked by source inspection:
+
+1. **`apcore_kit.core.module` vs. `apcore_kit.core.decorator`:** in `apcore 0.35.0`, `apcore_kit.core.module` is the submodule (`Module`, `ModuleAnnotations`), not the `@module` decorator function (fixed in `apcore-kit 0.3.1`). Plugin modules should either implement the `Module` protocol class (`native_inputs = True`, Pydantic `input_schema`/`output_schema`, `description`, `annotations`, `tags`, `metadata`, `examples`, `execute(inputs, context)`) or use `from apcore_kit.core.decorator import module`.
+2. **Lazy heavy imports:** `plugin.register(host)` registers lightweight descriptors only; `engines/`, `media/`, `mlx-*`, and `cv2` are imported lazily inside `execute()` so `--help`, `status`, and `inspect` stay fast and model-free.
+3. **Zero implicit disk I/O:** `APCore.local(...)` sets `local_zero_config=True` and `audit_disabled=True`, performing zero ACL probing, zero `apcore.yaml` reads, and zero `~/.apcore-cli/` writes.
+4. **Deterministic teardown:** CLI `main()`, Studio `serve_studio()`, and `worker.py` always call `runtime.close()` in `finally:` to cleanly close Core's `_SyncBridge` event loop thread.
+
+### 3.3 Kit layer adoption matrix
+
+| `apcore-kit 0.3.1` layer | Usage | Notes |
 |---|---|---|
-| Local CLI | Shipped operations, under existing source and destination checks and user confirmations. | Preserve current errors and exit codes; no writes on rejected paths or confirmation denial. `-y` has its existing destination-confirmation meaning, not a global governance bypass. |
-| Studio | Only existing authenticated actions, job IDs resolved inside authorized roots, with existing upload, path and preview constraints. | Preserve existing HTTP error status and payload; do not enqueue or return private artifact paths on denial. Never accept arbitrary capability IDs or arbitrary filesystem paths from a browser. |
-| MCP/A2A or other remote caller | None in this migration. | No endpoint or tool is exposed by installing the default package. |
+| `apcore_kit.core` | **Core runtime** | `Registry`, `Executor`, `APCore`, `APCoreOptions`, `ExecutorSettings`, `Module`, `ModuleAnnotations`, `ModuleExample`, `ModuleError`, `ErrorCodeRegistry`, `Context`, `CancelToken`, `ProgressReporter`, `OutcomeObserver`. |
+| `apcore_kit.cli` | **CLI surface** | `GroupedModuleGroup`, `build_module_command`, `CliApprovalHandler`, `ExposureFilter`, `ModuleErrorContext`, `register_list_command`, `register_describe_command`, `register_validate_command`, `format_exec_result`. Always pass `host_config=False`. |
+| `apcore_kit.ops` | **Optional observer** | Optional `LoggingObserver` / `MetricsObserver` via `outcome_observers` (no middleware). |
+| `apcore_kit.config` | **Not used** | Product configuration stays in `core/config.py` (TOML + `REACHREEL_*` env + `manifest.settings_snapshot`). |
+| `apcore_kit.runtime` | **Not used** | Studio retains OS subprocess isolation (`JobRunner`), not in-process `AsyncTaskManager`. |
+| `apcore_kit.packs` | **Future (E1)** | Reserved for [EXTENSIONS_AND_DISTRIBUTION.md](EXTENSIONS_AND_DISTRIBUTION.md) signed prompt/workflow packs. |
+| `apcore_kit.toolkit` | **Future (E2)** | `BindingLoader(trusted_package_prefixes=...)` + `DisplayResolver` for optional external binding packs. |
+| `apcore_kit.mcp` / `a2a` | **Optional extra (post-Phase 4)** | Can be exposed as opt-in `reachreel[mcp]` from the exact same `Registry` + `Executor`. |
 
-| Condition | Boundary behavior |
-|---|---|
-| Invalid argv, unknown field, missing workdir or rejected destination | Return the existing command-specific error and exit behavior; CLI owns usage and localization, the application owns job/path checks. |
-| Missing prerequisites, model or FFmpeg failure | Keep current actionable diagnostics, bounded timeout, sanitized stderr tail, and current degradation policy. Do not retry a failed mutation on the old backend. |
-| Stale cut revision, held lock or cancelled job | Keep edit/cut and lock semantics; no automatic reapplication or successful terminal event. |
-| QA warnings or failures | Preserve reports and `--fail-on-warning` exit behavior; never treat a serialized result as proof of success. |
-| Runtime not importable or incompatible | Fail the candidate install/smoke gate. Do not mask the error by resolving a sibling checkout or starting a second fallback execution. |
+## 4. Capability catalog, CLI design, and plugin authoring standards
 
-Studio transition invariants: `queued → running → done | failed | canceled`, or `queued → canceled`. Duplicate enqueue stays rejected; cancellation after a terminal state does not rewrite that state. A new attempt uses the current disk artifacts, not a remembered worker result. Preserve existing external state names/event payloads; these transition labels are not a wire-schema proposal.
+### 4.1 Clean CLI conventions aligned with `apcore_kit.cli`
 
-## 4. CLI compatibility and upstream integration
+Dropping legacy `argparse` baggage eliminates every schema/CLI conflict up front:
 
-| Contract | Implementation and verification |
-|---|---|
-| Entry points and positionals | Use `metadata["display"]["cli"]["alias"]` and `x-cli-positional` for scalar positionals such as `status <workdir>`. Capture existing accepted flag placement, `--`, Unicode/space paths and root/subcommand help in characterization tests. Do not add undocumented alternative machine syntax to the v1 contract. |
-| Global options and i18n | Select UI language before building command descriptions; keep it independent of content/voice language. Resolve help, usage/errors and next-command hints through ReachReel catalogs. Keep old override precedence and root/subcommand flag placement. Pass host-only options via invocation context; `extra_input` is merged before schema validation and must not inject undeclared keys. |
-| `--json` | Preserve existing stdout JSON shape, stderr/progress separation, and exit codes. Use `on_result` / `on_error` where applicable; verify parse errors outside these hooks separately. Do not replace `--json` with `--format json`. |
-| Generic Surface options | Hidden is not disabled. Use a tested allowlist when attaching generated Click commands: retain only existing public parameters and explicit ReachReel additions, including required positionals; filter non-contract options through Click's command parameter list. Do not inherit `--sandbox`, `--strategy`, `--input`, `--trace`, `--approval-token` or generic `--dry-run` in the shipped CLI. Test that rejected options never invoke a capability. |
-| `--format mp4\|mov` and `-y / --yes` | Surface reserves `format` and `yes`. Use distinct capability fields (e.g. `video_format`) and thin host Click commands for affected argv. Retain existing checks, prompts and skip-confirmation semantics. Never map `--yes` to approval for unrelated actions. |
-| `make/run/edit/import --dry-run` | Host commands dispatch dedicated preview capabilities using the same planner as actual execution. The Surface currently calls `Executor.validate()`. Core already invokes `Module.preview()` when present, but Surface's preflight renderer does not emit `predicted_changes` or ReachReel's preview JSON, and Core preview failure is advisory. Do not use generic preflight as the compatibility path. |
-| `contract --json` | Keep schema version, workflow argv examples and command details. Before removing argparse, project generated command metadata plus explicit descriptors for legacy host exceptions and workflow topology. Compare to the frozen v1 fixture; expose any separate machine schema independently in a later change. |
-
-Do not block the first migration on an upstream API change. If the same compatibility gap recurs, propose a public Surface customization (for instance, rebinding built-in flags or a host-rendered preflight result), with upstream fixtures and default-behavior parity. It can replace host glue only after a released wheel passes the same compatibility tests. Do not weaken path or consent checks to use generated flags.
-
-## 5. Execution sequence and release gates
-
-Land one reviewable PR per row at minimum. Each PR description records the old path, the new path, commands run, and artifact/contract comparison. Prioritize real footage quality regressions over framework adoption. No PR should change a prompt, model, QA threshold or render preset as part of the framework migration.
-
-| PR / dependency | Implementation work and touchpoints | Merge or stop criterion |
+| Area | Clean 0.35 / Kit 0.3 convention | Why it is better |
 |---|---|---|
-| **M0 — baseline and dependency probe**, none | Freeze baseline commit and the current root and command contracts (including `contract --json`) in `tests/fixtures/` with only documented volatile fields normalized. Extend `tests/unit/test_cli_json_status.py`, `test_studio_server.py`, `test_cut_confirmation.py`, `test_resume.py` and FFmpeg smoke coverage where missing. Record old workdir artifacts, first-run and resume behavior on a supported Mac. Inspect a candidate pair from `../../apstack/apcore/python` and `../../apstack/apcore-surfaces/python`; exercise import, positional argument, alias, hooks and clean shutdown in an isolated environment. | Baseline passes; record wheel versions/source revision, supported Python versions, and public-index resolution. Local source wheels can unblock experiments, not an installable default. If API or parity probes fail, fix the gap before selecting a release pair. |
-| **M1 — read-only vertical slice**, M0 | Extract `status` and diagnostic report logic from `pipeline/orchestrator.py`, leaving existing callers working. Add registry and typed capability adapters; attach generated `status` and `doctor` to an embedded candidate CLI. Keep diagnostic options and checks intact. Add the tested pair to the CI candidate environment without enabling the candidate path for users; the model-free CI job uses `--no-deps` and must explicitly install that pair. Compare direct calls, candidate CLI and shipped CLI in a subprocess from a different working directory, in both UI languages and with injected probe failures. | R1/R2 for both commands, including output, exit behavior and startup/import cost. No default dispatch change required. A missing workdir must not be created. |
-| **M2 — stages and disk parity**, M1 | Add production stage adapters around existing stage methods. Move stage bodies only where a test establishes the seam; reuse existing `Pipeline.run`, path helpers, `stage_inputs.py` and QA. Migrate stages first; then make `make` and `run` use the same application services, including persisted config and batch retry. | Old and new runs on separate fixture copies produce equivalent manifests, revisions, scripts, timings, captions and QA checks. After a script edit, cache keys and the set of rerun stages match baseline. Do not proceed if an unchanged old job gets rebuilt. |
-| **M3 — CLI command coverage and compatibility**, M2 | Migrate catalog, delivery, evidence and edit commands; implement compatibility adapters for format/confirmation, all four previews and the v1 contract. Register remaining local utility commands on the same Click root. Keep the candidate and old CLI selectable explicitly in tests until M5, never as per-error fallback. | R2–R5 across every command group, including stale cut rejection, refusal at confirmation, missing inputs, and previews without writes. Every legacy command is mapped to a generated command or a documented thin host command. |
-| **M4 — Studio integration**, M2 for worker smoke, M3 for full cutover | Change `server/runner.py` stage dispatch to use the registered capability in an isolated worker; adapt `server/app.py` routes to the same operations where CLI coverage exists. Keep existing worker concurrency, event replay, auth and response shapes. Verify live progress and cancellation; close the runtime at worker teardown. | R6 with real subprocess smoke: queued and active cancel, duplicate enqueue, lock contention, retry after restart. CLI vs Studio on identical job fixtures produce the same artifact state for equivalent stage sequences. Keep worker isolation if progress or cancellation parity is not proven. |
-| **M5 — default cutover and cleanup**, M3 + M4 | Add `apcore` and `apcore-surfaces[cli]` to default runtime dependencies with an install-tested compatible pair; update `uv.lock`, preserve the executable, and switch `python -m reachreel` as well. Remove the old parse/dispatch path and temporary selectors only after parity review. Update the dependency-direction rule in `AGENTS.md` and both language versions of impacted engineering/user docs; update both changelogs for user-visible changes. | R1–R7 pass from a public-index-resolvable wheel on supported Apple Silicon/Python combinations. No old parser, duplicate dispatcher, hidden dependency, or new data migration. Approve by maintainer review of evidence, not line-count reduction. |
+| **Output formatting** | Native `apcore_kit.cli` `--format text\|json\|table\|yaml\|jsonl` + `--fields` (plugin `HumanRenderer` is the default `text` output across TTY and pipes; explicit `--format json` or `--fields` outputs structured data) | Consistent machine output across every plugin; zero ad-hoc `--json` branches. |
+| **Container format flag** | `--video-format mp4\|mov` (on `export` and `pick`) | Eliminates collision with Kit's reserved `--format`; both commands are 100% natively generated. |
+| **Output file path flag** | `--output-path` (field `output_path: str \| None` on `licenses`) | Avoids `schema_parser.py`'s `*_file` → `click.Path(exists=True)` rule that rejects non-existent destination files. |
+| **Approval / confirmation** | Native `-y / --yes` wired to `CliApprovalHandler` + `requires_approval` / `destructive` annotations | Replaces custom `input()` prompts and removes collision with reserved `yes`. |
+| **Business previews vs. preflight** | Dedicated `plan`, `batch-plan`, and `suggest-cuts` commands (`readonly=True`); reserve `--dry-run` for `apcore` preflight (`Executor.validate()`) | Crystal-clear separation between schema/governance preflight and ReachReel's probe/cache execution plan. |
+| **Boolean toggles** | Positive-named Pydantic `bool \| None` fields (`--bgm/--no-bgm`, `--oral-polish/--no-oral-polish`, `--speech/--no-speech`, `--enabled/--no-enabled`) | Matches `schema_to_click_options` native `--flag/--no-flag` pairs with zero double-negatives. |
+| **Repeatable & structured inputs** | Repeated scalar arrays (`--join-clip "clip.mp4:0-5"`, `--segment-audio "1=/path/a.wav"`) and JSON/`@file` objects (`--join-details`) | Natively parsed by `apcore_kit.cli.schema_parser` (`multiple=True`, `VALUE\|JSON`, `JSON\|@FILE`). |
+| **Global options** | Root Click group options: `reachreel [--language zh\|en] [--ui-language en\|zh\|zh-CN] [--content-language zh\|en] [--voice-language TAG] [--config FILE] [--verbose \| -q] [--cache-dir DIR] [--no-cache] <command> ...` | Standard Click model; eliminates 200 lines of dual-position flag hacks. |
+| **Machine discovery** | `reachreel inspect list\|describe\|validate` backed by `apcore_kit.cli.discovery` + `SchemaExporter` | Replaces 169-line `argparse` reflection in `cli/contract.py` with canonical JSON Schema, tags, and examples. |
 
-Review order: M0 and M1 are the first implementation tickets. M2 extraction is not a prerequisite for the diagnostics slice. M4 may start against stable M2 stage contracts, but cannot ship before the M3/M4 acceptance checks. Defer optional `apcore-surfaces[mcp]`, A2A and new workflows to separately scoped work after M5.
+### 4.2 Root CLI assembly (`cli/root.py`)
 
-### Verification commands and evidence
+We do **not** mount `create_cli()` wholesale because even with `host_config=False, apcli=False`, `create_cli()` adds unauthenticated ACL assertion flags (`--identity-id`, `--identity-type`, `--role`, `--all-options`, `--log-level`) to root `--help`. Instead, `cli/root.py` subclasses `apcore_kit.cli.cli.GroupedModuleGroup` as `ReachReelGroup`:
 
-Run repository gates on each implementation PR:
+1. Pre-scans `--config` and `--ui-language` before instantiating commands so all descriptions and help strings render via `i18n.t()`.
+2. Passes `registry=runtime.registry`, `executor=runtime.executor`, `host_config=False`, `print_result=False`, `exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])`, plus `on_result` / `on_error` / `exit_codes` hooks directly to `GroupedModuleGroup`.
+3. In `get_command()`, strips only `--sandbox` and `--approval-token` (inapplicable to local ReachReel) while retaining `--format`, `--fields`, `--input`, `--yes`, `--dry-run`, and `--trace`.
+4. Stores root global options in `CliHostContext` (`click.Context.obj`) and forwards them through `Context.data` (never injecting undeclared keys into `extra_input`).
+5. In `on_result(result, module_id)`: when `--format` is omitted (without `--fields`) or set to `text` and `module_id` has a registered `HumanRenderer`, invokes the plugin renderer (honoring any returned exit code such as QA `summary.exit_code`); otherwise delegates to `apcore_kit.cli.format_exec_result()`.
+6. Registers `inspect` (`list`, `describe`, `validate`) and the 4 local-OS host commands (`studio`, `config`, `cache`, `voices`) on the same root group.
+
+**Result:** adding a new feature plugin to `BUILTIN_PLUGINS` requires **zero changes** to `cli/root.py` or `capabilities/worker.py`.
+
+### 4.3 Built-in feature plugin catalog
+
+All capability input models inherit `ReachReelInput(BaseModel)` with `model_config = ConfigDict(extra="forbid")`. Path fields are `str` (or `str | None`) at the schema boundary and validated by `pipeline/context.py`.
+
+| Plugin (`capabilities/features/`) | CLI command (`display.cli`) | Capability ID | `ModuleAnnotations` | Positionals (`x-cli-positional`) & key I/O |
+|---|---|---|---|---|
+| `diagnostics` (`reachreel.diagnostics`) | `status` | `reel.job.status` | `readonly=True, idempotent=True, open_world=False` | `1: workdir`. Returns stage states, artifacts, staleness, pending stages, next step. |
+| | `doctor` | `reel.diagnostics.doctor` | `readonly=True, idempotent=True, open_world=True` | Optional `voice`, `voice_engine`, `qwen3_model`, `voice_reference_audio`. Returns availability matrix. |
+| `stages` (`reachreel.stages`) | `analyze` | `reel.stage.analyze` | `readonly=False, open_world=True` | `1: source` (video or workdir); `workspace`, `refresh`, `suggest_cuts`, vision & language overrides. |
+| | `script` | `reel.stage.script` | `readonly=False, open_world=True` | `1: workdir`; `llm_model`, `narration_preset`, `narration_style`, `oral_polish`, `video_context`, `narration_amount`, vision overrides. |
+| | `voiceover` | `reel.stage.voiceover` | `readonly=False, open_world=False` | `1: workdir`; `voice`, `voice_engine`, `voice_speed`, `voice_instructions`, advanced TTS options. |
+| | `subtitle` | `reel.stage.subtitle` | `readonly=False, open_world=False` | `1: workdir`; `subtitle_timing` (`speech\|segments`), `subtitle_model`, layout & style options. |
+| | `mix` | `reel.stage.mix` | `readonly=False, open_world=False` | `1: workdir`; `bgm` (`bool \| None`), `background_music`, `background_music_dir`, ducking & loudness options. |
+| | `render` | `reel.stage.render` | `readonly=False, open_world=False` | `1: workdir`; `subtitle_mode` (`always-on\|selectable`), `height`, `fps`, `quality`, subtitle layout options. |
+| | `check-video` | `reel.stage.check_video` | `readonly=False, idempotent=True, open_world=False` | `1: workdir`; `fail_on_warning`. Writes `qa.json` & attaches to manifest; renderer returns `summary.exit_code`. |
+| `production` (`reachreel.production`) | `make` | `reel.job.make` | `readonly=False, open_world=True` | `1: source` (video / saved job / selection JSON / footage folder); `workspace`, `only`, `review_script`, `prepare_post`, `rebuild`, `redo_scenes_and_script`, `skip_video_check`, `fail_on_warning`, stage overrides. |
+| | `plan` | `reel.job.plan` | `readonly=True, idempotent=True, open_world=False` | `1: source`; computes execution plan without calling models or writing disk. |
+| | `run` | `reel.batch.run` | `readonly=False, open_world=True` | `1: source_dir`; `workspace`, `basic`, `theme`, `preset`, `top`, `auto_join`, `join_clips: list[str]`, `join_details: list[JoinDetailInput]`, `edit_only`, `preview_joins`, `join_audio_fade`, script/voice options. |
+| | `batch-plan` | `reel.batch.plan` | `readonly=True, idempotent=True, open_world=False` | `1: source_dir`; preview-only batch/join plan with zero writes. |
+| `catalog` (`reachreel.catalog`) | `scan` | `reel.catalog.scan` | `readonly=False, open_world=True` | `1: source_dir`; `workspace`, `basic`, `include_live_photos`, `long_clip_split_seconds`, `vision_model`, `refresh`. |
+| | `pick` | `reel.catalog.pick` | `readonly=False, open_world=True` | `1: catalog_dir`; `theme`, `preset`, `quality`, `exclude_flags: list[str]`, `best_per_group`, `orientation`, `no_people`, `speech: bool \| None`, `top`, `rerank`, `name`, `source_root`, `handoff_mode` (`none\|symlink\|copy`), `handoff_dir`, `export_for_editing`, `video_format` (`mp4\|mov`). |
+| `delivery` (`reachreel.delivery`) | `prepare-post` | `reel.delivery.prepare_post` | `readonly=False, open_world=True` | `1: workdir`; `ollama_url`, `llm_model`, `video_context`. |
+| | `export` | `reel.delivery.export` | `readonly=False, open_world=False` | `1: workdir`; `video_format` (`mp4\|mov`), `split_narration`, `fps`, `output_dir`, `overwrite`. |
+| | `evidence` | `reel.job.evidence` | `readonly=False, open_world=False` | `1: workdir`; `mode` (`scene\|cut\|rendered_cuts`), `scene`, `cut_suggestions_path`, `cut_id`. Writes evidence frames/index (not `readonly`). |
+| | `licenses` | `reel.job.licenses` | `readonly=False, open_world=False` | `1: workdir`; `output_path: str \| None`. Writes `licenses.md`. |
+| `editing` (`reachreel.editing`) | `edit` | `reel.job.edit` | `readonly=False, open_world=False` | `1: workdir`; `segment_id`, `text`, `voice`, `voice_instructions`, `voice_speed`, `segment_start`, `voice_volume_db`, `enabled: bool \| None`, `use_generated_voiceover`, `remove_ranges`, `keep_ranges`, `reset_cuts`, `trim_black_edges`, `cut_suggestions_path`, `accept_cuts: list[str]`, `update_video`, `preview_only: bool = False`. |
+| | `suggest-cuts` | `reel.job.suggest_cuts` | `readonly=True, open_world=False` | `1: workdir`. Read-only cut suggestion report (`cut_suggestions`, `cut_preview_version`, `seconds_saved`, `narration_timing`). |
+| | `import` | `reel.job.import_artifacts` | `readonly=False, open_world=False` | `1: workdir`; `script_path`, `subtitles_path`, `narration_audio_path`, `segment_audio: list[str]`, `background_music_path`, `cut_list_path`, `timeline_path`, `update_video`, `preview_only: bool = False`. |
+| | `undo` | `reel.job.undo` | `readonly=False, open_world=False` | `1: workdir`; `update_video`, `subtitle_timing`, `skip_video_check`, `fail_on_warning`, `preview_only: bool = False`. Shared by CLI `reachreel undo <workdir>` and Studio `POST /api/jobs/{id}/undo`. |
+| | *(hidden via `ExposureFilter`)* | `reel.internal.audition_segment` | `readonly=False, open_world=False, discoverable=False` | `workdir`, `segment_id`, `force`. Used by Studio `POST /api/jobs/{id}/segments/{seg_id}/audition`. |
+| **Local host utilities** | `studio`, `config`, `cache`, `voices`, `inspect` | *(host Click commands)* | — | Local server launch, `$EDITOR` editing, local cache cleanup, `afplay` voice audition, and `apcore` discovery (`list`/`describe`/`validate`). |
+
+### 4.4 Contributor guide & automated plugin conformance gate
+
+To add a new feature (for example `cover`), a contributor follows four repeatable steps without editing `cli/root.py`, `cli/main.py`, or `capabilities/worker.py`:
+
+1. Place pure, `apcore`-free business logic in `src/reachreel/pipeline/<feature>_service.py` (or a new engine provider in `engines/`).
+2. Create `src/reachreel/capabilities/features/<feature>/` containing `__init__.py` (exporting `plugin: FeaturePlugin`), `schemas.py`, `modules.py`, and optional `renderers.py`.
+3. Add the plugin to `BUILTIN_PLUGINS` in `src/reachreel/capabilities/plugins.py` (1 line).
+4. Add unit tests for the service and capability; the shared CI conformance suite (`tests/unit/test_plugin_conformance.py`) automatically enforces all five contracts on every registered plugin:
+   - **Naming & uniqueness:** unique `plugin.id`, capability IDs matching `reel.<domain>.<action>` (or `reel.internal.<action>`), and non-colliding CLI `display.cli` `(group, alias)` pairs.
+   - **Schema hygiene:** every input model sets `ConfigDict(extra="forbid")`, uses none of Kit's 15 reserved CLI property names (`format`, `yes`, `dry_run`, `input`, `fields`, `trace`, `stream`, `sandbox`, `strategy`, `all_options`, `large_input`, `max_input_bytes`, `max-input-bytes`, `approval_timeout`, `approval_token`), and never names an output-destination field `*_file`.
+   - **Metadata completeness:** non-empty `description`, explicit `ModuleAnnotations`, `tags` containing `plugin:<name>`, and at least one `ModuleExample`.
+   - **Cold-start purity:** calling `create_runtime()` must not import heavy ML/media modules (`mlx_audio`, `mlx_whisper`, `cv2`, `misaki`).
+   - **Acyclic layers:** `apdev check-imports` passes with zero cross-plugin cycles and zero upward imports from `pipeline/` or lower layers.
+
+### 4.5 Domain error taxonomy (`capabilities/errors.py`)
+
+Register ReachReel error codes in `ErrorCodeRegistry` so every failure carries a machine code, localized human message, `suggestion`, `ai_guidance`, `retryable`, and `user_fixable`. Both `apcore_kit.cli.module_errors` and `server/app.py` consume the exact same codes:
+
+| Error code | Meaning | Retryable | CLI exit code | Studio HTTP status |
+|---|---|---|---|---|
+| `REEL_INVALID_ARGUMENT` | Invalid timestamp/range, `--only` value, or conflicting options | `False` | `2` | `400` |
+| `REEL_CONFIG_MISSING` | Explicit `--config` path does not exist | `False` | `2` | `400` |
+| `REEL_WORKDIR_NOT_FOUND` | Workdir missing or lacks `manifest.json`/`scenes.json` source record | `False` | `2` | `404` |
+| `REEL_SOURCE_NOT_FOUND` | Source video or footage folder missing | `False` | `2` | `404` |
+| `REEL_PATH_ESCAPE` | Symlink escape or traversal outside authorized root/workdir | `False` | `2` | `400` |
+| `REEL_OUTPUT_UNWRITABLE` | Destination directory or parent is not writable | `False` | `2` | `400` |
+| `REEL_WORKDIR_BUSY` | Another writer holds `fcntl.flock` on workdir | `True` | `1` | `409` |
+| `REEL_STALE_CUT_REVISION` | Accepted cut preview no longer matches current workdir revisions | `False` | `1` | `409` |
+| `REEL_MISSING_STAGE_INPUT` | Upstream artifact missing; `suggestion` carries next runnable command | `False` | `1` | `400` |
+| `REEL_PREREQUISITE_MISSING` | Ollama unreachable, model missing, or FFmpeg/engine unavailable | `True` | `1` | `503` |
+| `REEL_STAGE_FAILED` | FFmpeg/VLM/TTS/render execution error (includes sanitized stderr tail) | `False` | `1` | `500` |
+
+## 5. Studio HTTP and isolated worker architecture
+
+### 5.1 Route wiring (`server/app.py`)
+
+Each `StudioState` owns one `ReachReelRuntime(include_internal=True)` (closed in `serve_studio()` `finally:`). Keep `ThreadingHTTPServer`, token authentication, static UI serving, `_is_allowed_preview_path`, Range streaming, and SSE replay intact, while eliminating duplicate `Pipeline` wiring:
+
+- `GET /api/doctor` → `runtime.call("reel.diagnostics.doctor", ...)`
+- `GET /api/jobs` & `GET /api/jobs/{id}` → `runtime.call("reel.job.status", {"workdir": ...})`
+- `PATCH /api/jobs/{id}/segments/{seg_id}` → `runtime.call("reel.job.edit", ...)`
+- `POST /api/jobs/{id}/undo` → `runtime.call("reel.job.undo", ...)`
+- `POST /api/jobs/{id}/import` → `runtime.call("reel.job.import_artifacts", ...)`
+- `POST /api/jobs/{id}/export` → `runtime.call("reel.delivery.export", ...)`
+- `POST /api/jobs/{id}/segments/{seg_id}/audition` → `runtime.call("reel.internal.audition_segment", ...)`
+- `POST /api/jobs/{id}/stages` → `runner.enqueue(...)` → isolated capability worker
+- `POST /api/jobs/{id}/cancel` → `runner.cancel(job_id)`
+
+HTTP routes never accept arbitrary `capability_id` values or unrestricted paths from the browser; `StudioState.resolve_job(job_id)` remains the sole authorization boundary.
+
+### 5.2 Isolated capability worker (`capabilities/worker.py` + `server/runner.py`)
+
+`JobRunner` keeps its single-worker serial queue and OS subprocess boundary (required for MLX/Ollama/FFmpeg memory and crash isolation):
+
+1. `JobRunner` maps each stage (`vlm`→`reel.stage.analyze`, `script`→`reel.stage.script`, `tts`→`reel.stage.voiceover`, `subtitles`→`reel.stage.subtitle`, `mix`→`reel.stage.mix`, `render`→`reel.stage.render`, `qa`→`reel.stage.check_video`) to `[sys.executable, "-m", "reachreel.capabilities.worker"]`.
+2. `JobRunner` sends one JSON request payload over `stdin` and closes `stdin`:
+   ```json
+   {
+     "capability_id": "reel.stage.voiceover",
+     "inputs": {"workdir": "/abs/path/to/job"},
+     "host_context": {"config_path": "/abs/path/config.toml", "ui_language": "en"}
+   }
+   ```
+3. `worker.py` configures unbuffered logging, initializes `create_runtime(include_internal=True)`, binds `ProgressReporter` to logging, executes `runtime.call(capability_id, inputs, context=ctx)`, emits a terminal JSON marker line on failure/success, calls `runtime.close()`, and exits with the canonical exit code (preserving QA `--fail-on-warning` nonzero exit codes). Any newly added feature plugin in `BUILTIN_PLUGINS` is immediately dispatchable by `worker.py` without editing it.
+4. On cancellation, `JobRunner._terminate_proc()` sends `os.killpg(proc.pid, signal.SIGTERM)`, waits up to 5 s, and escalates to `os.killpg(proc.pid, signal.SIGKILL)` so no orphaned FFmpeg or MLX worker continues mutating the workdir.
+5. Existing `events.jsonl` event stream (`job_queued`, `job_start`, `stage_start`, `log`, `stage_end`, `job_end`, `heartbeat`) and state invariants (`queued -> running -> done | failed | canceled`, `queued -> canceled`) remain unchanged.
+
+## 6. Implementation roadmap (4 clean phases)
+
+No parallel dual CLI, no legacy `argparse` compatibility layer, and no prompt/model/QA threshold changes during the refactor. Each phase lands as a clean, testable PR:
+
+| Phase | Scope and concrete deliverables | Files added / updated | Verification gate |
+|---|---|---|---|
+| **Phase 1: Core runtime, plugin host & service extraction** | 1. Add `apcore-kit[cli]>=0.3.1,<0.4` to `pyproject.toml` (`uv.lock` pinned to `apcore==0.35.0`, `apcore-kit==0.3.1`) and to `.github/workflows/ci.yml` lightweight test deps.<br>2. Extract `argparse`-free application services from `orchestrator.py` and `cli/main.py`: `pipeline/context.py`, `pipeline/diagnostics.py`, `pipeline/edit_service.py`, `pipeline/production_service.py`, `pipeline/delivery_service.py`.<br>3. Create `capabilities/{__init__,plugin,plugins,runtime,errors,schemas}.py` and the reference plugin `capabilities/features/diagnostics/{__init__,schemas,modules,renderers}.py` with `ExecutorSettings(default_timeout_ms=0, global_timeout_ms=0)`.<br>4. Add `tests/unit/test_plugin_conformance.py` and `tests/unit/test_capabilities_runtime.py` (covering zero-timeout >35 s simulated stage, cold-start purity, and clean `runtime.close()`). | `pyproject.toml` · `uv.lock` · `.github/workflows/ci.yml`<br>`src/reachreel/pipeline/{context,diagnostics,edit_service,production_service,delivery_service,orchestrator}.py`<br>`src/reachreel/capabilities/{__init__,plugin,plugins,runtime,errors,schemas}.py`<br>`src/reachreel/capabilities/features/diagnostics/`<br>`tests/unit/test_{capabilities_runtime,plugin_conformance}.py` | `ruff`, `unittest`, `apdev check-chars`, `apdev check-imports` green; plugin conformance passes; direct `runtime.call("reel.job.status", ...)` & `reel.diagnostics.doctor` pass in `en` & `zh-CN`; zero-timeout test passes. |
+| **Phase 2: All feature plugins & native Click CLI cutover** | 1. Implement the remaining 5 feature plugins under `capabilities/features/{stages,production,catalog,delivery,editing}/` and register them in `BUILTIN_PLUGINS`.<br>2. Build `cli/{root,local_commands}.py` backed by `GroupedModuleGroup` + `ExposureFilter` + `CliApprovalHandler` + `inspect` (`list`/`describe`/`validate`) + local utilities (`studio`, `config`, `cache`, `voices`).<br>3. Replace `cli/main.py` and delete `argparse` + `cli/contract.py` cleanly.<br>4. Update CLI unit & model-free integration tests (`say` + `segments` + FFmpeg) to the clean CLI surface; verify `--format json`, `--fields`, `--input`, `plan`, `suggest-cuts`, `undo`, `check-video --fail-on-warning`, and negative path/symlink/lock cases. | `src/reachreel/capabilities/features/{stages,production,catalog,delivery,editing}/`<br>`src/reachreel/cli/{main,root,local_commands}.py`<br>*(delete `src/reachreel/cli/contract.py`)*<br>`tests/unit/` · `tests/integration/` | Full unit, conformance, and FFmpeg integration suites pass; `reachreel` and `python -m reachreel` both work; zero `argparse` imports in `src/reachreel/`; cold-start `--help` / `status` benchmarked (< 100 ms target overhead). |
+| **Phase 3: Studio HTTP & isolated worker cutover** | 1. Implement `capabilities/worker.py` (JSON stdin request, unbuffered progress logging, clean `runtime.close()`).<br>2. Switch `server/runner.py` to spawn `python -m reachreel.capabilities.worker` with bounded `SIGTERM` → `SIGKILL` process-group cancel.<br>3. Migrate all `server/app.py` routes to `ReachReelRuntime(include_internal=True)` and unified `REEL_*` → HTTP status mapping.<br>4. Expand `tests/unit/test_studio_server.py` to cover real subprocess queued/active cancel, duplicate enqueue, `flock` contention, and restart recovery. | `src/reachreel/capabilities/worker.py`<br>`src/reachreel/server/{app,runner}.py`<br>`tests/unit/test_studio_server.py` | Studio HTTP/SSE contracts pass; CLI and Studio produce identical disk artifacts for equivalent stage runs; cancellation leaves no orphan writer. |
+| **Phase 4: Cleanup, docs sync, packaging & release smoke** | 1. Update `AGENTS.md` dependency direction rule and plugin contribution guidelines.<br>2. Update bilingual `USER_GUIDE.md`, `DEVELOPMENT.md`, `ROADMAP.md`, `README*.md`, and `CHANGELOG*.md` for the clean CLI flags (`--format json`, `--video-format`, `--output-path`, `plan`, `suggest-cuts`, `undo`, `inspect`).<br>3. Run `uv build` and install the wheel in clean Python 3.11 & 3.12 venvs outside the repo.<br>4. Run offline Apple Silicon real-footage smoke (portrait Chinese + landscape English: analyze → review → 1-line edit → resume → QA) and verify `apcore_kit.mcp` schema export compatibility (smoke only, not enabled by default). | `AGENTS.md`<br>`README*.md` · `CHANGELOG*.md`<br>`docs/{en,zh-CN}/{USER_GUIDE,DEVELOPMENT,ROADMAP,CAPABILITY_RUNTIME}.md` | All CI gates (`ruff`, `unittest`, `check_config_docs`, `check_changelog`, `apdev check-chars`, `apdev check-imports`, `uv build`) pass; clean wheel install & offline smoke green. |
+
+### 6.1 Standard verification commands
+
+Run on every PR:
 
 ```bash
 uvx ruff check src/reachreel tests scripts
@@ -129,30 +446,25 @@ python3 scripts/check_changelog.py
 .venv/bin/apdev check-imports
 ```
 
-For M0/M5, test the local-source pair separately from the released pair. The sibling checkout inspected for this design declares `apcore==0.34.1` and `apcore-surfaces==0.1.0`, with Surfaces pinning that Core version. The exact pair with the `cli` extra installed from PyPI and both public CLI builders imported in an isolated Python 3.12.16 environment during drafting. A standalone module also passed probes for alias resolution, a positional path containing a space, the result hook and rejection of generic `--dry-run` after filtering. This verifies the adapter seam, not ReachReel integration or a mandatory release pin. Verify a selected pair in a fresh environment with `uv venv --python 3.12`, `uv pip install` for the pair (including the `cli` extra), then `uv build` and a clean wheel install with dependencies. Repeat on each supported Python version used for the release. Record resolver output and verify the wheel includes `reachreel` and no checkout-relative dependency. Use a fresh environment outside the repository to invoke both entry points.
-
-Start M0 from the repository root with a contract capture and a public-index probe (substitute the candidate pair under review if needed):
+Verify the `apcore==0.35.0` + `apcore-kit[cli]==0.3.1` runtime pair cleanly in Phase 1 (using local wheels during development or PyPI before release):
 
 ```bash
 probe_dir=$(mktemp -d)
-.venv/bin/reachreel --ui-language en contract --json > "$probe_dir/contract-en.json"
-.venv/bin/reachreel --ui-language zh-CN contract --json > "$probe_dir/contract-zh-CN.json"
-uv venv --python 3.12 "$probe_dir/venv"
-uv --no-config pip install --python "$probe_dir/venv/bin/python" --index-url https://pypi.org/simple \
-  'apcore==0.34.1' 'apcore-surfaces[cli]==0.1.0'
-"$probe_dir/venv/bin/python" -c 'from apcore import APCore; from apcore_surfaces.cli import build_module_command, create_cli'
+for py in 3.11 3.12; do
+  uv venv --python "$py" "$probe_dir/venv-$py"
+  uv --no-config pip install --python "$probe_dir/venv-$py/bin/python" \
+    'apcore==0.35.0' 'apcore-kit[cli]==0.3.1'
+  "$probe_dir/venv-$py/bin/python" -c '
+from apcore_kit.core import APCore, APCoreOptions, ExecutorSettings, ModuleAnnotations, Registry
+from apcore_kit.core.decorator import module
+from apcore_kit.cli import build_module_command, CliApprovalHandler, ExposureFilter, ModuleErrorContext
+from apcore_kit.cli.cli import GroupedModuleGroup
+client = APCore.local(APCoreOptions(
+    registry=Registry(),
+    settings=ExecutorSettings(default_timeout_ms=0, global_timeout_ms=0),
+))
+client.executor.close()
+print("probe ok")
+'
+done
 ```
-
-Capture command-specific contracts as well: root `contract --json` does not enumerate each command's full arguments. Measure `--help` and `status` in ten fresh processes per build on the same machine with no model loads; record median and maximum and investigate a median increase over 100 ms before M5. For media integration, use the opt-in `REACHREEL_INTEGRATION=1` lane in CI and add the required parity tests there.
-
-Minimum verification matrix:
-
-- **Deterministic CI:** generated fixture with `say`, segment subtitle timing, FFmpeg; CLI and Studio contract tests, no live models required. Compare exit codes and JSON keys/values, plus normalized SRT, source/evidence revisions, cache inputs and QA check results. Compare output media by streams, timing and checks rather than bytes. Do not normalize semantic changes.
-- **Release smoke on supported Apple Silicon:** local full analysis, script review, one-line edit, resume and final QA on portrait Chinese and landscape English footage, with models prepared before disconnecting network. Record model/tool versions, cold and resume elapsed time, executed stages and QA results. Use each fixture's baseline settings; do not make acceptance pass by loosening thresholds. A model-dependent test is not added to default CI.
-- **Negative cases:** non-ASCII/space paths, symlink escape and wrong workdir, rejected output confirmation, stale cut preview, missing model or FFmpeg (injected), concurrent writer, canceled job, and stale/failed QA. Snapshot directory trees before/after negative and preview paths to demonstrate that no unauthorized write occurred. Keep temporary test media outside repo data defaults.
-
-### Cutover and rollback
-
-Maintain a known-good build for the migration, and evaluate candidate/legacy on separate copies of workdirs. Before any general release, verify both directions: candidate resumes an old job, then the preceding build can read a job continued by the candidate. If a parity, dependency, cancellation, or privacy gate fails, stop cutover or ship a revert of the affected code and dependency changes; do not add a hidden schema migration to get unstuck. Users can reinstall the preceding build without deleting jobs or caches. Never fall back automatically after execution has started.
-
-Close the milestone only when the local review-and-rerun workflow passes the release smoke and both clients use the same capability composition. Further context sourcing, long-form analysis and export should be prioritized on user evidence, not on how many modules can be registered.

@@ -61,9 +61,9 @@ Field notes:
 - Leave `generation` untouched when editing `segments`; ReachReel compares `generation.segments_key` against the current `segments` hash to detect manual edits and preserve them on resume.
 - `content_language` must match the effective script language (default `"zh"`). When changing the language of a manually edited script, run `reachreel script <workdir> --content-language <lang>` to generate a new script.
 
-## CLI `--json` contracts
+## CLI `--format json` contracts
 
-### `reachreel status <workdir> --json`
+### `reachreel status <workdir> --format json`
 
 ```json
 {
@@ -114,7 +114,7 @@ Field notes:
 }
 ```
 
-### `reachreel make <video> ... --dry-run --json`
+### `reachreel plan <video> ... --format json`
 
 Returns the planned execution without calling models or creating files:
 - `dry_run`: `true`
@@ -126,13 +126,13 @@ Returns the planned execution without calling models or creating files:
 - `qa`: `enabled`, `strict`
 - `stages`: list of `{stage, action ("run"|"skip"), label, note}`
 
-### `reachreel make <video> ... --json`
+### `reachreel make <video> ... --format json`
 
 Returns a summary after execution (exit code `0` on success, `1` on runtime error or QA failure / strict QA warning):
 - On success or QA completion: `ok`, `exit_code`, `dry_run: false`, `workdir`, `video`, `output`, `stages_executed`, `review_script`, `burned_subtitles`, `artifacts`, `quality_flags`, `qa` (full QA report with `exit_code`, or `null`), `next_stage`, `next_command`.
-- On runtime error: `ok: false`, `exit_code: 1`, `dry_run`, `workdir`, `video`, `error`.
+- On runtime error: structured error payload (`error: true`, `code`, `message`, `exit_code`, `retryable`, `user_fixable`).
 
-### `reachreel doctor --json` and `reachreel check-video <workdir> --json`
+### `reachreel doctor --format json` and `reachreel check-video <workdir> --format json`
 
-- `doctor --json`: `{ok: bool, checks: [{id, label, value, status, required, ok}]}`. Exit `0` when all required checks pass, `1` otherwise.
-- `check-video --json`: `{workdir, output, summary: {pass, warn, fail}, thresholds, checks: [{id, status, message, details}]}`. Exit `0` on pass (or warn without `--fail-on-warning`), `1` on fail (or warn with `--fail-on-warning`).
+- `doctor --format json`: `{ok: bool, checks: [{id, label, value, status, required, ok}]}`. Exit `0` when all required checks pass, `1` otherwise.
+- `check-video --format json`: `{workdir, output, summary: {pass, warn, fail}, thresholds, checks: [{id, status, message, details}]}`. Exit `0` on pass (or warn without `--fail-on-warning`), `1` on fail (or warn with `--fail-on-warning`).
