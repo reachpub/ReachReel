@@ -126,4 +126,4 @@ All of these must pass, and the results belong in the pull request:
 - Mixed-language narration inside one project.
 - Per-segment language switching.
 - Automatic language detection from the footage.
-- Voice cloning in any language.
+- Voice cloning in arbitrary languages (`indextts` / `qwen3` and local `voice-profile` cloning currently target validated Chinese and English voiceover paths).

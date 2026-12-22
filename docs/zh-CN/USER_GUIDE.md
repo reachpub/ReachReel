@@ -329,7 +329,33 @@ reachreel voices --voice-engine qwen3
 reachreel make video.mp4 --language zh --voice-engine qwen3 --voice Serena
 ```
 
-`say` 使用 macOS 自带的朗读工具，适合测试。模型选择和采样参数见[配音配置](CONFIGURATION.md#6-tts)。
+`say` 使用 macOS 自带的朗读工具，适合测试。如果要用自己的参考录音克隆声音或用文字设计新音色，见下一节[克隆声音与音色档案](#voice-profiles)。模型选择和采样参数见[配音配置](CONFIGURATION.md#6-tts)。
+
+<a name="voice-profiles"></a>
+
+### 克隆声音与音色档案
+
+ReachReel 支持将本地音色保存为可复用的音色档案，存放在 `data_root/voices/<name>/`（默认 `~/reach-workspace/reachreel/voices/`），支持两种创建方式：
+
+1. **从授权录音克隆**：传入 5–18 秒干净人声参考音频（`--audio-path`），自动裁剪首尾静音并做清晰度/响度母带处理。配合 `--transcribe` 可用本地 `mlx-whisper` 自动转写参考文本（Qwen3 Base 克隆会使用）。
+2. **用文字设计新音色**：通过 Qwen3-TTS VoiceDesign（`--design`）生成全新的主播参考音色并保存为档案。
+
+```bash
+# 从参考录音创建音色档案（默认绑定 indextts 零样本克隆引擎）
+reachreel voice-profile create my-host --audio-path /path/to/clean_voice.wav --transcribe
+
+# 用文字描述设计新音色
+reachreel voice-profile create travel-host --design "Warm, clear Mandarin male narrator in his 30s, natural storytelling pace"
+
+# 查看、检查和删除本地音色档案
+reachreel voice-profile list
+reachreel voice-profile show my-host
+reachreel voice-profile delete my-host
+```
+
+创建好后，在制作或重配音时传入 `--voice-profile my-host` 即可沿用该音色及其默认引擎与清晰度预设。`reachreel voices` 只浏览/试听内置音色（`kokoro`、`qwen3`）；本地克隆或设计的音色请用 `reachreel voice-profile list` 查看。
+
+> 请仅使用自己拥有或已获明确授权的参考录音。
 
 <a name="adjust-voiceover"></a>
 
@@ -354,7 +380,9 @@ reachreel voiceover output/my-job --voice-engine qwen3 --voice-instructions "Cal
 reachreel make output/my-job
 ```
 
-要调音高、音量，或用录音作为参考音色，见[进阶配音设置](CONFIGURATION.md#advanced-voiceover)。
+要调音高、音量，或微调采样与参考音频参数，见[进阶配音设置](CONFIGURATION.md#advanced-voiceover)。
+
+用 `--voice-polish` 选择配音清晰度与 EQ 后期预设：可选 `raw`（不做处理，默认）、`crisp`、`crisp_magnetic`、`ultra_clear`。处理户外或旅行实拍原声时，可用 `--ambient-clean` 控制风噪清理：`off`（默认）、`auto` 或 `on`。
 
 ### 运行过程会发生什么
 
@@ -409,10 +437,14 @@ reachreel make <source> [options]
 | `--background-music-dir DIR` | `~/reach-workspace/reachreel/inputs/bgm` | 从指定目录选择背景音乐 |
 | `--background-music-fade-out SECONDS` | `2.0` | 背景音乐在结尾逐渐减小的秒数 |
 | `--no-bgm` | 关 | 成片不加背景音乐 |
-| `--voice NAME` | 跟随配音语言和引擎 | 选谁来念旁白。用 `reachreel voices` 列出音色，用 `reachreel voices --preview NAME` 试听 |
-| `--voice-engine ENGINE` | `kokoro` | 选择配音方式。`qwen3` 用于 Qwen3 音色，`say` 用于 macOS 测试 |
+| `--voice NAME` | 跟随配音语言和引擎 | 选谁来念旁白。内置音色用 `reachreel voices` 列出、`reachreel voices --preview NAME` 试听；本地克隆或设计的音色用 `--voice-profile` |
+| `--voice-profile NAME` | 空 | 使用保存在 `data_root/voices/<name>/` 的本地音色档案 |
+| `--voice-engine ENGINE` | `kokoro` | 选择配音方式：`kokoro`、`qwen3`、`indextts`（零样本声音克隆）或 `say`（macOS 测试） |
+| `--indextts-model NAME` | `mlx-community/IndexTTS-1.5` | IndexTTS MLX 零样本声音克隆模型 |
+| `--voice-polish PRESET` | `raw` | 配音清晰度与 EQ 后期预设：`raw`、`crisp`、`crisp_magnetic`、`ultra_clear` |
 | `--voice-speed X` | `1.0` | 基础语速。数值小一点读得更慢，大一点读得更快 |
 | `--voice-instructions TEXT` | 空 | 描述希望 Qwen3 怎么念。使用 VoiceDesign 时可描述想生成的音色 |
+| `--ambient-clean MODE` | `off` | 户外原声去风噪模式：`off`、`auto` 或 `on` |
 | `--vision-model NAME` | `qwen3-vl:8b-instruct` | 用哪个模型看画面 |
 | `--llm-model NAME` | `qwen3:30b-instruct` | 写稿模型 |
 | `--subtitle-model NAME` | `mlx-community/whisper-large-v3-turbo` | 生成字幕时间轴用的语音识别模型 |
@@ -421,7 +453,8 @@ reachreel make <source> [options]
 | `--vision-dedup X` | `4.0` | 和上一张太相像的图直接跳过（`0` 表示每张都看） |
 | `--shot-sensitivity X` | `0.32` | 镜头切分灵敏度；调小切得更碎，调大切得更少 |
 | `--narration-style TEXT` | 内置 | 旁白怎么讲，包括叙述视角、口吻和重点 |
-| `--narration-preset NAME` | `oral` | 预设旁白口吻，例如 `casual` 轻松随拍，`documentary` 纪录片 |
+| `--narration-preset NAME` | `oral` | 预设旁白口吻：`oral`、`casual`、`literary`、`documentary`、`commentary`，以及旅行/街拍预设 `citywalk`、`travel_vlog`、`street_doc` |
+| `--speech-tone TONE` | 跟随预设 | 口语化档位覆盖：`casual`（强口语短句）、`balanced`（自然口播）或 `formal`（书面解说） |
 | `--video-context TEXT` | 空 | 视频背景，包括拍摄地、人物以及他们做过或说过的事（批量模式下会套用到整批每条视频） |
 | `--prepare-post` | 关 | 选定阶段结束后准备封面、备选标题和简介（仅单视频或已有任务目录） |
 | `--narration-amount X` | `0.62` | 调整旁白多少。范围 0.2–1.0，值越小旁白越少 |
@@ -595,7 +628,40 @@ reachreel doctor --format json
 - Ollama 是否可达，模型是否已 pull；
 - BGM 目录（可选）。
 
-退出码 0 表示必需项都通过。
+退出码 0 表示必需项都通过。可用 `--voice-engine`（如 `indextts`、`qwen3`）检查指定配音引擎的依赖。
+
+### 7.4a `reachreel voice-profile`
+
+管理保存在 `data_root/voices/<name>/` 的本地可复用音色档案（克隆或文字设计）。
+
+```bash
+reachreel voice-profile list
+reachreel voice-profile show my-host
+reachreel voice-profile create my-host --audio-path /path/to/clean_voice.wav --transcribe
+reachreel voice-profile create travel-host --design "Warm Mandarin male narrator"
+reachreel voice-profile delete my-host
+```
+
+`create` 常用参数（`--audio-path` 与 `--design` 必须二选一）：
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `<name>` | 必填 | 档案名（小写字母、数字、`-` 或 `_`） |
+| `--audio-path FILE` | 空 | 授权参考录音路径（5–18 秒干净人声） |
+| `--design TEXT` | 空 | Qwen3-TTS VoiceDesign 文字描述，用于生成新音色 |
+| `--sample-text TEXT` | 空 | 使用 `--design` 生成参考样本时朗读的句子 |
+| `--voice-engine ENGINE` | `indextts` | 绑定到档案的默认引擎（`indextts` 或 `qwen3`） |
+| `--model NAME` | 空 | 可选的模型覆盖 |
+| `--reference-text TEXT` | 空 | 参考录音的准确文本（Qwen3 Base 克隆使用） |
+| `--transcribe` | 关 | 使用本地 `mlx-whisper` 自动转写参考录音 |
+| `--content-language LANG` | `zh` | 音色主要语言（`zh` 或 `en`） |
+| `--voice-polish PRESET` | `crisp` | 默认清晰度与 EQ 预设（`raw`、`crisp`、`crisp_magnetic`、`ultra_clear`） |
+| `--speed X` / `--pitch X` | `1.0` / `0.0` | 默认语速倍率与音高偏移（半音） |
+| `--temperature X` / `--top-k N` | `0.62` / `25` | 默认采样参数 |
+| `--trim-silence` / `--no-trim-silence` | 开 | 导入参考录音时是否裁剪首尾静音 |
+| `--master` / `--no-master` | 开 | 导入时是否对参考音频做去浑浊、清晰度 EQ 和响度母带处理 |
+| `--notes TEXT` | 空 | 可选备注 |
+| `--overwrite` | 关 | 覆盖同名的已有音色档案 |
 
 ### 7.4b `reachreel config`
 

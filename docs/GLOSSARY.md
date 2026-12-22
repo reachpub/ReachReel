@@ -61,6 +61,8 @@
 | style | 风格 | — |
 | density | 旁白密度 | `narration_density` |
 | voice | 音色 | 不译「声音」「嗓音」 |
+| voice profile | 音色档案 | 保存在 `data_root/voices/<name>/` 的本地可复用音色（克隆或文字设计） |
+| voice polish | 配音清晰度预设 | `voice_polish`：`raw`、`crisp`、`crisp_magnetic`、`ultra_clear` |
 | TTS | 配音 | 名词场景用「TTS」，动作场景用「配音」 |
 | ASR | ASR | 不译「语音识别」（除首次出现需解释） |
 | timestamp | 时间戳 | 不译「时间点」（时间点是时刻，时间戳是数据） |
@@ -79,6 +81,7 @@
 | ducking | 闪避 / 压低 | 工程文档用「闪避」。面向用户时可写「旁白播放时压低背景音乐或原声」 |
 | sidechain compress | 侧链压缩 | 技术描述用；用户文档用「闪避」 |
 | ambient | 原声 | 原片环境声；不译「氛围声」 |
+| ambient clean | 原声去风噪 | `ambient_clean`：`off`、`auto`、`on` |
 | cut list | 裁剪列表 | `cuts.json` 中按播放顺序保存的原片保留区间 |
 | loudness / LUFS | 响度 | 保留 LUFS |
 | true peak | 真峰值 | — |

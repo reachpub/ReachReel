@@ -478,7 +478,7 @@ done
 
 ## 7. Phase two proposal for unified execution governance
 
-**Status — proposed, after the migration in §6.** This is a follow-up to the entire migration, separate from the CLI milestone in §6. The reference environment is Python 3.12, `apcore==0.35.0` and `apcore-kit[cli]==0.3.1`. The reviewed working tree includes the pending `voice_profiles` feature. It registers seven plugins and 27 public capabilities, with an additional internal audition capability in Studio. Treat the counts as a snapshot.
+**Status — proposed, after the migration in §6.** This is a follow-up to the entire migration, separate from the CLI milestone in §6. The reference environment is Python 3.12, `apcore==0.35.0` and `apcore-kit[cli]==0.3.1`. The reviewed codebase includes the `voice_profiles` feature (shipped in `v0.11.0`). It registers seven plugins and 27 public capabilities, with an additional internal audition capability in Studio. Treat the counts as a snapshot.
 
 The acceptance scenarios are concrete. A script gets the same QA verdict as Studio. Saving settings during a render cannot silently overwrite the render checkpoint. After canceling and reconnecting, a creator can distinguish successive runs of the same job and resume from the last valid artifacts.
 
@@ -522,7 +522,7 @@ Keep `REEL_ERROR_SPECS` as the source for the application registry, exit codes a
 
 ### 7.4 Confirmation and consistent writes
 
-**Deletion.** The pending `reel.voice_profile.delete` removes a directory with both safety annotations off. Set `destructive=True` and `requires_approval=True`. With those flags and a stubbed delete, Kit returned 46 on unattended denial, executed once with `--yes`, and performed zero writes with `--dry-run` while reporting approval required. Direct callers must supply an explicit approval handler. Studio and workers have no interactive handler or delete route.
+**Deletion.** `reel.voice_profile.delete` removes a directory with both safety annotations off. Set `destructive=True` and `requires_approval=True`. With those flags and a stubbed delete, Kit returned 46 on unattended denial, executed once with `--yes`, and performed zero writes with `--dry-run` while reporting approval required. Direct callers must supply an explicit approval handler. Studio and workers have no interactive handler or delete route.
 
 Kit 0.3.1 honors `APCORE_CLI_AUTO_APPROVE=1` even with host configuration disabled. Its TTY prompt can enter stdout. For deletion, wrap `CliApprovalHandler` in the CLI host. For a matching top-level command with explicit `--yes` from Click's command line, delegate to Kit. Otherwise deny unattended or machine output, missing command context, nested requests and ambient auto-approval via `ApprovalResult`. For interactive human output show the target and consequence on stderr and delegate confirmation to Kit. Test both TTY and redirected output. Leave conditional creation/export under explicit overwrite checks. Built-in policy rules match module metadata and cannot distinguish an existing file by input alone. Restrict Studio's existing automatic overwrite to its managed export destination.
 

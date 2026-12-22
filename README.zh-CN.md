@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh 
 | 合并两三段视频，先看看接点自然不自然 | [把相关素材剪成一条视频](docs/zh-CN/USER_GUIDE.md#把相关素材剪成一条视频) |
 | 在浏览器里播原片、选素材、看成片 | [素材审片](docs/zh-CN/USER_GUIDE.md#scan-and-pick) · [批次预览](docs/zh-CN/USER_GUIDE.md#batch-production) |
 | 先审阅或修改旁白，再开始配音 | [第一次完整制作](docs/zh-CN/USER_GUIDE.md#first-full-run) · [修改任务](docs/zh-CN/USER_GUIDE.md#edit-job) |
-| 听几个声音，挑适合的音色和语速 | [选择音色](docs/zh-CN/USER_GUIDE.md#choose-voice) · [调整配音](docs/zh-CN/USER_GUIDE.md#adjust-voiceover) |
+| 听内置音色、克隆参考音色或调整语速 | [选择音色](docs/zh-CN/USER_GUIDE.md#choose-voice) · [克隆声音与音色档案](docs/zh-CN/USER_GUIDE.md#voice-profiles) · [调整配音](docs/zh-CN/USER_GUIDE.md#adjust-voiceover) |
 | 导入剪辑软件，或准备封面和发布文案 | [导出剪辑素材包](docs/zh-CN/USER_GUIDE.md#editor-export) · [准备发布](docs/zh-CN/USER_GUIDE.md#prepare-post) |
 
 [完整使用指南](docs/zh-CN/USER_GUIDE.md) · [安装选项](docs/zh-CN/USER_GUIDE.md#manual-installation) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.zh-CN.md) · [开发指南](docs/zh-CN/DEVELOPMENT.md)

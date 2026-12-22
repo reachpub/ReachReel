@@ -327,7 +327,33 @@ reachreel voices --voice-engine qwen3
 reachreel make video.mp4 --language zh --voice-engine qwen3 --voice Serena
 ```
 
-The `say` engine uses the built-in macOS speech tool for testing. For model selection and sampling options, see the [voiceover configuration](CONFIGURATION.md#6-tts).
+The `say` engine uses the built-in macOS speech tool for testing. To clone a voice from an authorized recording or design a new host voice from text, see [Clone voices and manage voice profiles](#voice-profiles). For model selection and sampling options, see the [voiceover configuration](CONFIGURATION.md#6-tts).
+
+<a name="voice-profiles"></a>
+
+### Clone voices and manage voice profiles
+
+ReachReel lets you save reusable local voice profiles under `data_root/voices/<name>/` (`~/reach-workspace/reachreel/voices/` by default) in two ways:
+
+1. **Clone from an authorized recording**: pass a 5–18 s clean speech clip with `--audio-path`. ReachReel trims outer silence and applies clarity and loudness mastering. Add `--transcribe` to transcribe the reference clip locally with `mlx-whisper` (used by Qwen3 Base cloning).
+2. **Design a new host voice from text**: pass a description with `--design` to generate a new reference voice via Qwen3-TTS VoiceDesign.
+
+```bash
+# Create a cloned voice profile from audio (defaults to the indextts engine)
+reachreel voice-profile create my-host --audio-path /path/to/clean_voice.wav --transcribe
+
+# Design a new host voice from a text description
+reachreel voice-profile create travel-host --design "Warm, clear Mandarin male narrator in his 30s, natural storytelling pace"
+
+# List, inspect, and delete saved local voice profiles
+reachreel voice-profile list
+reachreel voice-profile show my-host
+reachreel voice-profile delete my-host
+```
+
+Pass `--voice-profile my-host` to `make` or `voiceover` to reuse the saved voice along with its default engine and polish preset. `reachreel voices` lists and previews built-in voices (`kokoro` and `qwen3`) only; use `reachreel voice-profile list` for cloned or designed profiles.
+
+> Only use reference recordings that you own or have explicit permission to clone.
 
 <a name="adjust-voiceover"></a>
 
@@ -352,7 +378,9 @@ reachreel voiceover output/my-job --voice-engine qwen3 --voice-instructions "Cal
 reachreel make output/my-job
 ```
 
-For pitch, volume, or using a recording as a voice sample, see [advanced voiceover settings](CONFIGURATION.md#advanced-voiceover).
+For pitch, volume, or fine-grained sampling and reference audio options, see [advanced voiceover settings](CONFIGURATION.md#advanced-voiceover).
+
+Use `--voice-polish` to pick a narration clarity and EQ polish preset: `raw` (default, unprocessed), `crisp`, `crisp_magnetic`, or `ultra_clear`. For outdoor or travel footage, use `--ambient-clean` to control wind-noise cleanup on the original audio: `off` (default), `auto`, or `on`.
 
 ### What happens during the run
 
@@ -407,10 +435,14 @@ reachreel make <source> [options]
 | `--background-music-dir DIR` | `~/reach-workspace/reachreel/inputs/bgm` | Choose background music from this folder |
 | `--background-music-fade-out SECONDS` | `2.0` | Fade out the background music over the final seconds |
 | `--no-bgm` | Off | Leave background music out of the video |
-| `--voice NAME` | Follows language and voice engine | Choose who reads the narration. List voices with `reachreel voices` and listen with `reachreel voices --preview NAME` |
-| `--voice-engine ENGINE` | `kokoro` | Choose how to generate voiceover. Use `qwen3` for Qwen3 voices or `say` for macOS testing |
+| `--voice NAME` | Follows language and voice engine | Choose who reads the narration. List built-in voices with `reachreel voices` and preview with `reachreel voices --preview NAME`; use `--voice-profile` for saved local profiles |
+| `--voice-profile NAME` | Empty | Named local voice profile stored under `data_root/voices/<name>/` |
+| `--voice-engine ENGINE` | `kokoro` | Choose how to generate voiceover: `kokoro`, `qwen3`, `indextts` (zero-shot voice cloning), or `say` (macOS testing) |
+| `--indextts-model NAME` | `mlx-community/IndexTTS-1.5` | IndexTTS MLX model for zero-shot voice cloning |
+| `--voice-polish PRESET` | `raw` | Narration clarity and EQ polish preset: `raw`, `crisp`, `crisp_magnetic`, or `ultra_clear` |
 | `--voice-speed X` | `1.0` | Base speech rate. Use a lower value to slow down or a higher value to speed up |
 | `--voice-instructions TEXT` | Empty | Describe how Qwen3 should read the script. With VoiceDesign, describe the voice to create |
+| `--ambient-clean MODE` | `off` | Outdoor wind-noise cleanup for original ambient audio: `off`, `auto`, or `on` |
 | `--vision-model NAME` | `qwen3-vl:8b-instruct` | Model that watches the footage |
 | `--llm-model NAME` | `qwen3:30b-instruct` | Script-writing model |
 | `--subtitle-model NAME` | `mlx-community/whisper-large-v3-turbo` | Speech recognition model used to time the subtitles |
@@ -419,7 +451,8 @@ reachreel make <source> [options]
 | `--vision-dedup X` | `4.0` | Skip pictures that look nearly identical to the previous one (`0` looks at every picture) |
 | `--shot-sensitivity X` | `0.32` | How eagerly the video is split into shots; a lower value cuts more often |
 | `--narration-style TEXT` | Built-in | How to narrate the video, including perspective, tone, and focus |
-| `--narration-preset NAME` | `oral` | A ready-made style, such as `casual` or `documentary` |
+| `--narration-preset NAME` | `oral` | Ready-made style: `oral`, `casual`, `literary`, `documentary`, `commentary`, or travel/street presets `citywalk`, `travel_vlog`, `street_doc` |
+| `--speech-tone TONE` | Follows preset | Speech register override: `casual` (short spoken phrasing), `balanced` (natural flow), or `formal` (structured written prose) |
 | `--video-context TEXT` | Empty | What to know about the video, including location, people, and what they did or said (applies to every clip in a batch) |
 | `--prepare-post` | Off | Prepare a cover, title options, and a description after the selected stages (single video or job folder only) |
 | `--narration-amount X` | `0.62` | Choose how much narration to write. A smaller value gives less narration. Range 0.2–1.0 |
@@ -592,7 +625,40 @@ Checks:
 - whether Ollama is reachable and the models are pulled;
 - the BGM directory (optional).
 
-Exit code 0 means all required items passed.
+Exit code 0 means all required items passed. Pass `--voice-engine` (for example `indextts` or `qwen3`) to validate dependencies for a specific TTS engine.
+
+### 7.4a `reachreel voice-profile`
+
+Manage reusable local voice profiles stored under `data_root/voices/<name>/` (created from reference audio or text design).
+
+```bash
+reachreel voice-profile list
+reachreel voice-profile show my-host
+reachreel voice-profile create my-host --audio-path /path/to/clean_voice.wav --transcribe
+reachreel voice-profile create travel-host --design "Warm Mandarin male narrator"
+reachreel voice-profile delete my-host
+```
+
+Common `create` options (specify exactly one of `--audio-path` or `--design`):
+
+| Option | Default | Description |
+|---|---|---|
+| `<name>` | Required | Profile identifier (lowercase letters, digits, `-`, or `_`) |
+| `--audio-path FILE` | Empty | Path to an authorized reference recording (5–18 s clean speech) |
+| `--design TEXT` | Empty | Text description for Qwen3-TTS VoiceDesign to generate a new voice |
+| `--sample-text TEXT` | Empty | Optional sentence spoken when generating a sample from `--design` |
+| `--voice-engine ENGINE` | `indextts` | Default TTS engine bound to this profile (`indextts` or `qwen3`) |
+| `--model NAME` | Empty | Optional model identifier override |
+| `--reference-text TEXT` | Empty | Exact transcript of the reference audio (used by Qwen3 Base) |
+| `--transcribe` | Off | Automatically transcribe the reference audio with local `mlx-whisper` |
+| `--content-language LANG` | `zh` | Primary spoken language (`zh` or `en`) |
+| `--voice-polish PRESET` | `crisp` | Default clarity and EQ polish preset (`raw`, `crisp`, `crisp_magnetic`, `ultra_clear`) |
+| `--speed X` / `--pitch X` | `1.0` / `0.0` | Default speech speed multiplier and pitch shift in semitones |
+| `--temperature X` / `--top-k N` | `0.62` / `25` | Default sampling parameters |
+| `--trim-silence` / `--no-trim-silence` | On | Trim outer silence from the reference audio during import |
+| `--master` / `--no-master` | On | Apply de-mud, clarity EQ, and loudness mastering to the reference clip |
+| `--notes TEXT` | Empty | Optional note describing this voice |
+| `--overwrite` | Off | Replace an existing voice profile with the same name |
 
 ### 7.4b `reachreel config`
 

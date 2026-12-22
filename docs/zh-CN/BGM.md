@@ -50,7 +50,7 @@ reachreel make video.mp4 --background-music ~/Music/calm-morning.mp3
 
 ## 曲目目录
 
-`inputs/bgm/manifest.json` 是可选的，只保存元数据，暂不影响选曲。给每首曲子补一条记录，发布前就能导出授权清单：
+`inputs/bgm/manifest.json` 是可选的。除保存授权元数据外，在旅行/街拍等携带情绪提示的模式下，自动选曲也会匹配其中的 `mood` / `tags` 字段（或曲目文件名词干）。给每首曲子补一条记录，既便于按氛围选曲，也能在发布前导出授权清单：
 
 ```json
 {

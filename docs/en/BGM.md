@@ -50,7 +50,7 @@ No BGM is bundled. Put your own tracks in `inputs/bgm/` under `data_root`; the p
 
 ## Track catalog
 
-`inputs/bgm/manifest.json` is optional; it only carries metadata and does not affect selection yet. Give each track an entry so the license list can be exported before publishing:
+`inputs/bgm/manifest.json` is optional. Beyond license metadata, when a mode provides a mood hint (such as travel or street presets), automatic track selection matches against each entry's `mood` / `tags` fields (or filename stems). Add an entry per track for mood-aware selection and exportable license attribution before publishing:
 
 ```json
 {
