@@ -2,7 +2,7 @@
 
 # 变更记录
 
-## [Unreleased]
+## [0.11.0] - 2026-12-22
 
 ### 新增
 
@@ -11,18 +11,6 @@
 - 新增户外/旅行风格预设包（`citywalk`、`travel_vlog`、`street_doc`）、`--speech-tone` 口语度参数（`casual`、`balanced`、`formal`）、基于 `manifest.json` 或文件名的情绪匹配选曲 `pick_bgm(..., mood_hint=...)`，以及高潮时段环境音自动抬升。
 - 新增轻量级旅行 VLM 分析分支（`vlm_travel`、`vlm_travel_arc`）、原片音频曲线分析（`media/audio_profile.py`）和相位相关亮度/运动实测（`media/visual_metrics.py`），约束画面亮暗与动静描述。
 - 新增自底向上镜头策展字段（`shot_role`、`worth_speaking`、`highlight`、`skip_reason`）、带 `[scene_id=X, Y.Ys]` 标签的逐镜弧线抽帧、`_fit_segments()` 最高分镜头优先锁定、单拍证据隔离，以及润色阶段 `must_reflect` 具体景物词锚点。
-
-### 修复
-
-- `IndexTTSEngine` 改为按句独立合成，并为 `Qwen3TTSEngine` 与 `IndexTTSEngine` 增加异常时长重试保护，避免中文漏句或含糊吞字。
-- 多句旁白时长超过 `max_seconds` 时按句拆分字幕；`place_segments()` 在镜头即将溢出时适度收紧单段语速，避免跨镜头多米诺滞后。
-- 润色阶段保留 `original.instruct`；为 `indextts` 中文脚本设置 `3.1` 字/秒默认语速；旅行风格通过 `travel_editorial` 放行自然改写；修复 `Settings._resolve_paths()` 忽略 `overrides["data_root"]` 的问题。
-- 约束口语润色提示词，禁止拆出只有一两个字的碎句或把具体景物洗成空话。
-
-## [0.11.0] - 2026-12-21
-
-### 新增
-
 - 将能力运行时、CLI 与 Studio 服务端迁移至 `apcore 0.35.0` 和 `apcore-kit[cli] 0.3.1`，采用静态 `FeaturePlugin` 插件注册（`diagnostics`、`stages`、`production`、`catalog`、`delivery`、`editing`）。
 - 抽取无 `apcore` 依赖的共享应用服务层（`pipeline/context.py`、`pipeline/diagnostics.py`、`pipeline/production_service.py`、`pipeline/edit_service.py`、`pipeline/delivery_service.py`），供 CLI 与 Studio 共用。
 - 新增原生能力自省命令（`reachreel inspect list|describe|validate`）、独立只读预览/建议命令（`plan`、`batch-plan`、`suggest-cuts`）以及顶层 `undo` 命令。
@@ -40,6 +28,10 @@
 
 ### 修复
 
+- `IndexTTSEngine` 改为按句独立合成，并为 `Qwen3TTSEngine` 与 `IndexTTSEngine` 增加异常时长重试保护，避免中文漏句或含糊吞字。
+- 多句旁白时长超过 `max_seconds` 时按句拆分字幕；`place_segments()` 在镜头即将溢出时适度收紧单段语速，避免跨镜头多米诺滞后。
+- 润色阶段保留 `original.instruct`；为 `indextts` 中文脚本设置 `3.1` 字/秒默认语速；旅行风格通过 `travel_editorial` 放行自然改写；修复 `Settings._resolve_paths()` 忽略 `overrides["data_root"]` 的问题。
+- 约束口语润色提示词，禁止拆出只有一两个字的碎句或把具体景物洗成空话。
 - 修复 Studio 取消任务时按整个进程组存活状态判定，并在子进程忽略 `SIGTERM` 时升级为 `SIGKILL`。
 - 修复 `edit --update-video` 与 `import --update-video` 保留刚保存的编辑文案（`force_selected=False`）及已有 `subtitle_engine` 设置。
 - 为 `run` 的素材索引与批次输出补齐工作区边界校验，并在 JSON 输出期间隔离第三方库对标准输出的污染。
