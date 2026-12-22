@@ -139,11 +139,28 @@ def load_settings(
     """Load Settings honoring config > env > overrides precedence."""
     resolved = resolve_config_path(config_path, use_installed=use_installed)
     clean_overrides = effective_overrides(overrides)
-    return Settings.load(
+    settings = Settings.load(
         resolved,
         clean_overrides or None,
         inherited=dict(inherited) if inherited else None,
-    ), resolved
+    )
+    if settings.voice_profile.strip():
+        from .voice_profiles import resolve_profile_overrides
+
+        try:
+            profile_overrides = resolve_profile_overrides(
+                settings.voice_profile.strip(),
+                settings.data_root,
+            )
+        except (FileNotFoundError, ValueError) as exc:
+            raise ContextError("REEL_VOICE_PROFILE_NOT_FOUND", str(exc)) from exc
+        merged = {**profile_overrides, **clean_overrides}
+        settings = Settings.load(
+            resolved,
+            merged or None,
+            inherited=dict(inherited) if inherited else None,
+        )
+    return settings, resolved
 
 
 def validate_job_paths(workdir: Path) -> None:

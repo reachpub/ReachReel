@@ -769,3 +769,9 @@ source_first = "Give the original sound and picture room"
 voice_with_source = "Voiceover with original sound underneath"
 picture_only = "Let the picture carry the scene"
 voice_without_source = "Voiceover without a source sound bed"
+
+[voice_profile]
+empty = "No voice profiles saved yet under {path}"
+list_header = "Saved voice profiles ({path}):"
+created = "Created voice profile '{name}' (engine={engine}, polish={polish}): {path}"
+deleted = "Deleted voice profile '{name}'."

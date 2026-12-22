@@ -196,7 +196,8 @@ reachreel --no-cache analyze input.mp4 --workspace output/context-32k --vision-m
 
 | 字段 | 默认 | 说明 | CLI 参数 |
 |---|---|---|---|
-| `style_preset` | `oral` | 说话风格预设：`oral`（真人口语聊天感）、`casual`（轻松随拍 Vlog）、`literary`（克制书面散文）、`documentary`（沉稳纪录片）、`commentary`（节奏解说口播） | `--narration-preset` |
+| `style_preset` | `oral` | 说话风格预设：`oral`、`casual`、`literary`、`documentary`、`commentary`、`citywalk`（城市漫步多留白）、`travel_vlog`（旅游博主实拍）、`street_doc`（人文街拍微纪录） | `--narration-preset` |
+| `speech_tone` | `""` | 口语化档位覆盖：`casual`（强口语短句）、`balanced`（自然口播）或 `formal`（书面解说）；留空则跟随 `style_preset` | `--speech-tone` |
 | `style` | 空 | 自定义旁白风格描述；非空时覆盖 `style_preset` | `--narration-style` |
 | `script_oral_polish` | `true` | 使用口语预设（`oral`、`casual`、`commentary`）且未填自定义 `style` 时，自动跑一遍口语化润色 | `--oral-polish`, `--no-oral-polish` |
 | `brief` | 空 | 拍摄地、人物、活动等背景；强烈建议填写 | `--video-context` |
@@ -223,10 +224,13 @@ target_chars ≈ duration × speech_chars_per_second × narration_density
 
 | 字段 | 默认 | 说明 | CLI 参数 |
 |---|---|---|---|
-| `tts_engine` | `kokoro` | `kokoro`、`qwen3`（基于 MLX 的 Qwen3-TTS，支持情绪指令、音色设计、零样本克隆）或 `say`（macOS 调试用） | `--voice-engine` |
+| `tts_engine` | `kokoro` | `kokoro`、`qwen3`（基于 MLX 的 Qwen3-TTS，支持情绪指令、音色设计、零样本克隆）、`indextts`（基于 MLX 的清晰零样本克隆）或 `say`（macOS 调试用） | `--voice-engine` |
 | `tts_language` | `""` | 配音语言，BCP 47 标签（`zh-CN`、`en-US`、`en-GB` 等）。留空跟随 `content_language`。引擎内部代码不外露；音色语言与它不一致会直接报错，详见 [LANGUAGES.md](LANGUAGES.md)。`kokoro` 与 `qwen3` 均支持 `zh-CN`、`en-US`、`en-GB` | `--voice-language` |
 | `kokoro_model` | `mlx-community/Kokoro-82M-4bit` | Kokoro MLX 模型 | — |
 | `qwen3_model` | `""` | Qwen3-TTS MLX 模型；留空自动选择 `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit`（配置了 `tts_ref_audio` 时自动选 `mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16`） | `--qwen3-model` |
+| `indextts_model` | `mlx-community/IndexTTS-1.5` | IndexTTS MLX 零样本声音克隆模型 | `--indextts-model` |
+| `voice_profile` | `""` | 保存在 `data_root/voices/<name>` 下的本地命名音色档案 | `--voice-profile` |
+| `voice_polish` | `raw` | 配音清晰度与 EQ 后期预设：`raw`、`crisp`、`crisp_magnetic` 或 `ultra_clear` | `--voice-polish` |
 | `voice` | `""` | 音色名；留空跟随解析后的语言与引擎（`kokoro` 默认 `zf_xiaoxiao`/`af_heart`/`bf_emma`；`qwen3` 默认 `Serena`/`Ryan`）。Kokoro 支持逗号混音，例如 `zf_xiaoxiao,zf_xiaoni` | `--voice` |
 | `tts_speed` | `1.0` | 基础语速；`1.0` 正常，`>1` 更快 | `--voice-speed` |
 | `tts_instruct` | `""` | Qwen3 `CustomVoice` 情绪/口吻指令，或 `VoiceDesign` 音色描述 | `--voice-instructions` |
@@ -405,6 +409,7 @@ reachreel render output/xxx --subtitle-size 52
 | `bgm_duck_db` | `-16.0` | BGM 闪避深度；绝对值越大压得越狠 | `--background-music-reduction` |
 | `ambient_volume` | `0.16` | 原声环境音基础音量 | `--original-audio-volume` |
 | `ambient_duck_db` | `-10.0` | 原声闪避深度 | `--original-audio-reduction` |
+| `ambient_clean` | `off` | 户外原声去风噪模式：`off`、`auto` 或 `on` | `--ambient-clean` |
 | `loudness` | `-14.0` | 成品响度目标 | `--loudness` |
 | `peak_ceiling` | `-1.5` | 真峰值上限 dBTP | — |
 | `accurate_loudness` | `true` | 先测量混音，再线性归一 | — |

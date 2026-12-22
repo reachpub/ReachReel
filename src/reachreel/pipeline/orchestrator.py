@@ -19,7 +19,12 @@ from time import perf_counter
 from typing import Any, TypeVar
 
 from ..core.cache import cache_root, tts_cache_dir, video_key, vlm_cache_path
-from ..core.config import Settings, public_ollama_url, settings_to_dict
+from ..core.config import (
+    Settings,
+    normalize_style_preset,
+    public_ollama_url,
+    settings_to_dict,
+)
 from ..core.progress import progress
 from ..core.util import (
     LOG,
@@ -78,6 +83,11 @@ from ..media.audio import (
     prepare_bgm_loop,
     silent_source_intervals,
 )
+from ..media.audio_profile import (
+    AUDIO_PROFILE_VERSION,
+    analyze_source_audio,
+    format_audio_context,
+)
 from ..media.edit_export import NARRATION_MODES
 from ..media.evidence import export_rendered_cut_evidence, export_scene_evidence, render_cut_review
 from ..media.render import output_dimensions, render
@@ -102,6 +112,7 @@ from ..media.scenes import (
     save_scenes,
 )
 from ..media.subtitles import build_subtitles, validate_srt, write_ass, write_srt
+from ..media.visual_metrics import analyze_keyframe_metrics, format_visual_metrics
 from ..prompts import SUPPORTED_LANGUAGES, load_content, load_prompt
 from .batch_review import editorial_rows
 from .context import ContextError, StaleCutRevisionError, WorkdirBusyError
@@ -142,6 +153,13 @@ _CutPreviewInputs = tuple[VideoInfo, list[Scene], CutList, list[NarrationSegment
 _Result = TypeVar("_Result")
 
 
+_TRAVEL_STYLE_PRESETS = frozenset({"citywalk", "travel_vlog", "street_doc"})
+
+
+def _analysis_mode_for_preset(style_preset: str | None) -> str:
+    return "travel" if normalize_style_preset(style_preset) in _TRAVEL_STYLE_PRESETS else "action"
+
+
 def settings_changed_stages(
     settings: Settings, manifest: dict[str, Any], fields: set[str] | None,
 ) -> set[str]:
@@ -162,17 +180,23 @@ def settings_changed_stages(
          {"burn_subtitles", "quality", "preset", "audio_bitrate", "subtitle_font", "subtitle_size",
           "subtitle_outline", "subtitle_render"}),
         ("subtitles", ("subtitle_",), {"subtitle_model"}),
-        ("mix", ("bgm_", "ambient_"), {"loudness", "peak_ceiling", "accurate_loudness"}),
-        ("tts", ("tts_",), {"voice", "say_voice", "kokoro_model", "qwen3_model"}),
-        ("script", ("llm_", "style", "script_"), {"narration_density", "speech_chars_per_second",
+        ("mix", ("bgm_", "ambient_"), {"loudness", "peak_ceiling", "accurate_loudness", "voice_polish"}),
+        ("tts", ("tts_",), {"voice", "voice_profile", "say_voice", "kokoro_model", "qwen3_model", "indextts_model"}),
+        ("script", ("llm_", "style", "script_"), {"narration_density", "speech_tone", "speech_chars_per_second",
          "start_offset", "tail_padding", "min_gap_seconds", "max_speedup"}),
         ("profile", ("vision_",), {"brief", "content_language"}),
         ("qa", ("qa_",), set()),
     )
-    return {
+    stages = {
         next((stage for stage, prefixes, keys in groups if key in keys or key.startswith(prefixes)), "vlm")
         for key in changed
     }
+    if "style_preset" in changed and (
+        _analysis_mode_for_preset(requested.get("style_preset"))
+        != _analysis_mode_for_preset(baseline.get("style_preset"))
+    ):
+        stages.add("vlm")
+    return stages
 
 
 def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _Result]:
@@ -285,6 +309,8 @@ class Pipeline:
         self.tts_dir = self.workdir / "tts"
         self.scenes_path = self.workdir / "scenes.json"
         self.profile_path = self.workdir / "profile.json"
+        self.audio_profile_path = self.workdir / "audio_profile.json"
+        self.travel_arc_path = self.workdir / "travel_arc.json"
         self.vlm_cache_path = self.workdir / "vlm_cache.json"
         self.script_path = self.workdir / "script.json"
         self.script_md_path = self.workdir / "script.md"
@@ -515,6 +541,21 @@ class Pipeline:
             if self.shared_cache_root is not None
             else None
         )
+        analysis_mode = _analysis_mode_for_preset(self.settings.resolved_style_preset())
+        audio_context = ""
+        continuous_take = False
+        travel_arc_out: dict[str, Any] = {}
+        measured_audio: dict[str, Any] | None = None
+        if analysis_mode == "travel":
+            info = self.load_video()
+            measured_audio = self._load_or_build_audio_profile(info, force=force)
+            audio_context = format_audio_context(measured_audio, self.settings.content_language)
+            all_frames = [frame for scene in self._scenes for frame in scene.frames]
+            v_metrics = analyze_keyframe_metrics(all_frames)
+            metrics_ctx = format_visual_metrics(v_metrics, self.settings.content_language)
+            if metrics_ctx:
+                audio_context = (audio_context + metrics_ctx) if audio_context else metrics_ctx
+            continuous_take = all(scene.source_start_kind != "picture_change" for scene in self._scenes)
         self.quality_flags.extend(
             analyze_scenes(
                 self._scenes,
@@ -532,13 +573,82 @@ class Pipeline:
                 crop_frame=crop_frame,
                 decode_rgb=decode_rgb_frame,
                 cut_completion=self.settings.cut_completion,
-                entity_analysis=True,
+                entity_analysis=(analysis_mode != "travel"),
+                analysis_mode=analysis_mode,
+                audio_context=audio_context,
+                continuous_take=continuous_take,
+                travel_arc_out=travel_arc_out,
                 refinement_source=f"{self.video_cache_key()}:{self.video.stat().st_mtime_ns}",
                 report=report,
             )
         )
+        if analysis_mode == "travel":
+            peak_window = measured_audio.get("peak_window") if measured_audio else None
+            if travel_arc_out:
+                merged_arc = dict(travel_arc_out)
+                if not merged_arc.get("peak_window") and peak_window:
+                    merged_arc["peak_window"] = peak_window
+                atomic_write_json(self.travel_arc_path, merged_arc)
+            elif peak_window:
+                existing_arc = _read_dict_json(self.travel_arc_path) if not force and self.resume else {}
+                if not existing_arc:
+                    atomic_write_json(self.travel_arc_path, {"peak_window": peak_window})
+                elif not existing_arc.get("peak_window"):
+                    atomic_write_json(self.travel_arc_path, {**existing_arc, "peak_window": peak_window})
         info = self.load_video()
         save_scenes(self.scenes_path, info, self._scenes, inputs_key=self._scene_inputs_key)
+
+    def audio_profile_inputs_key(self, info: VideoInfo | None = None) -> str:
+        """Fingerprint of everything that can change the source-audio profile."""
+        video_info = info if info is not None else self.load_video()
+        source_exists = self.video.is_file()
+        return _data_key((
+            AUDIO_PROFILE_VERSION,
+            self.video_cache_key() if source_exists else "",
+            self.video.stat().st_mtime_ns if source_exists else 0,
+            round(video_info.duration, 3),
+            bool(video_info.has_audio),
+            self.settings.content_language,
+            True,  # transcribe_speech
+        ))
+
+    def _load_or_build_audio_profile(self, info: VideoInfo, *, force: bool = False) -> dict[str, Any]:
+        inputs_key = self.audio_profile_inputs_key(info)
+        if not force and self.resume and self.audio_profile_path.is_file():
+            saved = read_json(self.audio_profile_path, {})
+            if (
+                isinstance(saved, dict)
+                and "energy_trend" in saved
+                and saved.get("inputs_key") == inputs_key
+            ):
+                return saved
+        profile = analyze_source_audio(
+            self.video,
+            duration=info.duration,
+            language=self.settings.content_language,
+            has_audio=info.has_audio,
+            transcribe_speech=True,
+        )
+        profile = {**profile, "inputs_key": inputs_key}
+        atomic_write_json(self.audio_profile_path, profile)
+        return profile
+
+    def _saved_peak_window(self) -> tuple[float, float] | None:
+        if _analysis_mode_for_preset(self.settings.resolved_style_preset()) != "travel":
+            return None
+        for path in (self.travel_arc_path, self.audio_profile_path):
+            if not path.is_file():
+                continue
+            data = read_json(path, {})
+            peak = data.get("peak_window") if isinstance(data, dict) else None
+            if isinstance(peak, (list, tuple)) and len(peak) == 2:
+                try:
+                    start, end = float(peak[0]), float(peak[1])
+                except (TypeError, ValueError):
+                    continue
+                if end > start:
+                    return (start, end)
+        return None
 
     def _saved_video_info(self) -> VideoInfo:
         """Return saved video metadata from manifest/scenes without running ffprobe if available."""
@@ -608,18 +718,42 @@ class Pipeline:
         duration = self.effective_duration()
         profile = self.load_profile()
         cps = settings.resolved_speech_chars_per_second()
+        if (
+            settings.tts_engine == "indextts"
+            and settings.speech_chars_per_second <= 0
+            and language == "zh"
+        ):
+            cps = 3.1
         plan = resolve_narration_plan(
             profile, duration=duration, cps=cps, density=settings.narration_density,
             start_offset=settings.start_offset, tail_padding=settings.tail_padding,
             style=settings.style, style_preset=settings.resolved_style_preset(), has_audio=self.load_video().has_audio,
         )
+        is_travel = _analysis_mode_for_preset(settings.resolved_style_preset()) == "travel"
+        audio_context = ""
+        travel_arc: dict[str, Any] | None = None
+        if is_travel:
+            if self.audio_profile_path.is_file():
+                saved_audio = read_json(self.audio_profile_path, {})
+                if (
+                    isinstance(saved_audio, dict)
+                    and saved_audio.get("inputs_key") == self.audio_profile_inputs_key()
+                ):
+                    audio_context = format_audio_context(saved_audio, language)
+            if self.travel_arc_path.is_file():
+                saved_arc = read_json(self.travel_arc_path, {})
+                if isinstance(saved_arc, dict) and saved_arc:
+                    travel_arc = saved_arc
         options = {
             "duration": duration,
             "style": settings.style,
             "style_preset": settings.resolved_style_preset(),
             "style_guidance": settings.resolved_style_guidance(),
+            "speech_tone": settings.resolved_speech_tone(),
             "oral_polish": settings.script_oral_polish,
             "brief": settings.brief,
+            "audio_context": audio_context,
+            "travel_arc": travel_arc,
             "profile": profile,
             "cps": cps,
             "density": settings.narration_density,
@@ -682,6 +816,7 @@ class Pipeline:
             {
                 "content_language": language,
                 "style_preset": settings.resolved_style_preset(),
+                "speech_tone": settings.resolved_speech_tone(),
                 "style": settings.resolved_style(),
                 **({"video_profile": profile.to_dict()} if profile is not None else {}),
                 "narration_plan": {
@@ -801,7 +936,9 @@ class Pipeline:
                     raise ValueError(f"Background music not found: {candidate}")
                 chosen = candidate.absolute()
             else:
-                chosen = self._reusable_bgm() or pick_bgm(self.settings)
+                chosen = self._reusable_bgm() or pick_bgm(
+                    self.settings, mood_hint=self.settings.resolved_style_preset()
+                )
         self.bgm_disabled = chosen is None
         self.bgm_source = chosen
         self.bgm_metadata = bgm_metadata(chosen) if chosen else None
@@ -821,6 +958,7 @@ class Pipeline:
             settings=self.settings,
             has_narration=any(segment.enabled for segment in self._segments),
             cuts=cuts,
+            peak_window=self._saved_peak_window(),
         )
 
     def _resolve_no_bgm(self, no_bgm: bool, bgm_file: Path | None) -> bool:
@@ -2208,13 +2346,21 @@ class Pipeline:
         if recorded:
             return recorded != self._analysis_settings_key()
         saved = {**(manifest.get("settings") or {}), **(manifest.get("settings_snapshot") or {})}
-        return any(key in saved and saved[key] != getattr(self.settings, key)
-                   for key in _ANALYSIS_OPTIONS)
+        if any(key in saved and saved[key] != getattr(self.settings, key)
+               for key in _ANALYSIS_OPTIONS):
+            return True
+        if "style_preset" in saved:
+            return (
+                _analysis_mode_for_preset(saved.get("style_preset"))
+                != _analysis_mode_for_preset(self.settings.resolved_style_preset())
+            )
+        return False
 
     def _analysis_settings_key(self) -> str:
         return _data_key((
             public_ollama_url(self.settings.ollama_url),
             [getattr(self.settings, key) for key in _ANALYSIS_OPTIONS],
+            _analysis_mode_for_preset(self.settings.resolved_style_preset()),
         ))
 
     def stage_tts(self) -> None:
@@ -2991,6 +3137,8 @@ class Pipeline:
                 "mix": str(self.mix_path),
                 "edit_export": str(self.edit_export_path),
                 **({"cuts": str(self.cuts_path)} if cuts is not None else {}),
+                **({"audio_profile": str(self.audio_profile_path)} if self.audio_profile_path.is_file() else {}),
+                **({"travel_arc": str(self.travel_arc_path)} if self.travel_arc_path.is_file() else {}),
             },
         }
         pending_settings = set(existing.get("pending_settings_stages") or ()) | set(self._invalidated_settings_stages)

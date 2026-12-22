@@ -25,7 +25,7 @@ class DoctorInput(ConfigOptionMixin, LanguageOptionMixin):
         default=None,
         description="Optional TTS voice override to validate.",
     )
-    voice_engine: Literal["kokoro", "qwen3", "say"] | None = Field(
+    voice_engine: Literal["kokoro", "qwen3", "indextts", "say"] | None = Field(
         default=None,
         description="Optional TTS engine override to validate.",
     )

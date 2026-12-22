@@ -396,6 +396,8 @@ qa
 | 文件 | 说明 |
 |---|---|
 | `profile.json` | 整片分析：类型、观众、语气、旁白做法 |
+| `audio_profile.json` | 可选旅行模式原声分析（响度曲线、能量趋势、高潮窗口、现场人声提示及 `inputs_key`）；索引于 `manifest.json` 的 `files.audio_profile` 并由 `script`/`mix` 跟踪 |
+| `travel_arc.json` | 可选旅行模式一镜到底叙事弧线、情绪推进、高潮窗口与筛选镜头编号；索引于 `manifest.json` 的 `files.travel_arc` 并由 `script`/`mix` 跟踪 |
 | `frames/*.jpg` | 每个镜头的关键帧 |
 | `tts/seg_XXX_<hash>.wav` | 每段配音，48k 单声道 |
 | `narration.wav` | 全片旁白轨，含静音间隔 |
@@ -690,6 +692,8 @@ factor = clamp(factor, 1.0, max_speedup)
 |---|---|---|
 | 场景/抽帧 | `scenes.json` + `frames/` | 原片、镜头检测或抽帧设置变动，关键帧缺失，`--rebuild`，`--redo-scenes-and-script` |
 | 整片分析 | `profile.json` | 素材、看画面模型、抽帧宽度、内容语言或简报变动，`--rebuild`，`reachreel analyze --refresh` |
+| 原声分析（旅行模式） | `audio_profile.json` | 素材指纹、修改时间、时长、`has_audio`、内容语言或版本变化（`inputs_key`），`--rebuild` |
+| 叙事弧线（旅行模式） | `travel_arc.json` | 完整未缓存的一镜到底旅行分析时重算；缓存命中时保留原有弧线字段 |
 | 逐镜头分析 | `vlm_cache.json` | 画面设置、镜头起止时间或帧内容变动，`--rebuild` |
 | 解说 | `script.json` | 带生成记录且未编辑的稿件遇到写稿输入变动，显式重写文案，`--rebuild`，`--redo-scenes-and-script` |
 | TTS | `tts/seg_*_<hash>.wav` | 文本或生效的音色、合成设置变动，`--rebuild` |

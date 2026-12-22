@@ -7,6 +7,7 @@ from .features.diagnostics import plugin as diagnostics_plugin
 from .features.editing import plugin as editing_plugin
 from .features.production import plugin as production_plugin
 from .features.stages import plugin as stages_plugin
+from .features.voice_profiles import plugin as voice_profiles_plugin
 from .plugin import FeaturePlugin
 
 BUILTIN_PLUGINS: tuple[FeaturePlugin, ...] = (
@@ -16,4 +17,5 @@ BUILTIN_PLUGINS: tuple[FeaturePlugin, ...] = (
     catalog_plugin,
     delivery_plugin,
     editing_plugin,
+    voice_profiles_plugin,
 )

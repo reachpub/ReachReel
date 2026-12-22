@@ -6,6 +6,8 @@ This specification defines ReachReel's clean-slate, plugin-modular architecture 
 
 Related docs: [Development](DEVELOPMENT.md), [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md), [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md), [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md), [Roadmap](ROADMAP.md).
 
+The [phase two governance proposal](#execution-governance) covers call outcomes, consistent writes, confirmation and recovery.
+
 ## 1. Architectural principles and boundaries
 
 ReachReel's core value is a fully local, resumable video narration factory (`workdir` + `manifest.json` + stage artifacts + QA gate). The refactoring replaces the monolithic `argparse` CLI (`cli/main.py`, ~2.2k LOC) and oversized orchestrator (`pipeline/orchestrator.py`, ~3.8k LOC) with a modular plugin-based capability runtime while keeping the proven Python media/ML core (`engines/`, `media/`, `generation/`, `domain/`) intact.
@@ -132,7 +134,7 @@ Verified directly against local `apcore 0.35.0` (`core/python/v0.35.0`) and `apc
 | **Interactive confirmation** | `CliApprovalHandler` + `requires_approval=True` / `destructive=True` handles `-y/--yes` | Declare the annotation; no custom `input()` prompts |
 | **Discovery & introspection** | `apcore_kit.cli.discovery` (`list`, `describe`, `validate`) + tag filtering | Tag every module with `plugin:<name>` so `reachreel inspect list --tag plugin:delivery` works automatically |
 | **Structured errors & guidance** | `ErrorCodeRegistry`, `ModuleError(suggestion=..., ai_guidance=..., retryable=...)`, `apcore_kit.cli.module_errors` | Plugins register `REEL_<DOMAIN>_*` codes into `host.error_codes` |
-| **Cross-plugin observability** | Step 11 `OutcomeObserver` (`apcore_kit.ops.LoggingObserver`, `MetricsObserver`) | Attached once in `create_runtime()`; every plugin gains logging/metrics with zero boilerplate |
+| **Cross-plugin observability** | Step 11 `OutcomeObserver` | `create_runtime()` defaults to no observers. See §7 for optional diagnostics and early rejections. |
 | **Localized TTY output & QA exit code** | `on_result` hook on `GroupedModuleGroup` / `build_module_command` | Plugin registers optional `HumanRenderer` into `host.renderers`; explicit `--format json\|table\|yaml` delegates straight to `format_exec_result()` |
 | **Future signed packs & external plugins** | `apcore_kit.packs.PackManager` + `apcore_kit.toolkit.BindingLoader(trusted_package_prefixes=...)` + `DisplayResolver` | Static `BUILTIN_PLUGINS` today; E1+ feeds verified packs/bindings into the exact same `Registry` |
 | **Future MCP / A2A exposure** | `apcore_kit.mcp` / `apcore_kit.a2a` consume the exact same `Registry` + `Executor` | Zero plugin rewrites; `display.mcp` and `ai_guidance` work out of the box |
@@ -315,9 +317,9 @@ Dropping legacy `argparse` baggage eliminates every schema/CLI conflict up front
 We do **not** mount `create_cli()` wholesale because even with `host_config=False, apcli=False`, `create_cli()` adds unauthenticated ACL assertion flags (`--identity-id`, `--identity-type`, `--role`, `--all-options`, `--log-level`) to root `--help`. Instead, `cli/root.py` subclasses `apcore_kit.cli.cli.GroupedModuleGroup` as `ReachReelGroup`:
 
 1. Pre-scans `--config` and `--ui-language` before instantiating commands so all descriptions and help strings render via `i18n.t()`.
-2. Passes `registry=runtime.registry`, `executor=runtime.executor`, `host_config=False`, `print_result=False`, `exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])`, plus `on_result` / `on_error` / `exit_codes` hooks directly to `GroupedModuleGroup`.
+2. Passes `registry=runtime.registry`, `executor=runtime.executor`, `host_config=False`, `print_result=False`, `exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])`, plus `on_result` / `exit_codes` hooks directly to `GroupedModuleGroup`.
 3. In `get_command()`, strips only `--sandbox` and `--approval-token` (inapplicable to local ReachReel) while retaining `--format`, `--fields`, `--input`, `--yes`, `--dry-run`, and `--trace`.
-4. Stores root global options in `CliHostContext` (`click.Context.obj`) and forwards them through `Context.data` (never injecting undeclared keys into `extra_input`).
+4. Stores global options in `HostContext` on `click.Context.obj` and binds a `ContextVar` via `use_host_context`. Kit constructs its own Core context. Keep undeclared keys out of `extra_input`.
 5. In `on_result(result, module_id)`: when `--format` is omitted (without `--fields`) or set to `text` and `module_id` has a registered `HumanRenderer`, invokes the plugin renderer (honoring any returned exit code such as QA `summary.exit_code`); otherwise delegates to `apcore_kit.cli.format_exec_result()`.
 6. Registers `inspect` (`list`, `describe`, `validate`) and the 4 local-OS host commands (`studio`, `config`, `cache`, `voices`) on the same root group.
 
@@ -379,10 +381,13 @@ Register ReachReel error codes in `ErrorCodeRegistry` so every failure carries a
 | `REEL_CONFIG_MISSING` | Explicit `--config` path does not exist | `False` | `2` | `400` |
 | `REEL_WORKDIR_NOT_FOUND` | Workdir missing or lacks `manifest.json`/`scenes.json` source record | `False` | `2` | `404` |
 | `REEL_SOURCE_NOT_FOUND` | Source video or footage folder missing | `False` | `2` | `404` |
+| `REEL_INPUT_NOT_FOUND` | Referenced input file (such as voice reference audio) missing | `False` | `2` | `404` |
+| `REEL_VOICE_PROFILE_NOT_FOUND` | Named local voice profile does not exist | `False` | `2` | `404` |
 | `REEL_PATH_ESCAPE` | Symlink escape or traversal outside authorized root/workdir | `False` | `2` | `400` |
 | `REEL_OUTPUT_UNWRITABLE` | Destination directory or parent is not writable | `False` | `2` | `400` |
 | `REEL_WORKDIR_BUSY` | Another writer holds `fcntl.flock` on workdir | `True` | `1` | `409` |
 | `REEL_STALE_CUT_REVISION` | Accepted cut preview no longer matches current workdir revisions | `False` | `1` | `409` |
+| `REEL_VOICE_PROFILE_EXISTS` | Voice profile already exists and `--overwrite` was not specified | `False` | `1` | `409` |
 | `REEL_MISSING_STAGE_INPUT` | Upstream artifact missing; `suggestion` carries next runnable command | `False` | `1` | `400` |
 | `REEL_PREREQUISITE_MISSING` | Ollama unreachable, model missing, or FFmpeg/engine unavailable | `True` | `1` | `503` |
 | `REEL_STAGE_FAILED` | FFmpeg/VLM/TTS/render execution error (includes sanitized stderr tail) | `False` | `1` | `500` |
@@ -418,7 +423,7 @@ HTTP routes never accept arbitrary `capability_id` values or unrestricted paths 
      "host_context": {"config_path": "/abs/path/config.toml", "ui_language": "en"}
    }
    ```
-3. `worker.py` configures unbuffered logging, initializes `create_runtime(include_internal=True)`, binds `ProgressReporter` to logging, executes `runtime.call(capability_id, inputs, context=ctx)`, emits a terminal JSON marker line on failure/success, calls `runtime.close()`, and exits with the canonical exit code (preserving QA `--fail-on-warning` nonzero exit codes). Any newly added feature plugin in `BUILTIN_PLUGINS` is immediately dispatchable by `worker.py` without editing it.
+3. `worker.py` configures logging, creates `create_runtime(include_internal=True)`, binds `HostContext`, executes `runtime.call(capability_id, inputs)` and calls `runtime.close()` in `finally`. Runner currently treats merged stdout/stderr as logs and uses process exit status, preserving nonzero QA exits. See §7 for the proposed structured progress and result protocol.
 4. On cancellation, `JobRunner._terminate_proc()` sends `os.killpg(proc.pid, signal.SIGTERM)`, waits up to 5 s, and escalates to `os.killpg(proc.pid, signal.SIGKILL)` so no orphaned FFmpeg or MLX worker continues mutating the workdir.
 5. Existing `events.jsonl` event stream (`job_queued`, `job_start`, `stage_start`, `log`, `stage_end`, `job_end`, `heartbeat`) and state invariants (`queued -> running -> done | failed | canceled`, `queued -> canceled`) remain unchanged.
 
@@ -468,3 +473,93 @@ print("probe ok")
 '
 done
 ```
+
+<a id="execution-governance"></a>
+
+## 7. Phase two proposal for unified execution governance
+
+**Status — proposed, after the migration in §6.** This is a follow-up to the entire migration, separate from the CLI milestone in §6. The reference environment is Python 3.12, `apcore==0.35.0` and `apcore-kit[cli]==0.3.1`. The reviewed working tree includes the pending `voice_profiles` feature. It registers seven plugins and 27 public capabilities, with an additional internal audition capability in Studio. Treat the counts as a snapshot.
+
+The acceptance scenarios are concrete. A script gets the same QA verdict as Studio. Saving settings during a render cannot silently overwrite the render checkpoint. After canceling and reconnecting, a creator can distinguish successive runs of the same job and resume from the last valid artifacts.
+
+### 7.1 Ownership and trust
+
+**Skip product ACLs for this release.** The local CLI, Studio and its workers act for the same OS user. `APCore.local` already supports a single principal without a custom `Authorizer` or audit sink. Keep local defaults. There is no role matrix, identity store, ACL file or audit database to maintain. Reconsider this decision before accepting requests from distinct users, remote delegates or untrusted extensions with different file or action permissions.
+
+- Keep Studio on loopback by default. Retain token and Origin checks, fixed routes, upload limits, preview allowlists and `resolve_job`. In `discover_jobs`, resolve each candidate and verify containment under `work_root` before reading job markers. Allow an explicitly pinned directory by exact canonical match. Recheck the target before writing. The browser cannot select a capability ID, arbitrary path, host configuration or approval flag. `ExposureFilter` and `discoverable=False` control discovery only.
+- Use `apcore_kit.core` for registry, schema validation, execution, approval and outcome observation. Keep explicit plugins, both executor timeouts at zero, bounded external commands and `runtime.close()` at host shutdown. Keep `apcore_kit.cli` for projection with `host_config=False` and `print_result=False`.
+- Make one executor call per capability. `make` and batch orchestration call application services directly. Instrument stage boundaries in `Pipeline._run_stages` and the separate QA path, including cache hits, without recursively dispatching or relocking. Engines and per-frame, per-segment and per-cue loops stay framework-free.
+- `AdmissionGuard.acquire(view)` receives module, caller, attempt, partition, generation and remaining time without inputs or workdir. Reserve it for measured in-process contention. Keep prerequisite checks in `Pipeline` and services, stale checks in `StageInputs.first_stale`, and cross-process exclusion in OS locks. A `Normalizer` can perform pure input normalization before validation. Neither it nor a `UnitOfWorkFactory` should own media I/O, retries or rollback of FFmpeg writes.
+
+### 7.2 One call scope across three entry paths
+
+| Entry and current dispatch | Proposed integration point | Completion owner |
+|---|---|---|
+| `cli/root.py` → `GroupedModuleGroup` → `runtime.executor` | Wrap `ReachReelGroup.invoke` in the host scope. Kit creates its own Core context. Wrapping `runtime.call` alone misses these commands. | `on_result`, `on_error` and the outer Click boundary |
+| `server/app.py` → `StudioState.call_capability` → `runtime.call` | Bind the trusted configuration per request. Share the request ID across multiple calls such as job details. | The runtime records each capability result. HTTP maps it to the existing response. |
+| `server/runner.py` → `capabilities/worker.py` → `runtime.call` | Store a run ID on `_QueuedRun` and pass it in `host_context` to every fresh stage process. | Worker reports the capability result. Runner owns stage and job state. |
+
+1. Add a small call scope in `capabilities/runtime.py`. Generate `run_id=uuid4().hex` once per CLI invocation, HTTP operation or accepted queue run. Keep `job_id` stable across reruns. A run may contain many Core `trace_id` values. Capture `attempt_id` when available. Never accept these IDs from browser payloads or use them in cache keys, manifests or settings snapshots.
+2. Retain immutable `HostContext` and `use_host_context` in `pipeline/context.py` for configuration, cache and languages. Bind a fresh per-call capture with a `ContextVar` token and reset in `finally`. Pass callbacks explicitly to manually created threads. For Studio, worker and direct Python calls, create `Context.create(data={"run_id": run_id, "origin": origin})` when no context is supplied. Preserve supplied contexts. Use the host scope for CLI correlation. Avoid undeclared schema fields, private Kit hooks and serialized Core objects.
+3. Keep the synchronous `runtime.call` dictionary/exception contract. An async `invoke` would return an `InvocationOutcome`. Never dispatch a second time to retrieve it. Separate help, Click parsing, local utilities, `inspect validate` and `--dry-run` from executed capabilities. Keep `plan` and `suggest-cuts` as business previews.
+
+### 7.3 One business verdict with optional Core diagnostics
+
+Add `capabilities/outcomes.py`. Share its pure `result_exit_code(result)` between CLI and worker. Compute it on the full result before rendering or `--fields` selection. Prioritize a nonzero integer `exit_code`, then a nonzero integer `summary.exit_code`, then `ok is False` → 1, otherwise 0. Exclude booleans from integer checks. Preserve existing nonzero human renderer overrides during migration and test parity before removing duplicated verdict logic.
+
+| Probe on the pinned SDK | Core observation | Product behavior |
+|---|---|---|
+| `check-video` on an empty temporary workdir | `module_outcome="ok"` | The report has `ok=false`, `summary.exit_code=1`. Return the report, exit 1 and fail the queued stage. |
+| Module raises a domain error during execution | Error snapshot available | Translate `ModuleError` once via §4.5. Preserve suggestions and retry metadata. |
+| Missing module, missing required field or denied approval | No snapshot in these probes | Record the rejection at the host. Use Kit's existing error formatting once. |
+| Worker terminated before returning | Snapshot may be absent | Runner resolves cancellation or abnormal exit from the child process. |
+
+Install a synchronous `OutcomeObserver.observe(snapshot)` through the existing `create_runtime(outcome_observers=...)` seam. The default tuple is currently empty. Copy only `module_id`, `trace_id`, `attempt_id`, `execution_state`, `module_outcome`, `duration_ms` and `error_code` into the current capture. Step 11 supplies a snapshot dictionary. Measure host elapsed time separately. Skip inputs, outputs, free text, paths, prompts and credentials even when SDK fields are marked redacted. Avoid default payload logging by `LoggingObserver`. Core-only metrics cannot classify failed QA.
+
+The host finalizes one record per dispatch with `run_id`, `origin`, optional Core fields, verdict, error code and elapsed time. Guard against double completion when a hook raises `SystemExit`. Treat a rendering failure separately from an already completed write. No observer performs disk or network I/O. Drop optional diagnostics on failure or saturation. Keep CLI diagnostics on stderr and read-only calls free of new files. Preserve response shapes. Never retry a write based solely on `retryable`. Kit calls `on_error(ModuleErrorContext)` before formatting the error. Record the code and exit status there and return normally.
+
+Keep `REEL_ERROR_SPECS` as the source for the application registry, exit codes and HTTP mappings. `APCoreOptions` has no application error-registry parameter. Add the working tree's missing `REEL_VOICE_PROFILE_NOT_FOUND` and `REEL_INPUT_NOT_FOUND` (exit 2, HTTP 404) and `REEL_VOICE_PROFILE_EXISTS` (exit 1, HTTP 409). Check every emitted `REEL_*` code against the table in conformance tests. Preserve SDK codes such as `APPROVAL_DENIED`.
+
+### 7.4 Confirmation and consistent writes
+
+**Deletion.** The pending `reel.voice_profile.delete` removes a directory with both safety annotations off. Set `destructive=True` and `requires_approval=True`. With those flags and a stubbed delete, Kit returned 46 on unattended denial, executed once with `--yes`, and performed zero writes with `--dry-run` while reporting approval required. Direct callers must supply an explicit approval handler. Studio and workers have no interactive handler or delete route.
+
+Kit 0.3.1 honors `APCORE_CLI_AUTO_APPROVE=1` even with host configuration disabled. Its TTY prompt can enter stdout. For deletion, wrap `CliApprovalHandler` in the CLI host. For a matching top-level command with explicit `--yes` from Click's command line, delegate to Kit. Otherwise deny unattended or machine output, missing command context, nested requests and ambient auto-approval via `ApprovalResult`. For interactive human output show the target and consequence on stderr and delegate confirmation to Kit. Test both TTY and redirected output. Leave conditional creation/export under explicit overwrite checks. Built-in policy rules match module metadata and cannot distinguish an existing file by input alone. Restrict Studio's existing automatic overwrite to its managed export destination.
+
+**Settings and QA.** Extract the nonblocking directory `flock` in `pipeline/orchestrator.py` into a shared application context manager. Keep the decorator as a caller. Acquire once per write operation.
+
+1. Move `PUT /api/jobs/{id}/settings` from direct manifest writes to `reel.internal.update_settings` in the editing plugin. Preserve the flat HTTP body and `{ok, updated, job}` response. Resolve the workdir server-side and pass `{workdir, changes}` to a hidden, non-readonly module. Filter to the existing allowlist, reject empty patches, validate ranges, finite numbers and strict booleans. Test the change from coercing strings such as `"false"`.
+2. In `pipeline/edit_service.py`, lock, reread the manifest, merge `settings_snapshot` and relevant `render_settings`, stamp `artifact_inputs[stage].studio_settings_rev` only for affected stages, and publish once via `atomic_write_json`. Release before refreshing job details. Invalid input returns 400. Contention returns `REEL_WORKDIR_BUSY` / 409 with no write.
+3. Move standalone `CheckVideoModule` report generation and `attach_to_manifest` into a locked service. Reuse the inner operation from already-locked `Pipeline.run`. Publish the report before its manifest reference. On interruption, validate disk state and rerun pending work. Each file replacement is atomic individually.
+
+### 7.5 Progress, cancellation and recovery
+
+Extend `core/progress.py` with an optional synchronous sink. Emit typed counts at their origin independently of INFO logging. Retain human logs and heartbeats. Mark completion after checkpoint publication. `Context.report_progress` is async. Future async modules can use `with_progress_reporter` and await the callback. Avoid creating an event loop per update in synchronous media code.
+
+Negotiate `event_protocol=1` in the trusted worker request. On supported POSIX hosts, inherit a dedicated pipe using `pass_fds`. Pass its write descriptor number in a Runner-controlled environment variable. Close unused descriptors immediately and drain concurrently with merged stdout/stderr logs. Legacy workers or absent negotiation keep log-only behavior. Never parse tool output as control messages.
+
+```json
+{"v":1,"kind":"progress","done":12,"total":40}
+```
+
+```json
+{"v":1,"kind":"result","exit_code":1,"error_code":"REEL_STAGE_FAILED"}
+```
+
+- Use UTF-8 JSON lines up to 4 KiB. Require integer `done >= 0`, optional positive `total >= done`, and allow optional trace ID and registered error code on results. Drop malformed, oversized and unknown frames. Coalesce progress to four updates per second per worker. Use bounded nonblocking writes so a slow client cannot stall rendering.
+- Runner supplies job, run, stage, time and sequence. Add optional `run_id` and structured progress to SSE while preserving existing events and `since` replay. Seed `seq` once from the last valid record per active stream under the runner lock. Avoid rescanning `events.jsonl` on each update. Handle a truncated tail before appending. Keep logs out of the control path.
+- In `server/app.py`, emit an SSE `id` for sequenced events and resume after the larger valid cursor from `Last-Event-ID` and `since`. In `server/static/app.js`, subscribe to `progress` in `connectEvents`, deduplicate by `seq` and update counters for the current `run_id` only. Drop progress first on subscriber overflow. Disconnect if a terminal event cannot be delivered so the client can replay it.
+- Check cancellation before spawn and again when installing `_active_proc`. Terminate the process group with `SIGTERM`, escalate after five seconds to `SIGKILL`, reap and close readers. Accepted cancellation wins over a racing success. Otherwise process exit is authoritative even with a missing or contradictory result frame. Emit one `stage_end` per started stage and one `job_end` per run while the runner lives. On restart reload the manifest and artifacts, recompute pending stages and assign a new run ID.
+
+### 7.6 Delivery order and release gates
+
+| Slice | Files and acceptance criteria |
+|---|---|
+| 1 · P0 · Outcomes and context | `capabilities/{runtime,outcomes,errors,worker}.py`, `cli/root.py`, `server/app.py`. Interleave distinct configurations, inject observer failure and test direct calls, Click, HTTP and worker. Compare strict QA, batch failures, schema errors, JSON and field selection. Assert one verdict and no leaked data. |
+| 2 · P0 · Writes and confirmation | Editing, stages and voice-profile plugins, pipeline services, Studio routes and CLI handler. Hold a real cross-process lock during settings and QA. Test invalid patches, symlink escape, pinned jobs, approval denial, environment bypass, explicit confirmation and preflight with temporary profiles. |
+| 3 · P1 · Structured progress | `core/progress.py`, orchestrator, worker and `server/runner.py`. Ship readers before writers. Test old workers, malformed frames, cancellation during spawn, TERM-resistant children, reconnect by sequence and a successful subsequent run. |
+| 4 · P1 · Release checks | Run repository gates and generated-media resume tests on Python 3.11 and 3.12. Compare cache keys, artifacts and manifests. Benchmark 30 paired cold starts and large catalog calls with observation on/off. Proposed median overhead budgets are 10 ms for startup and 5% for large results because Core copies snapshots per observer. |
+
+Extend `test_capabilities_runtime.py`, `test_plugin_conformance.py`, `test_cli_json_status.py`, `test_voice_profiles.py`, `test_studio_server.py` and `test_live_progress.py` under `tests/unit/`. Exercise generated-media recovery in `tests/integration/test_resume.py`.
+
+Deliver slices independently. Update both languages of user docs, locale catalogs and changelogs with behavior changes. Disable optional telemetry by removing the observer tuple and omit protocol negotiation to revert to log-only workers. Keep write locks and confirmation in place. No new service, dependency, configuration file or manifest migration is required.

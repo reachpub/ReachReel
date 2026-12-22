@@ -111,6 +111,22 @@ class PluginConformanceTest(unittest.TestCase):
                 f"create_runtime() lazily violated cold-start purity by importing {mod}",
             )
 
+    def test_all_emitted_error_codes_are_registered(self) -> None:
+        from pathlib import Path
+
+        from reachreel.capabilities.errors import REEL_ERROR_SPECS
+
+        registered = {code for code, *_ in REEL_ERROR_SPECS}
+        pattern = re.compile(r'["\'](REEL_[A-Z0-9_]+)["\']')
+        src_root = Path(__file__).resolve().parents[2] / "src" / "reachreel"
+        emitted: set[str] = set()
+        for path in src_root.rglob("*.py"):
+            if path.name == "errors.py":
+                continue
+            emitted.update(pattern.findall(path.read_text(encoding="utf-8")))
+        missing = sorted(emitted - registered)
+        self.assertEqual(missing, [], f"Unregistered REEL_* error codes found: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()

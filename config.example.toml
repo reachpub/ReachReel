@@ -26,6 +26,8 @@ max_scenes = 160
 
 # Speaking style preset: oral | casual | literary | documentary | commentary
 style_preset = "oral"
+# Optional speech register override: casual | balanced | formal (empty inherits from style_preset)
+speech_tone = ""
 # Custom narration style prompt. Non-empty overrides style_preset.
 style = ""
 script_oral_polish = true
@@ -56,6 +58,9 @@ tts_seed = -1                # >= 0 fixes the RNG seed for reproducible TTS
 tts_chunk_pause_seconds = 0.12  # silence pause in seconds between split chunks within a segment
 tts_pitch = 0.0              # pitch shift in semitones (e.g. -1.5 to +1.5)
 tts_volume = 1.0             # pre-mix narration gain multiplier
+indextts_model = "mlx-community/IndexTTS-1.5" # IndexTTS MLX model for zero-shot voice cloning
+voice_profile = ""           # named local voice profile under data_root/voices/<name>
+voice_polish = "raw"         # raw | crisp | crisp_magnetic | ultra_clear
 say_voice = ""               # empty = language default (Tingting, Samantha, Daniel)
 
 subtitle_model = "mlx-community/whisper-large-v3-turbo"
@@ -80,6 +85,7 @@ bgm_volume = 0.20
 bgm_duck_db = -16.0
 ambient_volume = 0.16
 ambient_duck_db = -10.0
+ambient_clean = "off"        # off | auto | on (outdoor wind-noise highpass filter)
 loudness = -14.0
 peak_ceiling = -1.5
 accurate_loudness = true   # measure first, then linear-normalize

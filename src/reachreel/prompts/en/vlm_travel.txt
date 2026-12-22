@@ -1,0 +1,21 @@
+Review these {n} chronological keyframes from {start:.3f}-{end:.3f}s. This is an outdoor street, scenery, or travel shot. First describe literally what is visible, then judge strictly whether this shot **actually deserves narration**.
+{context}
+Return only a single JSON object:
+{{
+  "shot_role": "hero | transition | filler | occluded",
+  "worth_speaking": 0,
+  "highlight": "If worth_speaking >= 3, ONE concrete visible hook worth mentioning (under 15 words); otherwise empty string",
+  "skip_reason": "If not hero or worth_speaking <= 2, briefly note why to leave it silent",
+  "summary": "One natural spoken sentence capturing literally what is visible (under 25 words)",
+  "place": "Identifiable setting or place type (e.g., foggy bridge, cable car street, waterfall overlook); use 'unknown' if unclear",
+  "subjects": ["Main visible landmarks, vehicles, scenery, or people"],
+  "details": ["Concrete visible lighting, weather, framing, occlusion, color contrast, readable signs, or texture"],
+  "mood": "Specific sensory atmosphere (e.g., misty and hushed, bright and bustling), avoid vague adjectives",
+  "narration_hint": "Concrete hook when worth_speaking >= 3; otherwise 'leave silent for ambient sound'"
+}}
+Curation criteria:
+- `hero` (worth_speaking 4-5): iconic framing, striking light/weather contrast, clear reveal, or genuinely interesting moment.
+- `transition` (1-2; occasionally 3): plain walking, traffic, or connecting pan.
+- `filler` (0-1): low information, repetitive, or unclear subject.
+- `occluded` (0): dominant blurred foreground railing/pole/obstacle or heavy motion blur.
+Do not invent names, locations, prices, history, or events not visible in the frames. Use 'unknown' when unsure. Use plain, literal wording—avoid poetic metaphors. Compare first vs last frame directly: say "nearly static" if clouds/subjects do not move, and "steady brightness" if lighting barely changes.

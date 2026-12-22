@@ -194,7 +194,8 @@ Tuning suggestions:
 
 | Field | Default | Description | CLI option |
 |---|---|---|---|
-| `style_preset` | `oral` | Speaking style preset: `oral` (natural spoken conversation), `casual` (relaxed vlog), `literary` (written prose), `documentary` (steady broadcast), `commentary` (creator storytelling) | `--narration-preset` |
+| `style_preset` | `oral` | Speaking style preset: `oral`, `casual`, `literary`, `documentary`, `commentary`, `citywalk` (street walk with breathing room), `travel_vlog` (hook-first travel creator), `street_doc` (warm street documentary) | `--narration-preset` |
+| `speech_tone` | `""` | Speech register override: `casual` (short spoken phrasing), `balanced` (natural flow), or `formal` (structured written prose); empty inherits from `style_preset` | `--speech-tone` |
 | `style` | Empty | Custom narration style prompt; when non-empty, overrides `style_preset` | `--narration-style` |
 | `script_oral_polish` | `true` | Run a spoken-delivery polish pass when using a spoken preset (`oral`, `casual`, `commentary`) without a custom `style` | `--oral-polish`, `--no-oral-polish` |
 | `brief` | Empty | Background such as shooting location, people, and activities; strongly recommended | `--video-context` |
@@ -221,10 +222,13 @@ For example, 90 seconds at 3.9 characters/second and 0.5 density → about 175 c
 
 | Field | Default | Description | CLI option |
 |---|---|---|---|
-| `tts_engine` | `kokoro` | `kokoro`, `qwen3` (expressive CustomVoice / VoiceDesign / Base cloning via MLX), or `say` (macOS debug fallback) | `--voice-engine` |
+| `tts_engine` | `kokoro` | `kokoro`, `qwen3` (expressive CustomVoice / VoiceDesign / Base cloning via MLX), `indextts` (clear zero-shot cloning via MLX), or `say` (macOS debug fallback) | `--voice-engine` |
 | `tts_language` | `""` | Voiceover language as a BCP 47 tag (`zh-CN`, `en-US`, `en-GB`, ...). Empty follows `content_language`. Engine codes stay internal, and a voice whose language disagrees is rejected; see [LANGUAGES.md](LANGUAGES.md). `zh-CN`, `en-US`, and `en-GB` are validated for `kokoro` and `qwen3` | `--voice-language` |
 | `kokoro_model` | `mlx-community/Kokoro-82M-4bit` | Kokoro MLX model | — |
 | `qwen3_model` | `""` | Qwen3-TTS MLX model; empty auto-selects `mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit` (or `mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16` when `tts_ref_audio` is set) | `--qwen3-model` |
+| `indextts_model` | `mlx-community/IndexTTS-1.5` | IndexTTS MLX model for zero-shot voice cloning | `--indextts-model` |
+| `voice_profile` | `""` | Named reusable local voice profile stored under `data_root/voices/<name>` | `--voice-profile` |
+| `voice_polish` | `raw` | Narration clarity and EQ polish preset: `raw`, `crisp`, `crisp_magnetic`, or `ultra_clear` | `--voice-polish` |
 | `voice` | `""` | Voice name; empty follows the resolved language and engine (`zf_xiaoxiao`/`af_heart`/`bf_emma` for `kokoro`; `Serena`/`Ryan` for `qwen3`). Kokoro also accepts comma-separated voice blending such as `zf_xiaoxiao,zf_xiaoni` | `--voice` |
 | `tts_speed` | `1.0` | Base speech rate; `1.0` is normal, `>1` is faster | `--voice-speed` |
 | `tts_instruct` | `""` | Natural-language emotion/delivery instruction for Qwen3 `CustomVoice`, or voice description for `VoiceDesign` | `--voice-instructions` |
@@ -403,6 +407,7 @@ reachreel render output/xxx --subtitle-size 52
 | `bgm_duck_db` | `-16.0` | BGM ducking depth; a larger absolute value ducks harder | `--background-music-reduction` |
 | `ambient_volume` | `0.16` | Base ambient audio volume | `--original-audio-volume` |
 | `ambient_duck_db` | `-10.0` | Ambient ducking depth | `--original-audio-reduction` |
+| `ambient_clean` | `off` | Outdoor wind-noise cleanup for original ambient audio: `off`, `auto`, or `on` | `--ambient-clean` |
 | `loudness` | `-14.0` | Target loudness for the final mix | `--loudness` |
 | `peak_ceiling` | `-1.5` | True-peak ceiling in dBTP | — |
 | `accurate_loudness` | `true` | Measure the mix first, then linear-normalize | — |

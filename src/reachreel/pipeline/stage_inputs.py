@@ -62,11 +62,12 @@ NARRATION_OMITTED = "no_grounded_narration"
 NARRATION_SILENT = "planned_silence"
 
 _INPUT_FILES = {
-    # The script wording depends on the whole-video analysis, never the other way round.
-    "script": ("profile.json",),
+    # The script wording depends on the whole-video analysis (and optional travel-mode
+    # audio_profile.json / travel_arc.json when present), never the other way round.
+    "script": ("profile.json", "audio_profile.json", "travel_arc.json"),
     "tts": ("script.json", "scenes.json", "cuts.json"),
     "subtitles": ("narration.wav", "timeline.json"),
-    "mix": ("narration.wav", "timeline.json", "cuts.json"),
+    "mix": ("narration.wav", "timeline.json", "cuts.json", "audio_profile.json", "travel_arc.json"),
     "render": ("mix.wav", "subtitles.srt", "timeline.json", "cuts.json"),
 }
 _SOURCE_STAGES = {"profile", "vlm", "tts", "mix", "render"}

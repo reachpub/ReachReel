@@ -203,6 +203,21 @@ def _cue_texts(text: str, max_chars: int, max_lines: int) -> list[str]:
     return cues
 
 
+def _sentence_cue_texts(text: str, max_chars: int, max_lines: int) -> list[str]:
+    """Split text into sentence-scoped cues so long segments never bunch onto one screen."""
+    cleaned = _clean(text)
+    if not cleaned:
+        return []
+    if " " in cleaned:
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    else:
+        sentences = [s for s in re.split(r"(?<=[。！？])", cleaned) if s]
+    cues: list[str] = []
+    for sentence in sentences:
+        cues.extend(_cue_texts(sentence, max_chars, max_lines))
+    return cues
+
+
 def cues_from_timeline(
     segments: list[NarrationSegment],
     *,
@@ -223,15 +238,28 @@ def cues_from_timeline(
         pieces = _cue_texts(segment.text, max_chars, max_lines)
         if not pieces:
             continue
+        window_duration = window_end - window_start
+        if window_duration > max_seconds * len(pieces):
+            sentence_pieces = _sentence_cue_texts(segment.text, max_chars, max_lines)
+            if len(sentence_pieces) > len(pieces):
+                pieces = sentence_pieces
         weights = [_piece_weight(piece) for piece in pieces]
         total_weight = sum(weights) or 1.0
         cursor = window_start
-        for piece, weight in zip(pieces, weights):
+        for piece_index, (piece, weight) in enumerate(zip(pieces, weights, strict=True)):
             share = weight / total_weight
-            length = max(0.8, min(max_seconds, (window_end - window_start) * share))
-            end = min(window_end, cursor + length)
-            if end - cursor < 0.35:
-                end = min(window_end, cursor + 0.8)
+            raw_len = window_duration * share
+            if piece_index == len(pieces) - 1:
+                end = window_end
+            else:
+                length = (
+                    max(0.8, min(max_seconds, raw_len))
+                    if window_duration <= max_seconds * len(pieces)
+                    else max(0.8, raw_len)
+                )
+                end = min(window_end, cursor + length)
+                if end - cursor < 0.35:
+                    end = min(window_end, cursor + 0.8)
             cues.append(Cue(start=cursor, end=end, text=piece))
             cursor = end
         if cues:

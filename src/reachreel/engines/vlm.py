@@ -3486,6 +3486,298 @@ def _refine_action(
         action["refinement"] = refined
 
 
+def _encode_frames_content(frame_paths: list[str | Path], max_width: int) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    for path_str in frame_paths:
+        picture = cv2.imread(str(path_str))
+        if picture is None:
+            continue
+        height, width = picture.shape[:2]
+        scale = min(1.0, float(max_width) / max(height, width))
+        if scale < 1.0:
+            picture = cv2.resize(
+                picture,
+                (max(1, round(width * scale)), max(1, round(height * scale))),
+                interpolation=cv2.INTER_AREA,
+            )
+        ok, jpeg = cv2.imencode(".jpg", picture)
+        if ok:
+            content.append({"type": "image_url", "image_url": {"url": _jpeg_data_uri(jpeg.tobytes())}})
+    return content
+
+
+_SHOT_ROLES = frozenset({"hero", "transition", "filler", "occluded"})
+
+
+def _normalize_shot_role(value: Any) -> str:
+    role = str(value or "").strip().lower()
+    return role if role in _SHOT_ROLES else ""
+
+
+def _normalize_worth_speaking(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return max(0, min(5, round(value)))
+    raw = str(value).strip()
+    if not raw:
+        return None
+    try:
+        return max(0, min(5, round(float(raw))))
+    except ValueError:
+        return None
+
+
+_MAX_TRAVEL_ARC_SCENES = 24
+
+
+def _select_labeled_arc_frames(
+    scenes: list[Scene], *, max_frames: int = 12,
+) -> list[tuple[int, float, str]]:
+    """Select chronological frames labeled with (scene_id, timestamp, path).
+
+    Uses up to two frames per scene when ``len(scenes) * 2 <= max_frames``,
+    and otherwise selects one dedicated middle frame per scene so every scene
+    remains grounded in its own labeled visual evidence.
+    """
+    candidates = [scene for scene in scenes if scene.frames]
+    if not candidates:
+        return []
+    if len(candidates) == 1:
+        scene = candidates[0]
+        step = max(1.0, (len(scene.frames) - 1) / float(max(1, min(len(scene.frames), 4) - 1)))
+        indices = (
+            list(range(len(scene.frames)))
+            if len(scene.frames) <= 4
+            else [round(i * step) for i in range(4)]
+        )
+        return [
+            (
+                scene.id,
+                scene.frame_times[idx] if idx < len(scene.frame_times) else scene.start,
+                scene.frames[idx],
+            )
+            for idx in dict.fromkeys(indices)
+        ]
+    per_scene = 2 if len(candidates) * 2 <= max_frames else 1
+    labeled: list[tuple[int, float, str]] = []
+    for scene in candidates:
+        count = len(scene.frames)
+        if per_scene == 2 and count >= 2:
+            indices = [0, count - 1]
+        else:
+            indices = [count // 2]
+        for idx in indices:
+            ts = (
+                scene.frame_times[idx]
+                if idx < len(scene.frame_times)
+                else (scene.start + scene.end) / 2.0
+            )
+            labeled.append((scene.id, float(ts), scene.frames[idx]))
+    return labeled
+
+
+def _encode_labeled_frames_content(
+    labeled_frames: list[tuple[int, float, str]], max_width: int,
+) -> list[dict[str, Any]]:
+    content: list[dict[str, Any]] = []
+    for scene_id, ts, path in labeled_frames:
+        encoded = _encode_frames_content([path], max_width)
+        if encoded:
+            content.append({"type": "text", "text": f"[scene_id={scene_id}, {ts:.1f}s]"})
+            content.extend(encoded)
+    return content
+
+
+def analyze_travel_arc(
+    client: OllamaClient,
+    scenes: list[Scene],
+    *,
+    max_width: int = 768,
+    context: str = "",
+    audio_context: str = "",
+    content_language: str = "zh",
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
+    """Analyze a continuous outdoor/travel take in one cohesive VLM pass."""
+    if not scenes or any(not scene.frames for scene in scenes):
+        return None, None
+    labeled_frames = _select_labeled_arc_frames(scenes, max_frames=12)
+    if not labeled_frames:
+        return None, None
+    sampled_scene_ids = {scene_id for scene_id, _, _ in labeled_frames}
+    if any(scene.id not in sampled_scene_ids for scene in scenes):
+        return None, None
+    duration = max(scene.end for scene in scenes)
+    windows = "\n".join(
+        f"- scene_id={scene.id}: {scene.start:.1f}-{scene.end:.1f}s"
+        for scene in scenes
+    )
+    context_block = (
+        text(content_language, "vlm.context_label", context=context) if context else ""
+    )
+    prompt = load_prompt(content_language, "vlm_travel_arc").format(
+        n=len(labeled_frames),
+        duration=duration,
+        context=context_block,
+        audio_context=audio_context,
+        scene_count=len(scenes),
+        scene_windows=windows,
+    )
+    content = _encode_labeled_frames_content(labeled_frames, max_width)
+    content.append({"type": "text", "text": prompt})
+    raw = client.chat(
+        [{"role": "user", "content": content}],
+        temperature=0.25,
+        max_tokens=max(1600, len(scenes) * 160),
+    )
+    data = _json_from_text(raw)
+    if not data:
+        return None, None
+    beats_raw = data.get("beats")
+    if not isinstance(beats_raw, list) or not beats_raw:
+        return None, None
+    by_scene_id: dict[int, dict[str, Any]] = {}
+    for idx, beat in enumerate(beats_raw):
+        if not isinstance(beat, dict):
+            continue
+        raw_id = beat.get("scene_id")
+        sid = int(raw_id) if isinstance(raw_id, (int, float)) else (scenes[idx].id if idx < len(scenes) else -1)
+        by_scene_id[sid] = beat
+    place = str(data.get("place") or "").strip() or text(content_language, "vlm.unknown")
+    results: list[dict[str, Any]] = []
+    curated_ids: list[int] = []
+    for scene in scenes:
+        beat = by_scene_id.get(scene.id) or {}
+        summary = str(beat.get("summary") or "").strip()
+        if not summary:
+            return None, None
+        shot_role = _normalize_shot_role(beat.get("shot_role"))
+        worth = _normalize_worth_speaking(beat.get("worth_speaking"))
+        highlight = str(beat.get("highlight") or "").strip()
+        skip_reason = str(beat.get("skip_reason") or "").strip()
+        if shot_role not in {"filler", "occluded"} and worth is not None and worth >= 3:
+            curated_ids.append(scene.id)
+        results.append(
+            {
+                "summary": summary,
+                "place": place,
+                "details": _as_list(beat.get("details")),
+                "mood": str(beat.get("mood") or "").strip(),
+                "narration_hint": str(beat.get("narration_hint") or "").strip(),
+                "subjects": _as_list(beat.get("subjects")),
+                "shot_role": shot_role,
+                "worth_speaking": worth,
+                "highlight": highlight,
+                "skip_reason": skip_reason,
+                "actions": [],
+                "timed_actions": [],
+                "frame_facts": [],
+                "entities": [],
+                "entity_event_candidates": [],
+            }
+        )
+    peak_raw = data.get("peak_window")
+    peak_window: list[float] | None = None
+    if isinstance(peak_raw, (list, tuple)) and len(peak_raw) == 2:
+        try:
+            ps, pe = float(peak_raw[0]), float(peak_raw[1])
+            if 0.0 <= ps < pe <= duration + 0.5 and pe - ps >= 1.5:
+                peak_window = [round(ps, 1), round(min(duration, pe), 1)]
+        except (TypeError, ValueError):
+            peak_window = None
+    arc = {
+        "place": place,
+        "arc_summary": str(data.get("arc_summary") or "").strip(),
+        "mood_arc": str(data.get("mood_arc") or "").strip(),
+        "peak_window": peak_window,
+        "curated_scene_ids": curated_ids,
+    }
+    return arc, results
+
+
+def analyze_scene_travel(
+    client: OllamaClient,
+    scene: Scene,
+    *,
+    max_width: int = 768,
+    context: str = "",
+    content_language: str = "zh",
+) -> dict[str, Any]:
+    """Lightweight single-call VLM analysis for outdoor street, scenery, and travel shots."""
+    if not scene.frames:
+        return {
+            "summary": text(content_language, "vlm.no_frames", id=scene.id, start=scene.start, end=scene.end),
+            "place": text(content_language, "vlm.unknown"),
+            "details": [],
+            "mood": "",
+            "narration_hint": "",
+            "subjects": [],
+            "actions": [],
+            "timed_actions": [],
+            "frame_facts": [],
+            "entities": [],
+            "entity_event_candidates": [],
+            "quality": {
+                "code": "vlm.no_frames",
+                "params": {"scene": scene.id},
+                "severity": "warning",
+            },
+        }
+    context_block = (
+        text(content_language, "vlm.context_label", context=context) if context else ""
+    )
+    prompt = load_prompt(content_language, "vlm_travel").format(
+        start=scene.start,
+        end=scene.end,
+        n=len(scene.frames),
+        context=context_block,
+    )
+    content = _encode_frames_content(scene.frames, max_width)
+    content.append({"type": "text", "text": prompt})
+    raw = client.chat(
+        [{"role": "user", "content": content}],
+        temperature=0.25,
+        max_tokens=512,
+    )
+    data = _json_from_text(raw)
+    if not data:
+        return {
+            "summary": raw.strip()[:120] or text(content_language, "vlm.analysis_failed"),
+            "place": text(content_language, "vlm.unknown"),
+            "details": [],
+            "mood": "",
+            "narration_hint": "",
+            "subjects": [],
+            "actions": [],
+            "timed_actions": [],
+            "frame_facts": [],
+            "entities": [],
+            "entity_event_candidates": [],
+            "quality": {
+                "code": "vlm.unparsed",
+                "params": {"scene": scene.id},
+                "severity": "warning",
+            },
+        }
+    return {
+        "summary": str(data.get("summary") or "").strip(),
+        "place": str(data.get("place") or "").strip() or text(content_language, "vlm.unknown"),
+        "details": _as_list(data.get("details")),
+        "mood": str(data.get("mood") or "").strip(),
+        "narration_hint": str(data.get("narration_hint") or "").strip(),
+        "subjects": _as_list(data.get("subjects")),
+        "shot_role": _normalize_shot_role(data.get("shot_role")),
+        "worth_speaking": _normalize_worth_speaking(data.get("worth_speaking")),
+        "highlight": str(data.get("highlight") or "").strip(),
+        "skip_reason": str(data.get("skip_reason") or "").strip(),
+        "actions": [],
+        "timed_actions": [],
+        "frame_facts": [],
+        "entities": [],
+        "entity_event_candidates": [],
+    }
+
+
 def analyze_scene(
     client: OllamaClient,
     scene: Scene,
@@ -3893,6 +4185,7 @@ def settings_key(
     blade_geometry: bool = False,
     cut_completion: str = "auto",
     entity_analysis: bool = False,
+    analysis_mode: str = "action",
 ) -> str:
     """Fingerprint the endpoint, prompt, and options for VLM analysis."""
     try:
@@ -3902,6 +4195,19 @@ def settings_key(
         endpoint = ("", sha1_text(base_url), "")
     else:
         endpoint = (url.scheme, url.netloc.rsplit("@", 1)[-1].lower(), url.path)
+    if analysis_mode == "travel":
+        travel_settings = {
+            "endpoint": endpoint,
+            "language": content_language,
+            "model": model,
+            "analysis_mode": "travel",
+            "travel_prompt": load_prompt(content_language, "vlm_travel"),
+            "travel_arc_prompt": load_prompt(content_language, "vlm_travel_arc"),
+            "max_width": max_width,
+            "frame_dedup": frame_dedup,
+            "context": context,
+        }
+        return sha1_text(json.dumps(travel_settings, sort_keys=True, ensure_ascii=False))
     settings = {
         "endpoint": endpoint,
         "language": content_language,
@@ -4316,10 +4622,15 @@ def analyze_scenes(
     decode_rgb: RgbFrameDecoder | None = None,
     cut_completion: str = "auto",
     entity_analysis: bool = False,
+    analysis_mode: str = "action",
+    audio_context: str = "",
+    continuous_take: bool = False,
+    travel_arc_out: dict[str, Any] | None = None,
     report: Callable[[str], None] | None = None,
 ) -> list[QualityFlag]:
     if report is None:
         report = partial(LOG.info, "%s")
+    is_travel = analysis_mode == "travel"
     settings_key_value = settings_key(
         content_language=content_language,
         model=model,
@@ -4332,7 +4643,8 @@ def analyze_scenes(
         local_sampling=sample_frames is not None,
         blade_geometry=decode_rgb is not None,
         cut_completion=cut_completion,
-        entity_analysis=entity_analysis,
+        entity_analysis=entity_analysis and not is_travel,
+        analysis_mode=analysis_mode,
     )
     scene_cache = {} if force else _load_scene_cache(cache_path, settings_key_value)
     shared_cache = {} if force else _load_scene_cache(shared_cache_path, settings_key_value)
@@ -4355,24 +4667,68 @@ def analyze_scenes(
     if reused:
         status = t("progress.reused", message=status, count=reused)
     report(status)
+    if (
+        pending
+        and is_travel
+        and continuous_take
+        and 2 <= len(scenes) <= _MAX_TRAVEL_ARC_SCENES
+        and len(pending) == len(scenes)
+    ):
+        LOG.info("Analyzing continuous travel take (%d windows) in a single VLM pass...", len(scenes))
+        try:
+            arc, arc_results = analyze_travel_arc(
+                OllamaClient(base_url, model),
+                scenes,
+                max_width=max_width,
+                context=context,
+                audio_context=audio_context,
+                content_language=content_language,
+            )
+        except Exception as exc:  # noqa: BLE001 - fall back to per-scene travel analysis
+            LOG.warning("Continuous travel arc analysis unavailable; falling back per-scene: %s", exc)
+            arc, arc_results = None, None
+        if arc is not None and arc_results is not None and len(arc_results) == len(scenes):
+            for idx, (scene, res, key) in enumerate(zip(scenes, arc_results, keys, strict=True)):
+                results[idx] = res
+                if key is not None:
+                    scene_cache[key] = res
+                _apply(scene, res)
+            if travel_arc_out is not None:
+                travel_arc_out.clear()
+                travel_arc_out.update(arc)
+            if cache_path:
+                _save_scene_cache(cache_path, settings_key_value, scene_cache)
+            report(count_progress(label, total, total))
+            pending = []
     if pending:
         LOG.debug("Analyzing %d scenes with the local VLM (%s)", len(pending), model)
         failed = 0
         partial_scenes = 0
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             futures = {
-                pool.submit(
-                    analyze_scene,
-                    OllamaClient(base_url, model),
-                    scenes[index],
-                    max_width=max_width,
-                    context=context,
-                    content_language=content_language,
-                    sample_frames=sample_frames,
-                    crop_frame=crop_frame,
-                    decode_rgb=decode_rgb,
-                    cut_completion=cut_completion,
-                    entity_analysis=entity_analysis,
+                (
+                    pool.submit(
+                        analyze_scene_travel,
+                        OllamaClient(base_url, model),
+                        scenes[index],
+                        max_width=max_width,
+                        context=context,
+                        content_language=content_language,
+                    )
+                    if is_travel
+                    else pool.submit(
+                        analyze_scene,
+                        OllamaClient(base_url, model),
+                        scenes[index],
+                        max_width=max_width,
+                        context=context,
+                        content_language=content_language,
+                        sample_frames=sample_frames,
+                        crop_frame=crop_frame,
+                        decode_rgb=decode_rgb,
+                        cut_completion=cut_completion,
+                        entity_analysis=entity_analysis,
+                    )
                 ): (index, key)
                 for index, key in pending
             }
@@ -4403,7 +4759,7 @@ def analyze_scenes(
                 if cache_path and completed % 3 == 0:
                     _save_scene_cache(cache_path, settings_key_value, scene_cache)
     boundary_review_failures: dict[int, int] = {}
-    if sample_frames is not None and crop_frame is not None and decode_rgb is not None:
+    if not is_travel and sample_frames is not None and crop_frame is not None and decode_rgb is not None:
         if total > 1:
             report(t("progress.scene_review"))
         boundary_client = OllamaClient(base_url, model)
@@ -4567,3 +4923,7 @@ def _apply(scene: Scene, result: dict[str, Any]) -> None:
     scene.entity_event_candidates = result.get("entity_event_candidates") or []
     scene.visibility = result.get("visibility")
     scene.shot_visibility = result.get("shot_visibility") or []
+    scene.shot_role = _normalize_shot_role(result.get("shot_role"))
+    scene.worth_speaking = _normalize_worth_speaking(result.get("worth_speaking"))
+    scene.highlight = str(result.get("highlight") or "").strip()
+    scene.skip_reason = str(result.get("skip_reason") or "").strip()

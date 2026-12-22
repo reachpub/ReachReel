@@ -100,7 +100,20 @@ def bgm_license_markdown(entries: list[dict[str, Any]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def pick_bgm(settings: Settings) -> Path | None:
+def _style_mood_keywords(hint: str) -> tuple[str, ...]:
+    key = (hint or "").strip().lower()
+    mapping: dict[str, tuple[str, ...]] = {
+        "citywalk": ("calm", "relaxed", "chill", "ambient", "acoustic", "lofi", "gentle", "soft"),
+        "street_doc": ("ambient", "calm", "cinematic", "soft", "quiet", "warm", "minimal", "atmospheric"),
+        "documentary": ("ambient", "cinematic", "calm", "minimal", "dramatic", "atmospheric"),
+        "literary": ("ambient", "calm", "soft", "piano", "quiet", "gentle", "atmospheric"),
+        "travel_vlog": ("upbeat", "warm", "travel", "happy", "bright", "indie", "energetic", "acoustic"),
+        "commentary": ("upbeat", "energetic", "bright", "modern", "corporate"),
+    }
+    return mapping.get(key, tuple(part for part in re.split(r"[\s,;/]+", key) if part))
+
+
+def pick_bgm(settings: Settings, *, mood_hint: str = "") -> Path | None:
     if settings.bgm_file:
         path = Path(settings.bgm_file).expanduser()
         if path.exists():
@@ -116,6 +129,26 @@ def pick_bgm(settings: Settings) -> Path | None:
     )
     if not tracks:
         return None
+    hint = (mood_hint or getattr(settings, "style_preset", "") or "").strip()
+    keywords = _style_mood_keywords(hint)
+    if keywords:
+        catalog = load_bgm_catalog(directory)
+        matched: list[Path] = []
+        for track in tracks:
+            entry = catalog.get(track.name) or {}
+            mood_val = entry.get("mood") or entry.get("tags") or ""
+            haystack = (
+                " ".join(str(x) for x in mood_val)
+                if isinstance(mood_val, list)
+                else str(mood_val)
+            )
+            haystack = f"{haystack} {track.stem}".lower()
+            if any(kw in haystack for kw in keywords):
+                matched.append(track)
+        if matched:
+            chosen = random.choice(matched)
+            LOG.info("BGM (mood=%s): %s", hint, chosen.name)
+            return chosen
     chosen = random.choice(tracks)
     LOG.info("BGM: %s", chosen.name)
     return chosen
@@ -301,6 +334,68 @@ def source_audio_cut_filters(cuts: CutList) -> list[str]:
     return parts
 
 
+def voice_polish_filter(preset: str | None) -> str:
+    """Return an FFmpeg audio filter chain for narration voice clarity and polish."""
+    mode = str(preset or "raw").strip().lower()
+    if mode == "crisp":
+        return (
+            "highpass=f=95,"
+            "equalizer=f=280:t=q:w=1.2:g=-3.5,"
+            "equalizer=f=2800:t=q:w=1.0:g=3.2,"
+            "equalizer=f=4500:t=q:w=1.2:g=2.2,"
+            "equalizer=f=7200:t=q:w=1.5:g=-1.2,"
+            "acompressor=threshold=-22dB:ratio=3.0:attack=6:release=95:makeup=3.0,"
+            "alimiter=limit=0.95"
+        )
+    if mode == "crisp_magnetic":
+        return (
+            "highpass=f=80,"
+            "equalizer=f=135:t=q:w=1.0:g=2.2,"
+            "equalizer=f=300:t=q:w=1.2:g=-3.5,"
+            "equalizer=f=3000:t=q:w=1.0:g=3.4,"
+            "equalizer=f=4800:t=q:w=1.2:g=1.8,"
+            "equalizer=f=7500:t=q:w=1.5:g=-1.2,"
+            "acompressor=threshold=-22dB:ratio=2.8:attack=7:release=105:makeup=2.8,"
+            "alimiter=limit=0.95"
+        )
+    if mode == "ultra_clear":
+        return (
+            "highpass=f=110,"
+            "equalizer=f=260:t=q:w=1.1:g=-4.5,"
+            "equalizer=f=550:t=q:w=1.2:g=-1.5,"
+            "equalizer=f=2600:t=q:w=0.9:g=3.8,"
+            "equalizer=f=4600:t=q:w=1.1:g=2.8,"
+            "equalizer=f=7800:t=q:w=1.5:g=-1.5,"
+            "acompressor=threshold=-24dB:ratio=3.5:attack=4:release=85:makeup=3.8,"
+            "alimiter=limit=0.95"
+        )
+    return ""
+
+
+def ambient_clean_filter(mode: str | None) -> str:
+    """Return an FFmpeg filter chain that trims outdoor wind rumble on ambient audio."""
+    normalized = str(mode or "off").strip().lower()
+    if normalized == "on":
+        return "highpass=f=100"
+    if normalized == "auto":
+        return "highpass=f=75"
+    return ""
+
+
+def reference_master_filter() -> str:
+    """Return an FFmpeg mastering chain for voice cloning reference clips."""
+    return (
+        "highpass=f=90,"
+        "afftdn=nf=-25,"
+        "equalizer=f=280:t=q:w=1.2:g=-3.5,"
+        "equalizer=f=500:t=q:w=1.2:g=-1.5,"
+        "equalizer=f=3000:t=q:w=1.0:g=3.2,"
+        "equalizer=f=5200:t=q:w=1.2:g=1.8,"
+        "acompressor=threshold=-20dB:ratio=2.5:attack=8:release=100:makeup=2,"
+        "loudnorm=I=-16:TP=-1.5:LRA=9"
+    )
+
+
 def mix_filter_graph(
     *,
     duration: float,
@@ -308,6 +403,8 @@ def mix_filter_graph(
     has_bgm: bool,
     settings: Settings,
     cuts: CutList | None = None,
+    peak_window: tuple[float, float] | None = None,
+    normalize_narration: bool = False,
 ) -> list[str]:
     """Return the ``filter_complex`` parts that produce ``[premix]``.
 
@@ -317,16 +414,23 @@ def mix_filter_graph(
     filters: list[str] = []
     use_ambient = bool(has_ambient and settings.ambient_volume > 0)
     use_bgm = bool(has_bgm)
-    # Narration to stereo + copies for the final mix and for each side-chain.
+    # Narration to stereo + optional loudness leveling & polish + copies for mix/side-chain.
+    nar_steps: list[str] = ["aformat=sample_rates=48000:channel_layouts=stereo"]
+    if normalize_narration:
+        nar_steps.append("loudnorm=I=-16:TP=-1.5:LRA=9")
+    polish = voice_polish_filter(getattr(settings, "voice_polish", "raw"))
+    if polish:
+        nar_steps.append(polish)
+    nar_chain = ",".join(nar_steps)
     sidechain_labels = (["[sc_amb]"] if use_ambient else []) + (["[sc_bgm]"] if use_bgm else [])
     if sidechain_labels:
         split_outputs = "".join(["[nar]"] + sidechain_labels)
         filters.append(
-            "[1:a]aformat=sample_rates=48000:channel_layouts=stereo,"
+            f"[1:a]{nar_chain},"
             f"asplit={1 + len(sidechain_labels)}{split_outputs}"
         )
     else:
-        filters.append("[1:a]aformat=sample_rates=48000:channel_layouts=stereo[nar]")
+        filters.append(f"[1:a]{nar_chain}[nar]")
 
     mix_inputs: list[str] = ["[nar]"]
     bgm_ratio = max(2.0, min(20.0, abs(settings.bgm_duck_db) / 2.0))
@@ -336,13 +440,24 @@ def mix_filter_graph(
         if cuts is not None and cuts.clips:
             filters.extend(source_audio_cut_filters(cuts))
             amb_in = "[amb_src]"
+        amb_clean = ambient_clean_filter(getattr(settings, "ambient_clean", "off"))
+        amb_chain = f",{amb_clean}" if amb_clean else ""
+        base_vol = settings.ambient_volume
+        if peak_window is not None and len(peak_window) == 2 and peak_window[1] > peak_window[0]:
+            p_start, p_end = peak_window
+            peak_vol = min(1.0, base_vol * 1.35)
+            vol_filter = (
+                f"volume='if(between(t,{p_start:.2f},{p_end:.2f}),{peak_vol:.3f},{base_vol:.3f})':eval=frame"
+            )
+        else:
+            vol_filter = f"volume={base_vol:.3f}"
         filters.append(
-            f"{amb_in}aformat=sample_rates=48000:channel_layouts=stereo,"
-            f"volume={settings.ambient_volume:.3f}[amb]"
+            f"{amb_in}aformat=sample_rates=48000:channel_layouts=stereo{amb_chain},"
+            f"{vol_filter}[amb]"
         )
         filters.append(
             "[amb][sc_amb]sidechaincompress="
-            f"threshold=0.04:ratio={ambient_ratio:.1f}:attack=60:release=500:makeup=1[amb_duck]"
+            f"threshold=0.02:ratio={ambient_ratio:.1f}:attack=40:release=450:makeup=1[amb_duck]"
         )
         mix_inputs.append("[amb_duck]")
 
@@ -350,7 +465,7 @@ def mix_filter_graph(
         filters.append(_bgm_filter(settings, duration, 2))
         filters.append(
             "[bgm][sc_bgm]sidechaincompress="
-            f"threshold=0.035:ratio={bgm_ratio:.1f}:attack=50:release=450:makeup=1[bgm_duck]"
+            f"threshold=0.018:ratio={bgm_ratio:.1f}:attack=35:release=420:makeup=1[bgm_duck]"
         )
         mix_inputs.append("[bgm_duck]")
 
@@ -375,6 +490,7 @@ def mix_audio(
     settings: Settings,
     has_narration: bool = True,
     cuts: CutList | None = None,
+    peak_window: tuple[float, float] | None = None,
 ) -> None:
     inputs = ["-i", str(video), "-i", str(narration_wav)]
     if bgm_wav:
@@ -386,6 +502,8 @@ def mix_audio(
         has_bgm=bgm_wav is not None,
         settings=settings,
         cuts=cuts,
+        peak_window=peak_window,
+        normalize_narration=has_narration,
     )
 
     if has_narration or has_ambient or bgm_wav is not None:

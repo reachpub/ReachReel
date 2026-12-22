@@ -396,6 +396,8 @@ When `make` updates saved production settings, each successful stage records any
 | File | Description |
 |---|---|
 | `profile.json` | Whole-video analysis: genre, viewer, tone, narration approach |
+| `audio_profile.json` | Optional travel-mode source audio profile (loudness curve, energy trend, peak window, speech cues, `inputs_key`); indexed in `manifest.json` `files.audio_profile` and tracked by `script`/`mix` |
+| `travel_arc.json` | Optional travel-mode continuous-take arc summary, mood progression, peak window, and curated scene IDs; indexed in `manifest.json` `files.travel_arc` and tracked by `script`/`mix` |
 | `frames/*.jpg` | Keyframe for each scene |
 | `tts/seg_XXX_<hash>.wav` | Per-segment voiceover, 48k mono |
 | `narration.wav` | Full-length narration track, including silence gaps |
@@ -690,6 +692,8 @@ Local inputs live under `inputs/` and are ignored by Git: `inputs/bgm/` is used 
 |---|---|---|
 | Scenes/frames | `scenes.json` + `frames/` | Source identity, scene detection or frame settings change, missing frames, `--rebuild`, `--redo-scenes-and-script` |
 | Whole-video profile | `profile.json` | Source, vision model, frame width, content language or brief change, `--rebuild`, `reachreel analyze --refresh` |
+| Source audio profile (travel) | `audio_profile.json` | Source identity, mtime, duration, `has_audio`, content language, or version change (`inputs_key`), `--rebuild` |
+| Travel arc (travel) | `travel_arc.json` | Recomputed during full uncached continuous-take travel analysis; preserves arc fields on cached passes |
 | Per-shot analysis | `vlm_cache.json` | Vision settings, scene bounds or frame content change, `--rebuild` |
 | Narration | `script.json` | Writing inputs change for a tracked and unedited draft, explicit script regeneration, `--rebuild`, `--redo-scenes-and-script` |
 | TTS | `tts/seg_*_<hash>.wav` | Text or active voice and synthesis settings change, `--rebuild` |

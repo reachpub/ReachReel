@@ -769,3 +769,9 @@ source_first = "原声优先，给画面留空间"
 voice_with_source = "旁白配合原声"
 picture_only = "画面自己讲述"
 voice_without_source = "由旁白补充画面"
+
+[voice_profile]
+empty = "还没有保存的音色档案（目录：{path}）"
+list_header = "已保存的音色档案（{path}）："
+created = "已创建音色档案「{name}」（引擎={engine}，后期={polish}）：{path}"
+deleted = "已删除音色档案「{name}」。"

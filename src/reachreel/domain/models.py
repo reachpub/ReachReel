@@ -455,6 +455,10 @@ class Scene:
     frame_facts: list[FrameFact] = field(default_factory=list)
     entities: list[SceneEntity] = field(default_factory=list)
     entity_event_candidates: list[EntityEventCandidate] = field(default_factory=list)
+    shot_role: str = ""
+    worth_speaking: int | None = None
+    highlight: str = ""
+    skip_reason: str = ""
 
     @property
     def duration(self) -> float:
@@ -585,6 +589,14 @@ class Scene:
             data.pop("shot_visibility")
         if not self.frame_facts:
             data.pop("frame_facts")
+        if not self.shot_role:
+            data.pop("shot_role")
+        if self.worth_speaking is None:
+            data.pop("worth_speaking")
+        if not self.highlight:
+            data.pop("highlight")
+        if not self.skip_reason:
+            data.pop("skip_reason")
         return data
 
 

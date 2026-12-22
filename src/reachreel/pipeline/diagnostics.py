@@ -136,7 +136,12 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
                 status = "ok"
         elif stage == "script":
             exists = bool(script_segments) or narration_omitted
-            status = "ok" if exists else "missing"
+            if not exists:
+                status = "missing"
+            elif stage_inputs.first_stale(manifest, ("script",)) == "script":
+                status = "stale"
+            else:
+                status = "ok"
         elif stage == "tts":
             exists = tts_done
             if not exists:
@@ -213,6 +218,8 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
     artifact_candidates = {
         "manifest": workdir / "manifest.json",
         "profile": workdir / "profile.json",
+        "audio_profile": workdir / "audio_profile.json",
+        "travel_arc": workdir / "travel_arc.json",
         "scenes": workdir / "scenes.json",
         "cuts": workdir / "cuts.json",
         "script": workdir / "script.json",

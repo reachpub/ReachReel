@@ -61,6 +61,10 @@ class ScriptOptionMixin(ReachReelInput):
     llm_model: str | None = Field(default=None, description="Text LLM model name.")
     narration_preset: str | None = Field(default=None, description="Narration style preset.")
     narration_style: str | None = Field(default=None, description="Custom narration style guidance.")
+    speech_tone: Literal["casual", "balanced", "formal"] | None = Field(
+        default=None,
+        description="Speech register override (casual spoken, balanced, or formal written).",
+    )
     oral_polish: bool | None = Field(default=None, description="Enable spoken-style polish pass.")
     video_context: str | None = Field(default=None, description="Creator brief / context for the video.")
     narration_amount: float | None = Field(default=None, description="Target narration density multiplier.")
@@ -70,11 +74,17 @@ class VoiceOptionMixin(ReachReelInput):
     """Common voice synthesis override fields."""
 
     voice: str | None = Field(default=None, description="Voice or speaker identifier.")
-    voice_engine: Literal["kokoro", "qwen3", "say"] | None = Field(
+    voice_profile: str | None = Field(
+        default=None, description="Named local voice profile under data_root/voices.",
+    )
+    voice_engine: Literal["kokoro", "qwen3", "indextts", "say"] | None = Field(
         default=None, description="TTS synthesis engine.",
     )
     voice_speed: float | None = Field(default=None, description="Speech speed multiplier.")
     voice_instructions: str | None = Field(default=None, description="Voice style instructions (Qwen3).")
+    voice_polish: Literal["raw", "crisp", "crisp_magnetic", "ultra_clear"] | None = Field(
+        default=None, description="Narration clarity and EQ polish preset.",
+    )
 
 
 class AdvancedVoiceOptionMixin(VoiceOptionMixin):
@@ -84,6 +94,7 @@ class AdvancedVoiceOptionMixin(VoiceOptionMixin):
     voice_pitch: float | None = Field(default=None, description="Pitch shift in semitones.")
     voice_volume: float | None = Field(default=None, description="Voice volume multiplier.")
     qwen3_model: str | None = Field(default=None, description="Qwen3-TTS model identifier.")
+    indextts_model: str | None = Field(default=None, description="IndexTTS model identifier.")
     voice_reference_audio: str | None = Field(default=None, description="Reference audio path for cloning.")
     voice_reference_text: str | None = Field(default=None, description="Transcript for reference audio.")
     tts_temperature: float | None = Field(
@@ -117,6 +128,9 @@ class AudioMixOptionMixin(ReachReelInput):
     background_music_reduction: float | None = Field(default=None, description="BGM ducking reduction in dB.")
     original_audio_volume: float | None = Field(default=None, description="Original audio volume multiplier.")
     original_audio_reduction: float | None = Field(default=None, description="Original audio ducking in dB.")
+    ambient_clean: Literal["off", "auto", "on"] | None = Field(
+        default=None, description="Outdoor wind-noise cleanup for original ambient audio.",
+    )
     loudness: float | None = Field(default=None, description="Target integrated loudness in LUFS.")
 
 

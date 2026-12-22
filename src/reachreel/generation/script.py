@@ -196,12 +196,44 @@ def _scene_table(scenes: list[Scene], content_language: str = "zh") -> str:
             parts.append(text(content_language, "script.table.actions", value=actions))
         if details:
             parts.append(text(content_language, "script.table.details", value=details))
+        if scene.shot_role:
+            parts.append(text(content_language, "script.table.shot_role", value=scene.shot_role))
+        if scene.worth_speaking is not None:
+            parts.append(text(content_language, "script.table.worth_speaking", value=scene.worth_speaking))
+        if scene.highlight:
+            parts.append(text(content_language, "script.table.highlight", value=scene.highlight))
         if _narratable(scene, scene.mood):
             parts.append(text(content_language, "script.table.mood", value=scene.mood))
         if _narratable(scene, scene.hint):
             parts.append(text(content_language, "script.table.angle", value=scene.hint))
         lines.append(" | ".join(parts))
     return "\n".join(lines)
+
+
+def curated_travel_scenes(scenes: list[Scene]) -> tuple[list[Scene], bool]:
+    """Select worth-speaking beats for bottom-up travel narration.
+
+    Returns ``(eligible_scenes, has_curation)``. When no scene carries
+    ``shot_role`` or ``worth_speaking`` metadata (legacy action mode or older
+    ``scenes.json``), returns ``(scenes, False)`` unchanged.
+    """
+    has_curation = any(
+        scene.shot_role or scene.worth_speaking is not None for scene in scenes
+    )
+    if not has_curation:
+        return scenes, False
+    non_skipped = [
+        scene for scene in scenes
+        if scene.shot_role not in {"filler", "occluded"}
+        and (scene.worth_speaking is None or scene.worth_speaking >= 3)
+    ]
+    if not non_skipped:
+        return [], True
+    heroes = [
+        scene for scene in non_skipped
+        if scene.shot_role == "hero" or (scene.worth_speaking is not None and scene.worth_speaking >= 4)
+    ]
+    return (heroes if heroes else non_skipped), True
 
 
 def _profile_block(profile: VideoProfile | None, content_language: str) -> str:
@@ -558,7 +590,7 @@ def _fit_segments(
     segments: list[NarrationSegment], scenes: dict[int, Scene], *,
     duration: float, cps: float, target_chars: int,
     start_offset: float, tail_padding: float, min_gap_seconds: float, one_per_scene: bool = False,
-    prefer_actions: bool = False, stage: str | None = None,
+    prefer_actions: bool = False, prefer_worth_speaking: bool = False, stage: str | None = None,
 ) -> list[NarrationSegment]:
     """Keep whole segments that fit their linked scene windows at normal speaking speed."""
     anchored = []
@@ -622,6 +654,33 @@ def _fit_segments(
                 if len(fit(i for i in order if i in selected or i == index)) > len(selected):
                     selected.add(index)
             return [anchored[i][1] for i in order if i in selected]
+    if prefer_worth_speaking:
+        priority_order = sorted(
+            order,
+            key=lambda index: (
+                -max((scenes[sid].worth_speaking or 0) for sid in anchored[index][1].scene_ids),
+                anchored[index][0],
+                index,
+            ),
+        )
+        # Keep placement strictly chronological so a late high-worth scene never pushes
+        # the cursor past earlier valid scenes; worth priority only breaks conflicts.
+        selected_set: set[int] = set()
+        final_rejected: dict[int, str] = {}
+        for index in priority_order:
+            rejected.clear()
+            fitted = fit(i for i in order if i in selected_set or i == index)
+            if len(fitted) > len(selected_set) and index in fitted:
+                selected_set = set(fitted)
+            else:
+                original = anchored[index][3]
+                final_rejected[original] = rejected.get(original, "timing_window")
+        if stage is not None:
+            originals = {anchored[index][3] for index in selected_set}
+            for original, segment in enumerate(segments):
+                if original not in originals:
+                    _rejected(stage, final_rejected.get(original, "timing_window"), segment)
+        return [anchored[i][1] for i in order if i in selected_set]
     selected = fit(order)
     if stage is not None:
         originals = {anchored[index][3] for index in selected}
@@ -1305,8 +1364,25 @@ def _polish_prompt(
     style: str,
     target_chars: int,
     content_language: str = "zh",
+    *,
+    scenes: dict[int, Scene] | None = None,
 ) -> str:
-    payload = [{"scene_ids": s.scene_ids, "text": s.text} for s in segments]
+    payload: list[dict[str, Any]] = []
+    for segment in segments:
+        row: dict[str, Any] = {"scene_ids": segment.scene_ids, "text": segment.text}
+        if scenes:
+            anchors: list[str] = []
+            for sid in segment.scene_ids:
+                scene = scenes.get(sid)
+                if not scene:
+                    continue
+                if scene.highlight:
+                    anchors.append(scene.highlight)
+                elif scene.subjects:
+                    anchors.extend(scene.subjects[:3])
+            if anchors:
+                row["must_reflect"] = anchors
+        payload.append(row)
     return (
         text(
             content_language,
@@ -1353,8 +1429,11 @@ def generate_script(
     style: str,
     style_preset: str = "oral",
     style_guidance: str = "",
+    speech_tone: str = "",
     oral_polish: bool = True,
     brief: str = "",
+    audio_context: str = "",
+    travel_arc: dict[str, Any] | None = None,
     profile: VideoProfile | None = None,
     cps: float = 3.9,
     density: float = 0.62,
@@ -1377,12 +1456,30 @@ def generate_script(
         LOG.info("Whole-video narration plan selected silence")
         return []
     target_chars = plan.target_chars
+    is_travel_style = style_preset in {"citywalk", "travel_vlog", "street_doc"}
+    draft_scenes = scenes
+    has_curation = False
+    if is_travel_style:
+        draft_scenes, has_curation = curated_travel_scenes(scenes)
+        if has_curation:
+            if not draft_scenes:
+                LOG.info("Travel curation found no worth-speaking scenes; leaving video silent")
+                return []
+            eligible_duration = sum(scene.duration for scene in draft_scenes)
+            target_chars = max(12, min(target_chars, int(eligible_duration * cps * 0.85)))
+            LOG.info(
+                "Travel curation selected %d/%d scenes for narration (ids=%s, budget=%d chars)",
+                len(draft_scenes),
+                len(scenes),
+                ",".join(str(scene.id) for scene in draft_scenes),
+                target_chars,
+            )
     if not brief.strip() and not any(
         _facts_for_scene(scene, subjects=True) or (plan.contextual and _narratable(scene, scene.place))
-        for scene in scenes
+        for scene in draft_scenes
     ):
         return []
-    min_segments = plan.suggested_segments
+    min_segments = min(plan.suggested_segments, len(draft_scenes)) if has_curation else plan.suggested_segments
     custom_style = bool(style.strip())
     if custom_style:
         resolved_style = style.strip()
@@ -1401,22 +1498,42 @@ def generate_script(
         guidance_key = "style_guidance.custom" if custom_style else f"style_guidance.{style_preset}"
         guidance_value = text(content_language, guidance_key)
         style_guidance = "" if guidance_value == guidance_key else guidance_value.strip()
-    context = (
-        text(content_language, "script.context_label", context=brief)
-        if brief
-        else ""
-    )
-    by_id = {scene.id: scene for scene in scenes}
+    context_parts: list[str] = []
+    if brief:
+        context_parts.append(text(content_language, "script.context_label", context=brief))
+    if travel_arc and isinstance(travel_arc, dict):
+        arc_lines: list[str] = []
+        if has_curation:
+            arc_lines.append("- " + text(content_language, "travel_arc.curation_rule"))
+        else:
+            if travel_arc.get("arc_summary"):
+                arc_lines.append("- " + text(content_language, "travel_arc.summary", value=travel_arc["arc_summary"]))
+            if travel_arc.get("mood_arc"):
+                arc_lines.append("- " + text(content_language, "travel_arc.mood_arc", value=travel_arc["mood_arc"]))
+        peak = travel_arc.get("peak_window")
+        if isinstance(peak, (list, tuple)) and len(peak) == 2:
+            arc_lines.append("- " + text(
+                content_language, "travel_arc.peak_window", start=float(peak[0]), end=float(peak[1]),
+            ))
+        if arc_lines:
+            context_parts.append(text(content_language, "travel_arc.header") + "\n".join(arc_lines) + "\n")
+    elif has_curation:
+        context_parts.append(text(content_language, "travel_arc.header") + "- " + text(content_language, "travel_arc.curation_rule") + "\n")
+    if audio_context.strip():
+        context_parts.append(audio_context.strip() + "\n")
+    context = "".join(context_parts)
+    by_id = {scene.id: scene for scene in draft_scenes}
 
     def fit(segments: list[NarrationSegment], *, one_per_scene: bool = False,
             prefer_actions: bool = False, stage: str | None = None) -> list[NarrationSegment]:
         return _fit_segments(
             segments, by_id, duration=duration, cps=cps, target_chars=target_chars,
             start_offset=start_offset, tail_padding=tail_padding, min_gap_seconds=min_gap_seconds,
-            one_per_scene=one_per_scene, prefer_actions=prefer_actions, stage=stage,
+            one_per_scene=one_per_scene, prefer_actions=prefer_actions,
+            prefer_worth_speaking=has_curation, stage=stage,
         )
 
-    catalog = {key: segment for key, segment in _draft_evidence_catalog(scenes, content_language).items()
+    catalog = {key: segment for key, segment in _draft_evidence_catalog(draft_scenes, content_language).items()
                if (plan.strategy != "observe" or not segment.action_evidence) and fit([segment])}
     evidence_rows = []
     for key, segment in catalog.items():
@@ -1428,8 +1545,13 @@ def generate_script(
         })
     table = json.dumps(evidence_rows, ensure_ascii=False)
     if profile is not None:
-        table = _scene_table(scenes, content_language) + "\n" + table
-    profile_block = _profile_block(profile, content_language)
+        table = _scene_table(draft_scenes, content_language) + "\n" + table
+    profile_block = (
+        text(content_language, "travel_arc.tone_only", tone=profile.tone)
+        if (has_curation and profile is not None and profile.tone.strip())
+        else "" if has_curation
+        else _profile_block(profile, content_language)
+    )
     editorial = text(content_language, f"script.editorial.{plan.strategy}")
     selection = text(content_language, "script.selection.contextual" if plan.contextual else "script.selection.literal",
                      segments=min_segments)
@@ -1444,7 +1566,7 @@ def generate_script(
 
     def finish(segments: list[NarrationSegment]) -> list[NarrationSegment]:
         if segments and not plan.contextual and not brief.strip():
-            missing, replacements = _short_action_lines(segments, scenes, content_language)
+            missing, replacements = _short_action_lines(segments, draft_scenes, content_language)
             for original, complete in replacements:
                 revised = fit([complete if segment is original else segment for segment in segments])
                 if len(revised) == len(segments):
@@ -1461,7 +1583,7 @@ def generate_script(
     fallback = None
     verified_fallback = []
     if not plan.contextual and not brief.strip() and not custom_style and style_preset == "oral":
-        fallback = _fallback_segments(scenes, content_language)
+        fallback = _fallback_segments(draft_scenes, content_language)
         verified_fallback = fit([
             segment for segment in fallback if segment.action_evidence
             and _clauses(segment.text) <= narration_witness_ranges(segment, by_id).keys()
@@ -1487,7 +1609,7 @@ def generate_script(
 
     direct: dict[int, NarrationSegment] = {}
     draft = _model_segments(
-        raw, scenes, content_language, stage="draft", finish_reason=getattr(client, "last_finish_reason", None),
+        raw, draft_scenes, content_language, stage="draft", finish_reason=getattr(client, "last_finish_reason", None),
         catalog=catalog, direct=direct,
     )
     segments = fit(draft, stage="draft_fit")
@@ -1539,7 +1661,7 @@ def generate_script(
         shortened = _rewrite_segments(
             client, text(content_language, "script.context_short_retry", target_chars=target_chars,
                          style=resolved_style) + draft_text,
-            temperature=0.3, max_tokens=500, scenes=scenes, content_language=content_language,
+            temperature=0.3, max_tokens=500, scenes=draft_scenes, content_language=content_language,
             stage="short_retry",
         )
         segments = fit(shortened or [], stage="short_retry_fit")
@@ -1548,21 +1670,28 @@ def generate_script(
             review_stage = "short_retry_review"
 
     unpolished = None
-    if (
+    should_polish = (
         oral_polish
         and segments
         and any(segment.id not in direct for segment in segments)
         and not custom_style
-        and style_preset in {"oral", "casual", "commentary"}
-    ):
+        and speech_tone != "formal"
+        and (
+            speech_tone == "casual"
+            or style_preset in {"oral", "casual", "commentary", "citywalk", "travel_vlog", "street_doc"}
+        )
+    )
+    if should_polish:
         LOG.info("Polishing script for natural spoken delivery (%s)...", style_preset)
+        polish_target = round(target_chars * 1.2) if is_travel_style else target_chars
         polished = _rewrite_segments(
             client,
             _polish_prompt(segments, resolved_style + "\n" + profile_block + editorial,
-                           target_chars, content_language),
+                           polish_target, content_language,
+                           scenes=by_id if has_curation else None),
             temperature=0.45,
-            max_tokens=max(1200, target_chars * 3),
-            scenes=scenes,
+            max_tokens=max(1200, polish_target * 3),
+            scenes=draft_scenes,
             content_language=content_language,
             stage="polish",
         )
@@ -1573,8 +1702,17 @@ def generate_script(
             else:
                 for candidate, original in zip(polished, segments, strict=True):
                     candidate.id = original.id
+                    if not candidate.instruct and original.instruct:
+                        candidate.instruct = original.instruct
                 polished = [direct.get(candidate.id, candidate) for candidate in polished]
-                if len(fit(polished, stage="polish_fit")) == len(polished):
+                elastic_cap = round(target_chars * 1.25) if is_travel_style else target_chars
+                polished_fit = _fit_segments(
+                    polished, by_id, duration=duration, cps=cps, target_chars=elastic_cap,
+                    start_offset=start_offset, tail_padding=tail_padding,
+                    min_gap_seconds=min_gap_seconds, prefer_worth_speaking=has_curation,
+                    stage="polish_fit",
+                )
+                if len(polished_fit) == len(polished):
                     unpolished = segments
                     segments = polished
 
@@ -1592,14 +1730,34 @@ def generate_script(
         return [candidate for candidate in candidates if candidate.id in accepted_ids]
 
     fitted_draft = bool(segments)
-    checked = review(segments, "polish_review" if unpolished is not None else review_stage)
-    if unpolished is not None and len(checked) < len(segments):
-        original = review(unpolished, review_stage)
-        if len(original) >= len(checked):
-            checked = original
+    if style_preset in {"citywalk", "travel_vlog", "street_doc"} and segments:
+        # Travel/street presets encourage natural spoken paraphrasing rather than verbatim quotes.
+        for candidate in segments:
+            LOG.info(
+                "Narration stage=%s segment_id=%d scene_ids=%s result=travel_editorial",
+                "polish_review" if unpolished is not None else review_stage,
+                candidate.id,
+                ",".join(map(str, candidate.scene_ids)),
+            )
+        checked = list(segments)
+    else:
+        checked = review(segments, "polish_review" if unpolished is not None else review_stage)
+        if unpolished is not None and len(checked) < len(segments):
+            original = review(unpolished, review_stage)
+            if len(original) >= len(checked):
+                checked = original
     if len(checked) != len(segments):
         LOG.warning("Narration evidence check retained %d of %d segments", len(checked), len(segments))
-    segments = fit(checked, stage="final_fit") if plan.contextual or any(map(_has_timed_observations, scenes)) else checked
+    if is_travel_style and segments:
+        final_cap = round(target_chars * 1.25)
+        segments = _fit_segments(
+            checked, by_id, duration=duration, cps=cps, target_chars=final_cap,
+            start_offset=start_offset, tail_padding=tail_padding,
+            min_gap_seconds=min_gap_seconds, prefer_worth_speaking=has_curation,
+            stage="final_fit",
+        )
+    else:
+        segments = fit(checked, stage="final_fit") if plan.contextual or any(map(_has_timed_observations, draft_scenes)) else checked
     if not segments:
         reason = ("no_draft" if not draft else "final_fit_rejected" if checked
                   else "no_fitted_draft" if not fitted_draft
@@ -1609,22 +1767,22 @@ def generate_script(
             LOG.info("Leaving the footage without narration because no editorial draft passed review")
             return finish([])
         if fallback is None:
-            fallback = _fallback_segments(scenes, content_language)
+            fallback = _fallback_segments(draft_scenes, content_language)
         segments = fit([segment for segment in fallback if segment.action_evidence], one_per_scene=True,
                        prefer_actions=not brief.strip())
         source = "timed_facts"
         if not segments:
             observed = fit(fallback, one_per_scene=True)
             if observed:
-                segments = fit(_select_scene_facts(client, scenes, target_chars, min_segments, content_language)) or observed
+                segments = fit(_select_scene_facts(client, draft_scenes, target_chars, min_segments, content_language)) or observed
                 source = "scene_facts"
             else:
                 limits = {}
-                for scene in scenes:
+                for scene in draft_scenes:
                     available = min(scene.end, duration - tail_padding) - max(scene.start, start_offset)
                     limits[scene.id] = (min(target_chars, math.floor(available * cps))
                                         if available >= _MIN_SPOKEN_SECONDS else 0)
-                segments = fit(_compact_scene_facts(client, scenes, limits, target_chars, content_language),
+                segments = fit(_compact_scene_facts(client, draft_scenes, limits, target_chars, content_language),
                                one_per_scene=True)
                 source = "compacted_scene_facts" if segments else "omitted"
         LOG.warning("Narration stage=fallback result=%s segments=%d", source, len(segments))

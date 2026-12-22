@@ -141,6 +141,7 @@ def place_segments(
             segment.end = 0.0
         return segments
     starts = _scene_starts(scenes)
+    ends = {scene.id: scene.end for scene in scenes}
     windows = evidence_windows or {}
     _place(
         segments,
@@ -150,6 +151,42 @@ def place_segments(
         evidence_windows=windows,
         flags=None,
     )
+    # Prevent a single long segment from spilling past its scene and pushing the next segment late.
+    tightened = False
+    for idx, segment in enumerate(active[:-1]):
+        if segment.start_override is not None or segment.audio_override or not segment.scene_ids:
+            continue
+        scene_end = max((ends.get(sid, 0.0) for sid in segment.scene_ids), default=0.0)
+        next_seg = active[idx + 1]
+        if next_seg.start_override is not None or not next_seg.scene_ids:
+            continue
+        next_anchor = min((starts.get(sid, 0.0) for sid in next_seg.scene_ids), default=0.0)
+        if scene_end <= segment.start + 0.5 or next_anchor <= segment.start + 0.5:
+            continue
+        if segment.end > scene_end + 0.35 and segment.end + settings.min_gap_seconds > next_anchor:
+            target_dur = max(1.0, min(scene_end, next_anchor - settings.min_gap_seconds) - segment.start)
+            seg_factor = clamp(segment.duration / target_dur, 1.0, min(settings.max_speedup, 1.25))
+            if seg_factor > 1.02:
+                if estimate_only:
+                    segment.duration = round(segment.duration / seg_factor, 3)
+                else:
+                    LOG.info(
+                        "Segment %d exceeds its scene window by %.2fs; applying %.2fx fit to stay synced",
+                        segment.id,
+                        segment.end - scene_end,
+                        seg_factor,
+                    )
+                    _apply_atempo(segment, seg_factor)
+                tightened = True
+    if tightened:
+        _place(
+            segments,
+            starts,
+            gap=settings.min_gap_seconds,
+            start_offset=settings.start_offset,
+            evidence_windows=windows,
+            flags=None,
+        )
     available = max(1.0, video_duration - settings.tail_padding - settings.start_offset)
     max_end = max(segment.end for segment in active)
     needed = max_end - settings.start_offset

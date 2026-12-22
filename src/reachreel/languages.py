@@ -69,7 +69,7 @@ PROFILES: dict[str, LanguageProfile] = {
         default_qwen3_voice="Serena",
         default_say_voice="Tingting",
         iso639_2="chi",
-        tts={"kokoro": "z", "qwen3": "Chinese"},
+        tts={"kokoro": "z", "qwen3": "Chinese", "indextts": "zh"},
         requires="tts-zh",
         notes="misaki[zh]; validated end to end on real footage",
     ),
@@ -84,7 +84,7 @@ PROFILES: dict[str, LanguageProfile] = {
         default_qwen3_voice="Ryan",
         default_say_voice="Samantha",
         iso639_2="eng",
-        tts={"kokoro": "a", "qwen3": "English"},
+        tts={"kokoro": "a", "qwen3": "English", "indextts": "en"},
         requires="tts-en",
         notes="spacy (en_core_web_sm) + espeak-ng fallback; validated end to end",
     ),
@@ -99,7 +99,7 @@ PROFILES: dict[str, LanguageProfile] = {
         default_qwen3_voice="Ryan",
         default_say_voice="Daniel",
         iso639_2="eng",
-        tts={"kokoro": "b", "qwen3": "English"},
+        tts={"kokoro": "b", "qwen3": "English", "indextts": "en"},
         requires="tts-en",
         notes="spacy (en_core_web_sm) + espeak-ng fallback; validated end to end",
     ),
@@ -329,6 +329,10 @@ def check_tts_dependencies(
         if find_spec("mlx_audio") is None:
             return False, "missing mlx_audio (install: uv pip install 'mlx-audio>=0.6.7')"
         return True, "mlx-audio (qwen3_tts)"
+    if engine == "indextts":
+        if find_spec("mlx_audio") is None:
+            return False, "missing mlx_audio (install: uv pip install 'mlx-audio>=0.6.7')"
+        return True, "mlx-audio (indextts)"
     if engine != "kokoro":
         return True, engine
     if profile.primary == "zh":

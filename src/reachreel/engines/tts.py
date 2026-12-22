@@ -632,14 +632,32 @@ class Qwen3TTSEngine:
         audio_parts: list[np.ndarray] = []
         sample_rate = 24000
         for index, chunk in enumerate(chunks):
-            with contextlib.redirect_stdout(sys.stderr):
-                results = list(model.generate(chunk, **kwargs))
-            for result in results:
-                samples = getattr(result, "audio", None)
-                if samples is None:
+            chunk_parts: list[np.ndarray] = []
+            max_expected_s = max(4.5, len(chunk.strip()) * 0.7)
+            for attempt in range(2):
+                chunk_parts = []
+                with contextlib.redirect_stdout(sys.stderr):
+                    results = list(model.generate(chunk, **kwargs))
+                for result in results:
+                    samples = getattr(result, "audio", None)
+                    if samples is None:
+                        continue
+                    sample_rate = int(getattr(result, "sample_rate", sample_rate) or sample_rate)
+                    chunk_parts.append(np.asarray(samples).reshape(-1).astype(np.float32))
+                total_samples = sum(part.size for part in chunk_parts)
+                chunk_dur = total_samples / float(sample_rate) if sample_rate > 0 else 0.0
+                if attempt == 0 and chunk_dur > max_expected_s:
+                    LOG.warning(
+                        "TTS chunk ran unusually long (%.1fs for %d chars); retrying once",
+                        chunk_dur,
+                        len(chunk.strip()),
+                    )
+                    import mlx.core as mx
+
+                    mx.random.seed(int(time.time() * 1000) % 2**31)
                     continue
-                sample_rate = int(getattr(result, "sample_rate", sample_rate) or sample_rate)
-                audio_parts.append(np.asarray(samples).reshape(-1).astype(np.float32))
+                break
+            audio_parts.extend(chunk_parts)
             if index < len(chunks) - 1 and chunk_pause > 0.0:
                 audio_parts.append(np.zeros(int(sample_rate * chunk_pause), dtype=np.float32))
 
@@ -648,6 +666,141 @@ class Qwen3TTSEngine:
             sample_rate=sample_rate,
             out_wav=out_wav,
             speed=speed,  # Qwen3-TTS has no native speed control; adjust via FFmpeg atempo.
+            pitch=self.settings.tts_pitch,
+            volume=self.settings.tts_volume,
+        )
+
+
+def _split_sentences_for_indextts(text: str, *, limit: int = 80, primary_language: str = "zh") -> list[str]:
+    """Split input at sentence endings so autoregressive IndexTTS never skips middle sentences."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    is_cjk = primary_language in {"zh", "ja", "ko"} and " " not in cleaned
+    if is_cjk:
+        raw_sentences = [s.strip() for s in re.split(r"(?<=[。！？；])", cleaned) if s.strip()]
+    else:
+        raw_sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+    chunks: list[str] = []
+    for sentence in raw_sentences:
+        chunks.extend(_split_for_tts(sentence, limit=limit, primary_language=primary_language))
+    return chunks
+
+
+class IndexTTSEngine:
+    """Local zero-shot voice cloning via IndexTTS on Apple Silicon (MLX)."""
+
+    supports_segment_overrides = True
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._model = None
+        self._profile: LanguageProfile | None = None
+
+    def language(self) -> LanguageProfile:
+        profile = resolve_tts_language(
+            tts_language=self.settings.tts_language,
+            content_language=self.settings.content_language,
+        )
+        require_tts(profile, "indextts")
+        self._profile = profile
+        return profile
+
+    def _ensure_deps(self, profile: LanguageProfile) -> None:
+        ok, detail = check_tts_dependencies(profile, "indextts")
+        if not ok:
+            raise RuntimeError(f"IndexTTS dependencies are missing: {detail}")
+
+    def _load(self):
+        if self._model is not None:
+            return self._model
+        load_model = _mlx_audio_loader("uv pip install 'mlx-audio>=0.6.7'")
+        model_id = self.settings.resolved_indextts_model()
+        LOG.info("Loading IndexTTS model %s ...", model_id)
+        resolved = local_hf_model(model_id)
+        with contextlib.redirect_stdout(sys.stderr):
+            self._model = load_model(resolved)
+        return self._model
+
+    def synthesize(
+        self,
+        text: str,
+        out_wav: Path,
+        *,
+        speed: float = 1.0,
+        voice: str | None = None,
+        instruct: str | None = None,
+    ) -> float:
+        import numpy as np
+
+        profile = self._profile or self.language()
+        self._ensure_deps(profile)
+        ref_raw = self.settings.tts_ref_audio.strip()
+        if not ref_raw:
+            raise RuntimeError(
+                "IndexTTS requires tts_ref_audio (--voice-reference-audio or --voice-profile) "
+                "for voice cloning"
+            )
+        ref_path = validate_ref_audio(ref_raw)
+        model = self._load()
+
+        kwargs: dict[str, Any] = {"ref_audio": str(ref_path)}
+        if self.settings.tts_temperature > 0 or self.settings.tts_top_k > 0:
+            from mlx_audio.lm.sample_utils import make_sampler
+
+            temp = float(self.settings.tts_temperature) if self.settings.tts_temperature > 0 else 0.8
+            top_k = int(self.settings.tts_top_k) if self.settings.tts_top_k > 0 else 30
+            kwargs["sampler"] = make_sampler(temp=temp, top_k=top_k)
+
+        chunk_limit = 80 if profile.primary in {"zh", "ja", "ko"} else 200
+        chunks = _split_sentences_for_indextts(text, limit=chunk_limit, primary_language=profile.primary)
+        if not chunks:
+            raise RuntimeError("TTS text is empty")
+
+        if self.settings.tts_seed >= 0:
+            import mlx.core as mx
+
+            mx.random.seed(int(self.settings.tts_seed))
+
+        base_pause = clamp(float(self.settings.tts_chunk_pause_seconds), 0.0, 2.0)
+        chunk_pause = max(base_pause, 0.22) if base_pause > 0.0 and len(chunks) > 1 else base_pause
+        audio_parts: list[np.ndarray] = []
+        sample_rate = 24000
+        for index, chunk in enumerate(chunks):
+            chunk_parts: list[np.ndarray] = []
+            max_expected_s = max(4.5, len(chunk.strip()) * 0.7)
+            for attempt in range(2):
+                chunk_parts = []
+                with contextlib.redirect_stdout(sys.stderr):
+                    results = list(model.generate(chunk, **kwargs))
+                for result in results:
+                    samples = getattr(result, "audio", None)
+                    if samples is None:
+                        continue
+                    sample_rate = int(getattr(result, "sample_rate", sample_rate) or sample_rate)
+                    chunk_parts.append(np.asarray(samples).reshape(-1).astype(np.float32))
+                total_samples = sum(part.size for part in chunk_parts)
+                chunk_dur = total_samples / float(sample_rate) if sample_rate > 0 else 0.0
+                if attempt == 0 and chunk_dur > max_expected_s:
+                    LOG.warning(
+                        "TTS chunk ran unusually long (%.1fs for %d chars); retrying once",
+                        chunk_dur,
+                        len(chunk.strip()),
+                    )
+                    import mlx.core as mx
+
+                    mx.random.seed(int(time.time() * 1000) % 2**31)
+                    continue
+                break
+            audio_parts.extend(chunk_parts)
+            if index < len(chunks) - 1 and chunk_pause > 0.0:
+                audio_parts.append(np.zeros(int(sample_rate * chunk_pause), dtype=np.float32))
+
+        return _write_pcm_and_finalize(
+            audio_parts,
+            sample_rate=sample_rate,
+            out_wav=out_wav,
+            speed=speed,  # IndexTTS has no native speed control; adjust via FFmpeg atempo.
             pitch=self.settings.tts_pitch,
             volume=self.settings.tts_volume,
         )
@@ -747,8 +900,10 @@ def make_engine(settings: Settings):
         return KokoroEngine(settings)
     if settings.tts_engine == "qwen3":
         return Qwen3TTSEngine(settings)
+    if settings.tts_engine == "indextts":
+        return IndexTTSEngine(settings)
     raise RuntimeError(
-        f"Unknown TTS engine: {settings.tts_engine} (choose kokoro, qwen3, or say)"
+        f"Unknown TTS engine: {settings.tts_engine} (choose kokoro, qwen3, indextts, or say)"
     )
 
 
@@ -761,11 +916,12 @@ def tts_cache_key(
     instruct: str = "",
 ) -> str:
     """Compute a deterministic cache key covering all active synthesis parameters."""
-    model_id = (
-        settings.resolved_qwen3_model()
-        if settings.tts_engine == "qwen3"
-        else settings.kokoro_model
-    )
+    if settings.tts_engine == "qwen3":
+        model_id = settings.resolved_qwen3_model()
+    elif settings.tts_engine == "indextts":
+        model_id = settings.resolved_indextts_model()
+    else:
+        model_id = settings.kokoro_model
     parts = [
         f"{settings.tts_engine}|{model_id}|{voice}|{speed:.4f}|{text}",
     ]

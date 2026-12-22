@@ -2,6 +2,23 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Add `indextts` TTS engine support (`mlx-community/IndexTTS-1.5`) alongside a local `voice-profile` feature plugin (`reachreel voice-profile create|list|show|delete`) under `data_root/voices/<name>/`.
+- Add `voice_polish` presets (`raw`, `crisp`, `crisp_magnetic`, `ultra_clear`), `ambient_clean` wind-noise high-pass modes (`off`, `auto`, `on`), and adaptive narration loudness normalization (`loudnorm=I=-16:TP=-1.5:LRA=9`) before sidechain ducking.
+- Add outdoor/travel style bundles (`citywalk`, `travel_vlog`, `street_doc`), `--speech-tone` (`casual`, `balanced`, `formal`), mood-aware `pick_bgm(..., mood_hint=...)` matching `manifest.json` moods/tags or track stems, and peak-window ambient swell.
+- Add lightweight travel VLM analysis (`vlm_travel`, `vlm_travel_arc`), source audio profiling (`media/audio_profile.py`), and translation-aligned keyframe pixel metrics (`media/visual_metrics.py`) to ground brightness and motion claims.
+- Add bottom-up shot curation (`shot_role`, `worth_speaking`, `highlight`, `skip_reason`), labeled per-scene arc frames (`[scene_id=X, Y.Ys]`), highest-score beat prioritization in `_fit_segments()`, per-beat evidence isolation, and `must_reflect` concrete noun anchors during polish.
+
+### Fixed
+
+- Split `IndexTTSEngine` synthesis per sentence with a duration hallucination retry guard on both `Qwen3TTSEngine` and `IndexTTSEngine` to avoid skipped or garbled Mandarin lines.
+- Split multi-sentence timeline segments into per-sentence subtitle cues when the spoken window exceeds `max_seconds`, and tighten overflowing segments gently in `place_segments()` to prevent domino lag across scene boundaries.
+- Preserve `original.instruct` during script polish, use natural `3.1` chars/s default pacing for `indextts` Mandarin scripts, keep `travel_editorial` phrasing from being dropped by verbatim quote checks, and honor `data_root` overrides in `Settings._resolve_paths()`.
+- Prevent choppy 1–2 character fragment sentences and vague clichés in spoken polish prompts.
+
 ## [0.11.0] - 2026-12-21
 
 ### Added

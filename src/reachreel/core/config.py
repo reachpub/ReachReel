@@ -29,7 +29,11 @@ _PATH_SETTINGS = ("workspace", *_BGM_PATH_SETTINGS, "tts_ref_audio")
 
 DEFAULT_QWEN3_CUSTOM_VOICE_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-CustomVoice-6bit"
 DEFAULT_QWEN3_BASE_MODEL = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-bf16"
+DEFAULT_QWEN3_VOICE_DESIGN_MODEL = "mlx-community/Qwen3-TTS-12Hz-1.7B-VoiceDesign-6bit"
+DEFAULT_INDEXTTS_MODEL = "mlx-community/IndexTTS-1.5"
 CUT_COMPLETIONS = ("auto", "blade_clear", "piece_separated")
+VOICE_POLISH_PRESETS = ("raw", "crisp", "crisp_magnetic", "ultra_clear")
+AMBIENT_CLEAN_MODES = ("off", "auto", "on")
 
 
 @dataclass
@@ -58,8 +62,9 @@ class Settings:
     max_scenes: int = 160
 
     # Script
-    style_preset: str = "oral"  # oral | casual | literary | documentary | commentary
+    style_preset: str = "oral"  # oral | casual | literary | documentary | commentary | citywalk | travel_vlog | street_doc
     style: str = ""  # custom style override; empty = resolved from style_preset
+    speech_tone: str = ""  # "" (from style preset) | casual | balanced | formal
     script_oral_polish: bool = True
     brief: str = ""
     speech_chars_per_second: float = 0.0  # 0 = language default (3.9 zh, 14.5 en)
@@ -70,16 +75,18 @@ class Settings:
     max_speedup: float = 1.32
 
     # TTS
-    tts_engine: str = "kokoro"  # kokoro | qwen3 | say
+    tts_engine: str = "kokoro"  # kokoro | qwen3 | indextts | say
     # BCP 47 tag for the voiceover language; empty follows content_language.
     # Engine codes (Kokoro a/b/z, Whisper zh/en) never appear here.
     tts_language: str = ""
     kokoro_model: str = "mlx-community/Kokoro-82M-4bit"
     qwen3_model: str = ""  # empty = auto (CustomVoice-6bit or Base-bf16 when tts_ref_audio is set)
+    indextts_model: str = DEFAULT_INDEXTTS_MODEL
+    voice_profile: str = ""  # named local voice profile under data_root/voices/<name>
     voice: str = ""  # empty = language/engine default; kokoro supports comma blending
     tts_speed: float = 1.0
     tts_instruct: str = ""  # emotion/delivery instruction (Qwen3 CustomVoice / VoiceDesign)
-    tts_ref_audio: str = ""  # reference audio path for Qwen3 Base voice cloning
+    tts_ref_audio: str = ""  # reference audio path for Qwen3 Base / IndexTTS voice cloning
     tts_ref_text: str = ""  # exact transcript of tts_ref_audio
     tts_temperature: float = 0.0  # 0 = model default
     tts_top_p: float = 0.0  # 0 = model default
@@ -89,6 +96,7 @@ class Settings:
     tts_chunk_pause_seconds: float = 0.12  # pause in seconds between split chunks within one segment
     tts_pitch: float = 0.0  # pitch shift in semitones
     tts_volume: float = 1.0  # pre-mix narration gain multiplier
+    voice_polish: str = "raw"  # raw | crisp | crisp_magnetic | ultra_clear
     say_voice: str = ""  # empty = language default (Tingting, Samantha, Daniel)
 
     # ASR / subtitles
@@ -119,6 +127,7 @@ class Settings:
     bgm_duck_db: float = -16.0
     ambient_volume: float = 0.16
     ambient_duck_db: float = -10.0
+    ambient_clean: str = "off"  # off | auto | on
     loudness: float = -14.0
     peak_ceiling: float = -1.5
     accurate_loudness: bool = True
@@ -198,6 +207,9 @@ class Settings:
             "voice": "voice",
             "kokoro_model": "kokoro_model",
             "qwen3_model": "qwen3_model",
+            "indextts_model": "indextts_model",
+            "voice_profile": "voice_profile",
+            "voice_polish": "voice_polish",
             "say_voice": "say_voice",
             "speed": "tts_speed",
             "instruct": "tts_instruct",
@@ -245,7 +257,8 @@ class Settings:
             key: value for key, value in (overrides or {}).items()
             if key in valid and value is not None
         }
-        for layer in (configured, cls.environment_values(), cli):
+        env_values = cls.environment_values()
+        for layer in (configured, env_values, cli):
             # A new selector resets its dependent override from lower-priority layers.
             current_engine = str(settings.tts_engine or "kokoro").strip().lower()
             engine = str(layer.get("tts_engine", current_engine) or "kokoro").strip().lower()
@@ -256,6 +269,13 @@ class Settings:
                 settings.voice = ""
             if "style_preset" in layer and "style" not in layer:
                 settings.style = ""
+            if (
+                "style_preset" in layer
+                and "speech_tone" not in layer
+                and normalize_style_preset(layer["style_preset"])
+                != normalize_style_preset(settings.style_preset)
+            ):
+                settings.speech_tone = ""
             if layer.keys() & _BGM_PATH_SETTINGS:
                 settings.bgm_selection_overridden = True
             if "bgm_dir" in layer and "bgm_file" not in layer:
@@ -278,8 +298,35 @@ class Settings:
         if settings.cut_completion not in CUT_COMPLETIONS:
             raise ValueError("cut_completion must be auto, blade_clear, or piece_separated")
         settings.style_preset = normalize_style_preset(settings.style_preset)
+        settings.speech_tone = normalize_speech_tone(settings.speech_tone)
+        # Apply coordinated outdoor/travel style bundle defaults for fields not explicitly set.
+        # On continuation, switching style_preset explicitly allows the new preset's bundle
+        # defaults to replace inherited snapshot values; resuming the same preset preserves them.
+        explicit_keys: set[str] = set()
+        for layer in (configured, env_values, cli):
+            explicit_keys.update(layer.keys())
+        inherited_preset = (
+            normalize_style_preset(inherited.get("style_preset"))
+            if inherited
+            else None
+        )
+        style_preset_changed = (
+            "style_preset" in explicit_keys
+            and inherited_preset is not None
+            and settings.style_preset != inherited_preset
+        )
+        bundle = STYLE_BUNDLE_DEFAULTS.get(settings.style_preset)
+        if bundle:
+            for bundle_key, bundle_val in bundle.items():
+                if bundle_key in explicit_keys:
+                    continue
+                if inherited and bundle_key in inherited and not style_preset_changed:
+                    continue
+                setattr(settings, bundle_key, bundle_val)
         settings.quality = normalize_quality(settings.quality)
         settings.tts_engine = str(settings.tts_engine or "kokoro").strip().lower()
+        settings.voice_polish = normalize_voice_polish(settings.voice_polish)
+        settings.ambient_clean = normalize_ambient_clean(settings.ambient_clean)
         settings.subtitle_preset = normalize_subtitle_preset(settings.subtitle_preset)
         settings.subtitle_render = normalize_subtitle_render(settings.subtitle_render)
         settings.tts_language = normalize_tag(settings.tts_language) or str(
@@ -303,7 +350,7 @@ class Settings:
         option or an environment variable) already means what that person wrote:
         relative to the current directory.
         """
-        explicit_root = str(configured.get("data_root") or "").strip()
+        explicit_root = str(overrides.get("data_root") or configured.get("data_root") or "").strip()
         root = Path(explicit_root).expanduser() if explicit_root else default_data_root()
         root = root if root.is_absolute() else (Path.cwd() / root)
         settings.data_root = str(root)
@@ -331,6 +378,8 @@ class Settings:
             "REACHREEL_WHISPER_MODEL": "subtitle_model",
             "REACHREEL_TTS_ENGINE": "tts_engine",
             "REACHREEL_QWEN3_MODEL": "qwen3_model",
+            "REACHREEL_INDEXTTS_MODEL": "indextts_model",
+            "REACHREEL_VOICE_PROFILE": "voice_profile",
             "REACHREEL_CACHE_DIR": "cache_dir",
         }
         values: dict[str, Any] = {
@@ -366,6 +415,19 @@ class Settings:
     def resolved_style_preset(self) -> str:
         return normalize_style_preset(self.style_preset)
 
+    def resolved_speech_tone(self) -> str:
+        explicit = normalize_speech_tone(self.speech_tone)
+        if explicit:
+            return explicit
+        bundle = STYLE_BUNDLE_DEFAULTS.get(self.resolved_style_preset())
+        if bundle and bundle.get("speech_tone"):
+            return str(bundle["speech_tone"])
+        if self.resolved_style_preset() in {"literary", "documentary"}:
+            return "formal"
+        if self.resolved_style_preset() in {"casual", "oral", "citywalk", "travel_vlog"}:
+            return "casual"
+        return "balanced"
+
     def resolved_style(self) -> str:
         explicit = (self.style or "").strip()
         if explicit:
@@ -383,7 +445,13 @@ class Settings:
         else:
             key = f"style_guidance.{self.resolved_style_preset()}"
         value = prompt_text(self.content_language, key)
-        return "" if value == key else value.strip()
+        parts = [] if value == key or not value.strip() else [value.strip()]
+        tone = self.resolved_speech_tone()
+        tone_key = f"speech_tone.{tone}"
+        tone_value = prompt_text(self.content_language, tone_key)
+        if tone_value != tone_key and tone_value.strip():
+            parts.append(tone_value.strip())
+        return "\n".join(parts)
 
     def resolved_qwen3_model(self) -> str:
         explicit = (self.qwen3_model or "").strip()
@@ -393,11 +461,17 @@ class Settings:
             return DEFAULT_QWEN3_BASE_MODEL
         return DEFAULT_QWEN3_CUSTOM_VOICE_MODEL
 
+    def resolved_indextts_model(self) -> str:
+        explicit = (self.indextts_model or "").strip()
+        return explicit or DEFAULT_INDEXTTS_MODEL
+
     def resolved_voice(self) -> str:
         explicit = (self.voice or "").strip()
         if explicit:
             return explicit
         profile = self._voice_profile()
+        if self.tts_engine == "indextts":
+            return ""
         if self.tts_engine == "qwen3":
             if (self.tts_ref_audio or "").strip():
                 return ""
@@ -432,7 +506,40 @@ class Settings:
         return QUALITY_PRESETS[self.resolved_quality()]
 
 
-STYLE_PRESETS = ("oral", "casual", "literary", "documentary", "commentary")
+STYLE_PRESETS = (
+    "oral",
+    "casual",
+    "literary",
+    "documentary",
+    "commentary",
+    "citywalk",
+    "travel_vlog",
+    "street_doc",
+)
+
+SPEECH_TONES = ("casual", "balanced", "formal")
+
+# Coordinated defaults for outdoor street and travel style presets.
+STYLE_BUNDLE_DEFAULTS: dict[str, dict[str, Any]] = {
+    "citywalk": {
+        "speech_tone": "casual",
+        "narration_density": 0.50,
+        "voice_polish": "crisp",
+        "ambient_clean": "auto",
+    },
+    "travel_vlog": {
+        "speech_tone": "casual",
+        "narration_density": 0.68,
+        "voice_polish": "crisp",
+        "ambient_clean": "on",
+    },
+    "street_doc": {
+        "speech_tone": "balanced",
+        "narration_density": 0.55,
+        "voice_polish": "crisp_magnetic",
+        "ambient_clean": "auto",
+    },
+}
 
 # x264 constant rate factor per quality level: a lower value keeps more detail.
 QUALITY_PRESETS = {"high": 18, "balanced": 23, "small": 28}
@@ -450,6 +557,22 @@ def normalize_quality(value: str | None) -> str:
     return level if level in QUALITY_PRESETS else "high"
 
 
+def normalize_speech_tone(value: str | None) -> str:
+    """Normalize speech register override; empty means inherit from style preset."""
+    tone = str(value or "").strip().lower()
+    aliases = {
+        "spoken": "casual",
+        "colloquial": "casual",
+        "chat": "casual",
+        "natural": "balanced",
+        "default": "balanced",
+        "written": "formal",
+        "literary": "formal",
+    }
+    tone = aliases.get(tone, tone)
+    return tone if tone in SPEECH_TONES else ""
+
+
 def normalize_style_preset(value: str | None) -> str:
     """Normalize a narration style preset; unknown or empty values mean ``oral``."""
     preset = str(value or "").strip().lower()
@@ -462,12 +585,41 @@ def normalize_style_preset(value: str | None) -> str:
         "prose": "literary",
         "poetic": "literary",
         "doc": "documentary",
+        "city-walk": "citywalk",
+        "city_walk": "citywalk",
+        "travel-vlog": "travel_vlog",
+        "street-doc": "street_doc",
+        "street": "street_doc",
     }
     preset = aliases.get(preset, preset)
     return preset if preset in STYLE_PRESETS else "oral"
 
 
 SUBTITLE_PRESETS = ("", "douyin", "reels", "shorts", "landscape")
+
+
+def normalize_voice_polish(value: str | None) -> str:
+    """Normalize a narration voice polish preset; unknown or empty values mean ``raw``."""
+    preset = str(value or "").strip().lower()
+    aliases = {
+        "none": "raw",
+        "off": "raw",
+        "podcast": "crisp",
+        "clear": "crisp",
+        "magnetic": "crisp_magnetic",
+        "warm": "crisp_magnetic",
+        "outdoor": "ultra_clear",
+    }
+    preset = aliases.get(preset, preset)
+    return preset if preset in VOICE_POLISH_PRESETS else "raw"
+
+
+def normalize_ambient_clean(value: str | None) -> str:
+    """Normalize outdoor ambient audio cleanup mode; unknown values mean ``off``."""
+    mode = str(value or "").strip().lower()
+    aliases = {"true": "on", "yes": "on", "1": "on", "false": "off", "no": "off", "0": "off"}
+    mode = aliases.get(mode, mode)
+    return mode if mode in AMBIENT_CLEAN_MODES else "off"
 
 
 def normalize_subtitle_preset(value: str | None) -> str:
@@ -541,8 +693,11 @@ def _enum_choices() -> dict[str, tuple[str, ...]]:
         _ENUM_CHOICES.update({
             "ui_language": ("en", "zh-CN"),
             "content_language": ("zh", "en"),
-            "tts_engine": ("kokoro", "qwen3", "say"),
+            "tts_engine": ("kokoro", "qwen3", "indextts", "say"),
+            "voice_polish": tuple(VOICE_POLISH_PRESETS),
+            "ambient_clean": tuple(AMBIENT_CLEAN_MODES),
             "style_preset": tuple(STYLE_PRESETS),
+            "speech_tone": tuple(SPEECH_TONES),
             "quality": tuple(QUALITY_PRESETS),
             "subtitle_preset": tuple(name for name in SUBTITLE_PRESETS if name),
             "subtitle_render": tuple(SUBTITLE_RENDER_MODES),
