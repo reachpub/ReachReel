@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [Unreleased]
+## [0.11.0] - 2026-12-22
 
 ### Added
 
@@ -11,18 +11,6 @@
 - Add outdoor/travel style bundles (`citywalk`, `travel_vlog`, `street_doc`), `--speech-tone` (`casual`, `balanced`, `formal`), mood-aware `pick_bgm(..., mood_hint=...)` matching `manifest.json` moods/tags or track stems, and peak-window ambient swell.
 - Add lightweight travel VLM analysis (`vlm_travel`, `vlm_travel_arc`), source audio profiling (`media/audio_profile.py`), and translation-aligned keyframe pixel metrics (`media/visual_metrics.py`) to ground brightness and motion claims.
 - Add bottom-up shot curation (`shot_role`, `worth_speaking`, `highlight`, `skip_reason`), labeled per-scene arc frames (`[scene_id=X, Y.Ys]`), highest-score beat prioritization in `_fit_segments()`, per-beat evidence isolation, and `must_reflect` concrete noun anchors during polish.
-
-### Fixed
-
-- Split `IndexTTSEngine` synthesis per sentence with a duration hallucination retry guard on both `Qwen3TTSEngine` and `IndexTTSEngine` to avoid skipped or garbled Mandarin lines.
-- Split multi-sentence timeline segments into per-sentence subtitle cues when the spoken window exceeds `max_seconds`, and tighten overflowing segments gently in `place_segments()` to prevent domino lag across scene boundaries.
-- Preserve `original.instruct` during script polish, use natural `3.1` chars/s default pacing for `indextts` Mandarin scripts, keep `travel_editorial` phrasing from being dropped by verbatim quote checks, and honor `data_root` overrides in `Settings._resolve_paths()`.
-- Prevent choppy 1–2 character fragment sentences and vague clichés in spoken polish prompts.
-
-## [0.11.0] - 2026-12-21
-
-### Added
-
 - Migrate the capability runtime, CLI, and Studio server to `apcore 0.35.0` and `apcore-kit[cli] 0.3.1` with static `FeaturePlugin` registration (`diagnostics`, `stages`, `production`, `catalog`, `delivery`, `editing`).
 - Extract pure `apcore`-free application services (`pipeline/context.py`, `pipeline/diagnostics.py`, `pipeline/production_service.py`, `pipeline/edit_service.py`, `pipeline/delivery_service.py`) shared by both CLI and Studio.
 - Add native capability discovery (`reachreel inspect list|describe|validate`), dedicated read-only planning/cut commands (`plan`, `batch-plan`, `suggest-cuts`), and top-level `undo`.
@@ -39,7 +27,10 @@
 - Route Studio HTTP endpoints through `ReachReelRuntime` with explicit `config_path` forwarding and isolated `python -m reachreel.capabilities.worker` subprocess execution.
 
 ### Fixed
-
+- Split `IndexTTSEngine` synthesis per sentence with a duration hallucination retry guard on both `Qwen3TTSEngine` and `IndexTTSEngine` to avoid skipped or garbled Mandarin lines.
+- Split multi-sentence timeline segments into per-sentence subtitle cues when the spoken window exceeds `max_seconds`, and tighten overflowing segments gently in `place_segments()` to prevent domino lag across scene boundaries.
+- Preserve `original.instruct` during script polish, use natural `3.1` chars/s default pacing for `indextts` Mandarin scripts, keep `travel_editorial` phrasing from being dropped by verbatim quote checks, and honor `data_root` overrides in `Settings._resolve_paths()`.
+- Prevent choppy 1–2 character fragment sentences and vague clichés in spoken polish prompts.
 - Ensure Studio job cancellation inspects the full process group and escalates to `SIGKILL` when child processes ignore `SIGTERM`.
 - Ensure `edit --update-video` and `import --update-video` preserve newly edited scripts (`force_selected=False`) and saved `subtitle_engine` settings.
 - Enforce workspace boundary checks on `run` catalog and batch outputs and isolate third-party stdout writes during JSON output.
