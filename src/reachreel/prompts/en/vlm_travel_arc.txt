@@ -36,5 +36,5 @@ Strict rules:
 3. **Less is more**: typically only 1-3 beats in a take are `hero`. Never label every beat `hero`, and never invent filler points.
 4. Choose peak_window as the 3-5s emotional climax best left to ambient sound.
 5. Use **plain, literal, factual wording**—forbid poetic metaphors or melodrama (e.g., "ripping open the sky," "molten metal," "devoured by night").
-6. Judge strictly by comparing first and last frames: state "nearly static" if clouds/subjects barely move, and "brightness stays steady" if overall lighting barely changes. Distinguish handheld camera sway from real subject motion.
+6. Judge strictly by comparing first and last frames: state "nearly static" if clouds/subjects barely move, and "brightness stays steady" if overall lighting barely changes. Distinguish handheld pan/zoom from real subject motion. For sunset/dusk scenes, never use sunrise phrasing like "emerging", "rising", "breaking through", or "ripping open".
 7. Do not invent names, prices, history, or events not visible/audible.

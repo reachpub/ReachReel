@@ -566,7 +566,7 @@ reachreel inspect describe reel.editing.edit --format json
 
 第一条命令列出所有已注册的能力与元数据。第二条命令返回单个能力的输入/输出 JSON Schema、注解和示例（可用 `reachreel inspect validate <capability_id>` 在执行前校验输入参数）。
 
-先生成旁白脚本，再保存裁剪预览，使脚本版本进入采纳校验。从 `cut_suggestions` 选择 ID 后可试采纳或正式采纳。`suggest-cuts` 与 `edit --preview` 均不改动工作目录，正式采纳才会保存裁剪。没有选中的 ID 时直接执行 `make`。检查进程退出码与 QA 的 `summary.exit_code`。
+先生成旁白脚本，再保存裁剪预览，使脚本版本进入采纳校验。从 `cut_suggestions` 选择 ID 后可试采纳或正式采纳。`suggest-cuts` 与 `edit --preview-only` 均不改动工作目录，正式采纳才会保存裁剪。没有选中的 ID 时直接执行 `make`。检查进程退出码与 QA 的 `summary.exit_code`。
 
 #### 安装 Agent 工作流
 
@@ -689,8 +689,12 @@ reachreel config init --data-dir ~/reels   # 生成设置文件（与 install.sh
 reachreel script output/xxx
 
 # 只重新配音 + 重算旁白时间轴
-reachreel voiceover   output/xxx  # 按实际说话时间重做字幕
-reachreel subtitle    output/xxx  # 使用已有的配音分段时间来做字幕
+reachreel voiceover output/xxx
+
+# 按实际说话时间重做字幕
+reachreel subtitle output/xxx
+
+# 使用已有的配音分段时间来做字幕
 reachreel subtitle output/xxx --subtitle-timing segments
 
 # 只重做混音。同一 BGM 目录可复用自动选曲结果。
@@ -699,7 +703,9 @@ reachreel mix output/xxx --no-bgm
 reachreel mix output/xxx --background-music inputs/bgm/another.mp3
 
 # 只重新渲染
-reachreel render      output/xxx  # 只跑质量检查
+reachreel render output/xxx
+
+# 只跑质量检查
 reachreel check-video output/xxx
 ```
 
@@ -1239,7 +1245,9 @@ MP4 使用 H.264 和 AAC，MOV 使用 ProRes 422 和 PCM。两种视频均不压
 
 ### 10.7 改旁白或裁剪原片
 
-`reachreel edit` 默认把修改保存到已有任务。想在同一条命令里更新成片，加上 `--update-video`。也可以先保存几项修改，再用 `reachreel make` 一起出片。想先看看会改什么，加上 `--preview`。
+`reachreel edit` 默认把修改保存到已有任务。想在同一条命令里更新成片，加上 `--update-video`。也可以先保存几项修改，再用 `reachreel make` 一起出片。想先看看会改什么，加上 `--preview-only`。
+
+修改文案时**不用从头重跑**：ReachReel 只会重跑 `tts` → `subtitles` → `mix` → `render` → `qa`，不会重新分析画面或写稿。配音按段缓存，没改过的段落会直接复用已有音频，只重新合成改动的那一段。如果你想在浏览器里点选修改、先试听单段配音再出片，也可以直接运行 `reachreel studio --open`（见 [10.9 打开浏览器编辑面板](#open-studio)）。
 
 `edit` 和 `import` 默认使用任务已保存的旁白和配音语言。用 `--ui-language` 切换终端提示的语言。加了 `--update-video` 时，可用 `--cache-dir` 指定共享缓存目录，或用 `--no-cache` 跳过共享缓存。
 
@@ -1254,7 +1262,7 @@ reachreel edit output/my-job --segment-id 3 --text "我们沿着河往前走。"
 要裁掉开头两秒，在 `--remove-ranges` 里填**原片**的时间区间。想只保留指定区间，用 `--keep-ranges`。裁剪记录保存在任务的 `cuts.json` 里。
 
 ```bash
-reachreel edit output/my-job --remove-ranges "0-2" --preview
+reachreel edit output/my-job --remove-ranges "0-2" --preview-only
 reachreel edit output/my-job --remove-ranges "0-2" --update-video
 ```
 

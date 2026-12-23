@@ -740,6 +740,11 @@ class Pipeline:
                     and saved_audio.get("inputs_key") == self.audio_profile_inputs_key()
                 ):
                     audio_context = format_audio_context(saved_audio, language)
+            all_frames = [frame for scene in active_scenes for frame in scene.frames]
+            if all_frames:
+                metrics_ctx = format_visual_metrics(analyze_keyframe_metrics(all_frames), language)
+                if metrics_ctx:
+                    audio_context = (audio_context + metrics_ctx) if audio_context else metrics_ctx
             if self.travel_arc_path.is_file():
                 saved_arc = read_json(self.travel_arc_path, {})
                 if isinstance(saved_arc, dict) and saved_arc:

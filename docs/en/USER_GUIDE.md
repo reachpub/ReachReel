@@ -563,7 +563,7 @@ reachreel inspect describe reel.editing.edit --format json
 
 The first command lists all registered CLI capabilities and metadata. The second command returns the JSON Schema for inputs and outputs, annotations, and examples of a single capability (use `reachreel inspect validate <capability_id>` to validate an input payload before running it).
 
-Generate the script before saving a cut preview so its revision is part of the selection check. Use IDs from `cut_suggestions` to preview or accept a selection. The `suggest-cuts` and `edit --preview` steps leave the work directory untouched. Accepting a selection saves it. With no selected IDs, continue directly to `make`. Check the process exit code and the QA result at `summary.exit_code`.
+Generate the script before saving a cut preview so its revision is part of the selection check. Use IDs from `cut_suggestions` to preview or accept a selection. The `suggest-cuts` and `edit --preview-only` steps leave the work directory untouched. Accepting a selection saves it. With no selected IDs, continue directly to `make`. Check the process exit code and the QA result at `summary.exit_code`.
 
 #### Install the agent workflow
 
@@ -686,8 +686,12 @@ A full run is slow; when you change the script, subtitles, or BGM, redo only the
 reachreel script output/xxx
 
 # Re-voice and recompute the narration timeline only
-reachreel voiceover   output/xxx  # Redo subtitles using the spoken narration
-reachreel subtitle    output/xxx  # Use the saved voiceover timings instead
+reachreel voiceover output/xxx
+
+# Redo subtitles using the spoken narration
+reachreel subtitle output/xxx
+
+# Use the saved voiceover timings instead
 reachreel subtitle output/xxx --subtitle-timing segments
 
 # Redo mixing only. An automatic pick can be reused from the same directory.
@@ -696,7 +700,9 @@ reachreel mix output/xxx --no-bgm
 reachreel mix output/xxx --background-music inputs/bgm/another.mp3
 
 # Re-render only
-reachreel render      output/xxx  # Run quality checks only
+reachreel render output/xxx
+
+# Run quality checks only
 reachreel check-video output/xxx
 ```
 
@@ -1236,7 +1242,9 @@ Before handing off a bundle, verify the import in the receiving editor. Check cl
 
 ### 10.7 Edit narration or cut the source video
 
-`reachreel edit` saves changes to an existing job. Add `--update-video` to update the finished video in the same command, or run `reachreel make` after making several changes. Use `--preview` to preview an edit before saving it.
+`reachreel edit` saves changes to an existing job. Add `--update-video` to update the finished video in the same command, or run `reachreel make` after making several changes. Use `--preview-only` to preview an edit before saving it.
+
+Editing narration **does not rerun the whole pipeline**: ReachReel only reruns `tts` → `subtitles` → `mix` → `render` → `qa`, skipping video analysis and script generation. Voiceover is cached per segment, so unchanged lines reuse their existing audio and only edited lines are synthesized again. If you prefer editing in a browser and auditioning a single line before rendering, run `reachreel studio --open` (see [10.9 Open the editing panel in your browser](#open-studio)).
 
 In these examples, `output/my-job` is the path to an existing job. If you run the command from inside `output`, use `my-job` as the path.
 
@@ -1251,7 +1259,7 @@ reachreel edit output/my-job --segment-id 3 --text "We follow the river." --upda
 To remove the first two seconds, give `--remove-ranges` the interval on the **source video**. `--keep-ranges` selects just the intervals you want to retain. ReachReel saves these choices in the job's `cuts.json`.
 
 ```bash
-reachreel edit output/my-job --remove-ranges "0-2" --preview
+reachreel edit output/my-job --remove-ranges "0-2" --preview-only
 reachreel edit output/my-job --remove-ranges "0-2" --update-video
 ```
 

@@ -148,7 +148,7 @@ header = "Whole-video progression & mood arc:\n"
 summary = "Overall progression: {value}"
 mood_arc = "Mood arc: {value}"
 peak_window = "Leave room for ambient climax around {start:.1f}-{end:.1f}s"
-curation_rule = "Strict per-beat evidence isolation: write each segment ONLY from its own scene's description and key highlight in the table. Never borrow landmarks or subjects from other scenes or a whole-video summary. Keep lines concise so the highest-scoring beat (e.g., 5/5) is never dropped, and name concrete visible nouns directly instead of generic filler."
+curation_rule = "Strict per-beat evidence isolation: write each segment ONLY from its own scene's description and key highlight in the table. Never borrow landmarks or subjects from other scenes or a whole-video summary. Keep lines concise so the highest-scoring beat (e.g., 5/5) is never dropped, and name concrete visible nouns directly instead of generic filler. For sunset/dusk scenes, never use sunrise phrasing like 'breaking through', 'rising', 'emerging', 'ripping open', or 'growing brighter'—use static/settling wording like 'hanging', 'resting', or 'afterglow'."
 tone_only = "Overall tone: {tone} (use for voice/pacing only; never borrow objects across shots).\n"
 
 [visual_metrics]
@@ -156,10 +156,10 @@ header = "Measured pixel facts (strict constraint—never contradict):\n"
 luma_steady = "Overall brightness stays steady ({delta:+.1f}% change); do not claim it grows darker or suddenly brightens"
 luma_darkening = "Overall brightness measurably darkens ({delta:+.1f}% change)"
 luma_brightening = "Overall brightness measurably brightens ({delta:+.1f}% change)"
-motion_nearly_static = "Upper/main scene (clouds/buildings/subject) is nearly static; do not claim rapid movement or billowing"
+motion_nearly_static = "Upper/main scene (clouds/buildings/subject) is nearly static; do not claim drifting, shifting, rolling, or billowing"
 motion_gentle = "Upper/main scene shows gentle, slow change"
 motion_dynamic = "Scene contains clear motion or perspective shifts"
-camera_sway_only = "Pixel differences are mainly handheld camera sway; the subject itself is largely still"
+camera_sway_only = "Pixel differences are mainly handheld pan, sway, or zoom; the main subject itself is largely still"
 
 [style_guidance]
 oral = """Spoken-script rules:
