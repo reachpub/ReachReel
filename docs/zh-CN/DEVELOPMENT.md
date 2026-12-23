@@ -944,14 +944,15 @@ pre-commit install          # 通过 default_install_hook_types 安装两个阶�
 
 ### 哪项检查在哪里跑
 
-`ci.yml` 拆成两个 job，让快速检查不占 macOS 分钟：
+`ci.yml` 拆成三个 job，让快速检查和单元测试不占 macOS 分钟：
 
 | Job | Runner | 步骤 |
 |---|---|---|
 | `checks` | `ubuntu-latest` | 提交信息、变更记录一致性、`apdev check-chars`（Python 源码）、`apdev check-imports`、配置项一致性 |
-| `test` | `macos-15` × Python 3.11/3.12 | Ruff、单元测试、`uv build`（仅 3.12） |
+| `test` | `ubuntu-latest` × Python 3.11/3.12 | Ruff、单元测试、`uv build`（仅 3.12） |
+| `media-integration` | `macos-15`（Python 3.12） | FFmpeg / `ffmpeg-full`、无需模型的媒体集成测试 |
 
-`checks` 不需要虚拟环境，可以提前发现提交信息格式错误。macOS 的 Python 3.12 任务会运行无需模型的媒体测试。设置 `REACHREEL_INTEGRATION=1` 可在本地运行完整的集成测试。
+`checks` 不需要虚拟环境，可以提前发现提交信息格式错误。`test` 运行在 `ubuntu-latest`，避免 lint、单元测试和打包被 macOS arm64 runner 容量阻塞。`media-integration` 在 `macos-15` 上运行无需模型的媒体集成测试。设置 `REACHREEL_INTEGRATION=1` 可在本地运行完整的集成测试。
 
 ### 合成测试素材
 
@@ -993,7 +994,7 @@ reachreel make /tmp/vf_test.mp4 \
 - `tests/integration/test_scenes.py`：可选的、只依赖 FFmpeg 的 fixture——三色片段在 2s / 4s 有已知切点，用于断言 `detect_scenes`（切点边界、`min_len` 合并、`max_len` 切分）；另有无音轨 / 单声道 / 5.1 片段断言 `probe_video` 的声道数，以及 90° / 180° / 270° 片段断言编码尺寸与显示尺寸。
 - `tests/integration/test_timeline.py`：可选的旁白加速 fixture——生成的 WAV 总长超过片长，`place_segments` 必须调用 `atempo`、改写 `audio_path` 并缩短时长；不需要加速时必须原样保留文件。
 - `tests/integration/test_smoke.py::OnlyReuseTest`：可选的 `make --only` 复用 smoke，对比 `scenes.json` / `narration.wav` / `subtitles.srt` 的哈希，证明前面的阶段没有被重跑。
-- CI 在 `macos-15` 上用 Python 3.11 和 3.12 运行 Ruff 和单元测试。Python 3.12 任务还会构建软件包，并运行无需模型的续跑、镜头、时间轴和剪辑导出集成测试。本地设置 `REACHREEL_INTEGRATION=1` 可运行完整集成测试，包括 macOS `say` 冒烟测试。
+- CI 在 `ubuntu-latest` 上用 Python 3.11 和 3.12 运行 Ruff、单元测试和 `uv build`（仅 3.12）。独立的 `media-integration` 任务在 `macos-15`（Python 3.12）上安装 `ffmpeg-full`，并运行无需模型的续跑、镜头、时间轴和剪辑导出集成测试。本地设置 `REACHREEL_INTEGRATION=1` 可运行完整集成测试，包括 macOS `say` 冒烟测试。
 - 目前没有 golden output。
 
 建议补充：

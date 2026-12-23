@@ -63,9 +63,9 @@ jobs:
 
   test:
     name: lint + unit tests (Python ${{ matrix.python-version }})
-    # macOS 14 images are retired; macos-15 is the current arm64 (Apple silicon)
-    # label, which matches the MLX/`say` runtime this project targets.
-    runs-on: macos-15
+    # Run lint, unit tests, and packaging on ubuntu-latest so they are not
+    # blocked by macOS arm64 runner capacity constraints.
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -100,8 +100,34 @@ jobs:
       - name: Unit tests
         run: .venv/bin/python -m unittest discover -s tests -v
 
-      - name: Ensure FFmpeg is available
+      - name: Build package
         if: matrix.python-version == '3.12'
+        run: uv build
+
+  media-integration:
+    name: media integration tests (macOS, Python 3.12)
+    # macOS 14 images are retired; macos-15 is the current arm64 (Apple silicon)
+    # label, which matches the `say`/ffmpeg-full runtime this project targets.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create virtual environment
+        run: uv venv --python 3.12
+
+      - name: Install package without runtime model dependencies
+        run: uv pip install --python .venv/bin/python --no-deps -e .
+
+      - name: Install lightweight dependencies used by integration tests
+        run: >-
+          uv pip install --python .venv/bin/python
+          'apcore-kit[cli]>=0.3.1,<0.4' 'platformdirs>=4.0' numpy 'opencv-python-headless>=4.10,<6'
+
+      - name: Ensure FFmpeg is available
         run: |
           if ! command -v ffmpeg > /dev/null || ! command -v ffprobe > /dev/null; then
             brew install ffmpeg
@@ -116,14 +142,9 @@ jobs:
           ffprobe -version
 
       - name: Media integration tests
-        if: matrix.python-version == '3.12'
         env:
           REACHREEL_INTEGRATION: "1"
         run: >-
           .venv/bin/python -m unittest -v
           tests.integration.test_resume tests.integration.test_scenes
           tests.integration.test_timeline tests.integration.test_export
-
-      - name: Build package
-        if: matrix.python-version == '3.12'
-        run: uv build

@@ -944,14 +944,15 @@ Running it for the first time found 18 `[qa]` thresholds that were in `Settings`
 
 ### Which check runs where
 
-`ci.yml` has two jobs so the fast checks never compete with macOS minutes:
+`ci.yml` has three jobs so the fast checks and unit tests never compete with macOS minutes:
 
 | Job | Runner | Steps |
 |---|---|---|
 | `checks` | `ubuntu-latest` | commit messages, changelog parity, `apdev check-chars` on Python sources, `apdev check-imports`, configuration surface |
-| `test` | `macos-15` × Python 3.11/3.12 | Ruff, unit tests, `uv build` (3.12 only) |
+| `test` | `ubuntu-latest` × Python 3.11/3.12 | Ruff, unit tests, `uv build` (3.12 only) |
+| `media-integration` | `macos-15` (Python 3.12) | FFmpeg / `ffmpeg-full`, model-free media integration tests |
 
-The `checks` job needs no virtualenv, so it catches malformed commit subjects early. The Python 3.12 macOS job runs the model-free media tests. Set `REACHREEL_INTEGRATION=1` to run the full integration suite locally.
+The `checks` job needs no virtualenv, so it catches malformed commit subjects early. The `test` job runs on `ubuntu-latest` so lint, unit tests, and packaging are not blocked by macOS arm64 runner capacity. The `media-integration` job runs the model-free media tests on `macos-15`. Set `REACHREEL_INTEGRATION=1` to run the full integration suite locally.
 
 ### Synthetic test footage
 
@@ -993,7 +994,7 @@ Current:
 - `tests/integration/test_scenes.py`: opt-in FFmpeg-only fixtures — a three-colour clip with cuts at 2 s / 4 s for `detect_scenes` (boundaries, `min_len` merge, `max_len` split), no-audio / mono / 5.1 clips for `probe_video` channel reporting, and 90° / 180° / 270° clips for coded-vs-display dimensions.
 - `tests/integration/test_timeline.py`: opt-in fixture for the narration speed-up path — generated WAVs overrun the clip, so `place_segments` must call `atempo`, rewrite `audio_path`, and shorten the durations; the no-fit case is asserted to leave files untouched.
 - `tests/integration/test_smoke.py::OnlyReuseTest`: opt-in `make --only` reuse smoke that hashes `scenes.json` / `narration.wav` / `subtitles.srt` to prove earlier stages are not redone.
-- CI runs Ruff and unit tests on `macos-15` for Python 3.11 and 3.12. The Python 3.12 job also builds the package and runs model-free resume, scene, timeline, and editing-export integration tests. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
+- CI runs Ruff, unit tests, and `uv build` (3.12 only) on `ubuntu-latest` for Python 3.11 and 3.12. A separate `media-integration` job on `macos-15` (Python 3.12) installs `ffmpeg-full` and runs model-free resume, scene, timeline, and editing-export integration tests. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
 - No golden outputs yet.
 
 Suggested additions:
