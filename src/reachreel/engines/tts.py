@@ -731,10 +731,7 @@ class IndexTTSEngine:
         voice: str | None = None,
         instruct: str | None = None,
     ) -> float:
-        import numpy as np
-
         profile = self._profile or self.language()
-        self._ensure_deps(profile)
         ref_raw = self.settings.tts_ref_audio.strip()
         if not ref_raw:
             raise RuntimeError(
@@ -742,6 +739,9 @@ class IndexTTSEngine:
                 "for voice cloning"
             )
         ref_path = validate_ref_audio(ref_raw)
+        self._ensure_deps(profile)
+        import numpy as np
+
         model = self._load()
 
         kwargs: dict[str, Any] = {"ref_audio": str(ref_path)}
