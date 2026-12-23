@@ -3019,7 +3019,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "apcore-kit", extras = ["cli"], specifier = ">=0.3.1,<0.4" },
-    { name = "apdev", extras = ["dev"], marker = "extra == 'dev'", specifier = ">=0.2.8" },
+    { name = "apdev", extras = ["dev"], marker = "extra == 'dev'", specifier = ">=0.2.11" },
     { name = "espeakng-loader", marker = "extra == 'tts-en'", specifier = ">=0.2" },
     { name = "misaki", extras = ["zh"], specifier = ">=0.9" },
     { name = "misaki", extras = ["zh"], marker = "extra == 'tts-zh'", specifier = ">=0.9" },
