@@ -36,6 +36,11 @@ def _frame(line: bytearray) -> Message | None:
                 return None
             counts["total"] = total
         return "progress", counts
+    if data.get("kind") == "scene_focus":
+        scene_id = data.get("scene_id")
+        if type(scene_id) is int and 0 <= scene_id <= _MAX_COUNT:
+            return "scene_focus", {"scene_id": scene_id}
+        return None
     if data.get("kind") == "result":
         code = data.get("exit_code")
         if type(code) is not int or not 0 <= code <= 255:

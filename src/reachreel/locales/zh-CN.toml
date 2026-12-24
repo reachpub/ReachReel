@@ -799,6 +799,13 @@ created = "已创建音色档案「{name}」（引擎={engine}，后期={polish}
 deleted = "已删除音色档案「{name}」。"
 
 [studio_create]
+analysis_preparing = "正在准备分析预览…"
+analysis_wait = "正在加载当前关键帧…"
+analysis_scene = "镜头"
+analysis_choose = "查看镜头"
+analysis_following = "正在跟随分析"
+analysis_paused = "已暂停跟随"
+analysis_live = "回到实时"
 youtube_video = "下载可开关字幕 MP4"
 task_import = "导入已有稿件"
 tool_youtube = "YouTube 字幕分离"

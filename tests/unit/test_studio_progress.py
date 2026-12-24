@@ -216,6 +216,39 @@ class StudioClientProgressTest(unittest.TestCase):
         completed = run(["node", "-e", script, STATIC_DIR / "app.js"], check=False, timeout=10)
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_live_scene_preview_and_silent_stream_resync_preserve_manual_choice(self) -> None:
+        self.client(r'''
+let now = 100000;
+Date.now = () => now;
+const ticks = [];
+global.setTimeout = (handler, delay) => { if (delay === 5000) ticks.push(handler); };
+Object.assign(snapshot, {
+  active_run_id:"active", active_stage:"vlm", has_source:true,
+  analysis_frames:[{id:1,start:0,url:"/one.jpg"},{id:2,start:5,url:"/two.jpg"}],
+  events:[{type:"stage_start",seq:7,run_id:"active",stage:"vlm"},
+          {type:"scene_focus",seq:8,run_id:"active",stage:"vlm",scene_id:1}]
+});
+''', r'''
+  assert.match(get("analysis-frame").src, /^\/one\.jpg/);
+  get("analysis-scene").change({target:{value:"2"}});
+  assert.match(get("analysis-label").textContent,/analysis_paused/);
+  const stalled = source;
+  snapshot.events.push({type:"scene_focus",seq:9,run_id:"active",stage:"vlm",scene_id:1},
+    {type:"progress",seq:10,run_id:"active",stage:"vlm",done:1,total:2});
+  now += 16000;
+  ticks.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(stalled.closed, true);
+  assert.notEqual(source, stalled);
+  assert.match(get("project-step").textContent,/1 \/ 2/);
+  assert.match(get("analysis-frame").src, /^\/two\.jpg/);
+  get("analysis-live").click();
+  assert.match(get("analysis-frame").src, /^\/one\.jpg/);
+  assert.equal(get("analysis-live").hidden,true);
+  source.send("scene_focus",11,{stage:"vlm",scene_id:2});
+  assert.match(get("analysis-frame").src, /^\/two\.jpg/);
+''')
+
     def test_empty_review_offers_rewrite_without_starting_production(self) -> None:
         self.client(r"""
 let opened;

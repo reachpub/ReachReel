@@ -799,6 +799,13 @@ created = "Created voice profile '{name}' (engine={engine}, polish={polish}): {p
 deleted = "Deleted voice profile '{name}'."
 
 [studio_create]
+analysis_preparing = "Preparing analysis preview…"
+analysis_wait = "Loading the current keyframe…"
+analysis_scene = "Scene"
+analysis_choose = "Choose a scene"
+analysis_following = "Following analysis"
+analysis_paused = "Live preview paused"
+analysis_live = "Back to live"
 youtube_video = "Download selectable MP4"
 task_import = "Import script"
 tool_youtube = "YouTube captions"

@@ -486,8 +486,17 @@
             <span id="file-size"></span>
             <span id="choose-label" class="btn" data-i18n="choose"></span>
           </button>
+          <figure id="analysis-preview" hidden>
+            <img id="analysis-frame" alt="" hidden>
+            <figcaption id="analysis-wait" data-i18n="analysis_wait"></figcaption>
+          </figure>
           <video id="project-video" playsinline controls preload="metadata" hidden></video>
           <p id="monitor-error" role="status" hidden data-i18n="preview_unavailable"></p>
+        </div>
+        <div id="analysis-controls" class="monitor-caption" hidden>
+          <span id="analysis-label" role="status"></span>
+          <label><span data-i18n="analysis_scene"></span> <select id="analysis-scene" class="select"></select></label>
+          <button id="analysis-live" class="btn" type="button" data-i18n="analysis_live" hidden></button>
         </div>
         <div class="monitor-caption">
           <span id="preview-name"></span><span id="preview-meta"></span>

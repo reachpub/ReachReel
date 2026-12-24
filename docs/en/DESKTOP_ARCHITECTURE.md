@@ -15,6 +15,8 @@ Launch Studio once. An empty workspace opens the importer. Choose one local vide
 Studio targets a local desktop browser. Portrait and landscape describe the footage. Two modes share the right-hand ReachReel AI panel. It collects the brief at import, shows progress and checks, and offers conversation during review and after production. Put confirmation, retry and file actions beside the current status. When an AI suggestion awaits review, show its actions and hide the competing production button.
 
 - **AI Create** is the default. Show the preview and AI panel, then add narration cards when the script arrives. Keep media, project history, language and voice controls available on demand.
+
+During visual analysis, the monitor follows the most recently started active scene and displays its existing keyframe. Selecting a different scene or opening the source pauses following. Back to live resumes tracking without changing playback position. Studio reconciles the running job with a fresh snapshot after an event gap, reconnect or a period without events.
 - **Pro workspace** exposes media and fine-tuning tabs on the left. An open project has a central player and a lightweight timeline spanning the left and center below it. Both modes can send the selected line to AI.
 
 Switch modes in place. Keep the current project, event stream, selected line, chat, proposal and draft forms. Pause playback and transfer the playhead between players once metadata is available. Store the mode and media layout separately in browser preferences. If storage is unavailable, keep changes for the current page. Switching projects isolates chats and discards unconfirmed proposals. Reloading clears chat.

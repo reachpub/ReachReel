@@ -647,6 +647,8 @@ Runner negotiates `event_protocol=1` on the trusted request. It passes a POSIX p
 - Use UTF-8 JSON lines up to 4 KiB. Require integer `done >= 0`, optional positive `total >= done`, and allow optional trace ID and registered error code on results. Drop malformed, oversized and unknown frames. Coalesce progress to four updates per second per worker. Use bounded nonblocking writes so a slow client cannot stall rendering.
 - SSE carries optional `run_id` and `progress`. Unknown totals display only completed counts. A count is advisory, even at 100%. Only Runner publishes terminal events.
 - In `server/app.py`, emit an SSE `id` for sequenced events and resume after the larger valid cursor from `Last-Event-ID` and `since`. In `server/static/app.js`, subscribe to `progress` in `connectEvents`, deduplicate by `seq` and update counters for the current `run_id` only. Drop progress first on subscriber overflow. Disconnect if a terminal event cannot be delivered so the client can replay it.
+
+The worker also sends an advisory `scene_focus` event with a numeric source scene ID. Zero clears the focus when no scene is active. Runner retains the latest focus and progress in the running job snapshot. Studio resolves the ID through the job's existing authenticated frame URLs. The browser checks the snapshot periodically while a job is active and reconnects if the stream stops delivering events.
 - Live subscriptions hold at most 256 events each. Tests saturate both pipes, suspend a subscriber, cancel during a burst, recover from a crashed worker with an inherited writer and run the job again.
 
 ### 7.6 Delivery order and release gates

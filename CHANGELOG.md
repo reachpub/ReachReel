@@ -6,6 +6,8 @@
 
 ### Added
 
+- Studio follows scene keyframes during visual analysis, can pause and resume following, and recovers progress after a silent event stream.
+
 - Studio prepares separate YouTube SRTs, renders a selectable original track and runs QA in one confirmed job. Rewrite or import a script if no narration was generated.
 
 - Studio adds first-video guidance and a task center. Refine unsaved previews, revisit chats by project in one tab, inspect the queue and confirm recovery of selected stopped jobs.

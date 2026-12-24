@@ -31,7 +31,7 @@ from ..capabilities.outcomes import execution_run
 from ..core.config import STYLE_PRESETS
 from ..core.util import host_platform, read_json
 from ..domain.cuts import load_cuts
-from ..domain.models import Cue
+from ..domain.models import Cue, Scene
 from ..engines.tts import (
     KOKORO_EN_GB_VOICES,
     KOKORO_EN_US_VOICES,
@@ -373,9 +373,24 @@ class StudioState:
             cuts_obj = None
 
         scenes_out: list[dict[str, Any]] = []
+        analysis_frames: list[dict[str, Any]] = []
+
+        def frame_urls(scene: Scene) -> list[str]:
+            urls = []
+            for raw in scene.frames:
+                fp = (workdir / raw).resolve()
+                if fp.is_file() and fp.is_relative_to(workdir.resolve()):
+                    rel = fp.relative_to(workdir.resolve()).as_posix()
+                    urls.append(_job_url(job_id, f"preview/{rel}"))
+            return urls
         if (workdir / "scenes.json").is_file():
             try:
                 info, raw_scenes = load_scenes(workdir / "scenes.json")
+                if active_stage == "vlm":
+                    analysis_frames = [
+                        {"id": scene.id, "start": scene.start, "url": urls[0]}
+                        for scene in raw_scenes if (urls := frame_urls(scene))
+                    ]
                 active_scenes = raw_scenes
                 if cuts_obj is not None:
                     source = Path(source_path).resolve() if (source_path := status["video"]["path"]) else None
@@ -384,18 +399,8 @@ class StudioState:
                     else:
                         active_scenes, _ = cuts_obj.project_scenes(raw_scenes)
                 for scene in active_scenes:
-                    frame_urls: list[str] = []
-                    for frame in scene.frames:
-                        fp = Path(frame)
-                        if not fp.is_absolute():
-                            fp = (workdir / fp).resolve()
-                        else:
-                            fp = fp.resolve()
-                        if fp.is_file() and fp.is_relative_to(workdir.resolve()):
-                            rel = fp.relative_to(workdir.resolve()).as_posix()
-                            frame_urls.append(_job_url(job_id, f"preview/{rel}"))
                     entry = scene.to_dict()
-                    entry["frame_urls"] = frame_urls
+                    entry["frame_urls"] = frame_urls(scene)
                     scenes_out.append(entry)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
@@ -442,6 +447,7 @@ class StudioState:
             if (workdir / "narration.wav").is_file()
             else None,
             "scenes": scenes_out,
+            "analysis_frames": analysis_frames,
             "segments": merged_segments,
             "cuts": cuts_obj.to_dict() if cuts_obj is not None else None,
             "subtitles": cues,

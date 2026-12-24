@@ -18,13 +18,14 @@ from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
 from socket import gaierror
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 
-from ..core.progress import count_progress
+from ..core.progress import count_progress, scene_focus_sink
 from ..core.util import atomic_write_json, read_json, sha1_file, sha1_text
 from ..domain.catalog import QUALITY_TIERS, CatalogItem, SemanticSummary
 from ..domain.models import (
@@ -4675,6 +4676,9 @@ def analyze_scenes(
         and len(pending) == len(scenes)
     ):
         LOG.info("Analyzing continuous travel take (%d windows) in a single VLM pass...", len(scenes))
+        travel_focus = scene_focus_sink()
+        if travel_focus:
+            travel_focus(scenes[0].id)
         try:
             arc, arc_results = analyze_travel_arc(
                 OllamaClient(base_url, model),
@@ -4687,6 +4691,9 @@ def analyze_scenes(
         except Exception as exc:  # noqa: BLE001 - fall back to per-scene travel analysis
             LOG.warning("Continuous travel arc analysis unavailable; falling back per-scene: %s", exc)
             arc, arc_results = None, None
+        finally:
+            if travel_focus:
+                travel_focus(0)
         if arc is not None and arc_results is not None and len(arc_results) == len(scenes):
             for idx, (scene, res, key) in enumerate(zip(scenes, arc_results, keys, strict=True)):
                 results[idx] = res
@@ -4704,34 +4711,37 @@ def analyze_scenes(
         LOG.debug("Analyzing %d scenes with the local VLM (%s)", len(pending), model)
         failed = 0
         partial_scenes = 0
+        focus = scene_focus_sink()
+        focus_lock = Lock()
+        active: dict[int, None] = {}
+
+        def run_scene(index: int) -> dict[str, Any]:
+            scene = scenes[index]
+            if focus:
+                with focus_lock:
+                    active[scene.id] = None
+                    focus(scene.id)
+            client = OllamaClient(base_url, model)
+            try:
+                if is_travel:
+                    return analyze_scene_travel(
+                        client, scene, max_width=max_width, context=context, content_language=content_language,
+                    )
+                return analyze_scene(
+                    client, scene, max_width=max_width, context=context, content_language=content_language,
+                    sample_frames=sample_frames, crop_frame=crop_frame, decode_rgb=decode_rgb,
+                    cut_completion=cut_completion, entity_analysis=entity_analysis,
+                )
+            finally:
+                if focus:
+                    with focus_lock:
+                        current = next(reversed(active))
+                        del active[scene.id]
+                        if current == scene.id:
+                            focus(next(reversed(active), 0))
+
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futures = {
-                (
-                    pool.submit(
-                        analyze_scene_travel,
-                        OllamaClient(base_url, model),
-                        scenes[index],
-                        max_width=max_width,
-                        context=context,
-                        content_language=content_language,
-                    )
-                    if is_travel
-                    else pool.submit(
-                        analyze_scene,
-                        OllamaClient(base_url, model),
-                        scenes[index],
-                        max_width=max_width,
-                        context=context,
-                        content_language=content_language,
-                        sample_frames=sample_frames,
-                        crop_frame=crop_frame,
-                        decode_rgb=decode_rgb,
-                        cut_completion=cut_completion,
-                        entity_analysis=entity_analysis,
-                    )
-                ): (index, key)
-                for index, key in pending
-            }
+            futures = {pool.submit(run_scene, index): (index, key) for index, key in pending}
             for completed, future in enumerate(as_completed(futures), start=1):
                 index, key = futures[future]
                 scene = scenes[index]

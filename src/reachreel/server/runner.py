@@ -315,17 +315,27 @@ class JobRunner:
         if limit <= 0:
             return []
         tail: deque[Event] = deque(maxlen=limit)
-        progress = None
+        progress = focus = None
         for event in iter_events(workdir):
             tail.append(event)
             if run_id and event.get("run_id") != run_id:
                 continue
-            if event.get("type") in {"stage_start", "progress"}:
+            kind = event.get("type")
+            if kind in {"stage_start", "stage_end", "job_queued", "job_start", "job_end"}:
+                progress = event if kind == "stage_start" else None
+                focus = None
+            elif kind == "progress":
                 progress = event
-            elif event.get("type") != "log":
-                progress = None
-        if progress and limit > 1 and progress["seq"] < tail[0]["seq"]:
-            tail[0] = progress
+            elif kind == "scene_focus":
+                focus = event
+        # Keep the newest count and focus even if either is older than the log tail.
+        if limit > 2 and focus and progress:
+            protected = {focus["seq"], progress["seq"]}
+            combined = [event for event in tail if event["seq"] not in protected]
+            return sorted([*combined[-(limit - 2):], focus, progress], key=lambda event: event["seq"])
+        snapshot = progress or focus
+        if snapshot and limit > 1 and snapshot["seq"] < tail[0]["seq"]:
+            tail[0] = snapshot
         return list(tail)
 
     def subscribe(self, job_id: str, workdir: Path, *, since: int = 0, generation: str = "") -> Iterator[Event]:
@@ -467,6 +477,8 @@ class JobRunner:
             tail: deque[str] = deque(maxlen=5)
             result = {}
             for kind, fields in worker_output(proc, read_fd, payload):
+                if kind == "scene_focus" and stage != "vlm":
+                    continue
                 if kind == "result":
                     result = fields
                     continue

@@ -11,7 +11,7 @@ from select import PIPE_BUF
 from threading import Lock, Timer
 from time import monotonic
 
-from ..core.progress import use_progress_sink
+from ..core.progress import use_progress_sink, use_scene_focus_sink
 from .errors import EXIT_CODES
 
 EVENT_PROTOCOL = 1
@@ -92,6 +92,11 @@ class WorkerEvents:
             self._write("progress", **fields)
             self._next_send = monotonic() + _INTERVAL
 
+    def scene_focus(self, scene_id: int) -> None:
+        with self._lock:
+            if self._fd >= 0:
+                self._write("scene_focus", scene_id=scene_id)
+
     def result(self, exit_code: int, error_code: str | None) -> None:
         with self._lock:
             self._pending = None
@@ -124,7 +129,7 @@ def worker_events(version: object) -> Iterator[WorkerEvents | None]:
         return
     events = WorkerEvents(fd)
     try:
-        with use_progress_sink(events.progress):
+        with use_progress_sink(events.progress), use_scene_focus_sink(events.scene_focus):
             yield events
     finally:
         events.close()

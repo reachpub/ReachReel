@@ -1425,6 +1425,8 @@ reachreel studio --open
 3. Choose **Generate video** for automatic production. To check the script first, select **Review the script before voiceover** and choose **Write narration**. Select a line below the video, click **Ask AI to edit**, then add your request and send it. To proceed without changes, click **Confirm and generate video** in the AI panel.
 4. Follow progress and checks in the AI panel. Play the MP4, click **Show in folder** on macOS or **Save a copy**. For a warning or failed check, click **View report**.
 
+While Studio analyzes the picture, the monitor follows the current scene's keyframe. Choose another scene or open Source preview to pause following. Select **Back to live** to follow the current scene again. If the live connection stalls, Studio reloads the latest progress automatically.
+
 After import, closing the tab leaves the job running while the service stays open. After cancellation or interruption, reopen the project from the list and choose **Continue production**. Check the error details first if a stage failed. Each import creates a separate project under the workspace (default `~/reach-workspace/reachreel/output/`). Keep its `source/` copy for future edits.
 
 #### Desktop preview and layout

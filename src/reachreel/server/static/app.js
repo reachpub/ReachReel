@@ -180,6 +180,9 @@
     runId: null,
     stage: null,
     progress: null,
+    focusScene: 0,
+    analysisSelection: null,
+    analysisSource: false,
     cuesDraft: [],
   };
 
@@ -244,6 +247,7 @@
       method: options.method || "GET",
       headers,
       body: options.body ? JSON.stringify(options.body) : undefined,
+      signal: options.signal,
     });
     if (resp.status === 401) {
       openAuthModal("Invalid or expired session token.");
@@ -571,13 +575,16 @@
   const formValues = ids => JSON.stringify(ids.map(id => [$(id).value, $(id).checked]));
   const savedForms = {};
 
-  async function loadJob(jobId, { keepSelection = false, automatic = false, saved = {} } = {}) {
+  async function loadJob(jobId, {
+    keepSelection = false, automatic = false, saved = {}, keepStream = false, signal,
+  } = {}) {
     if (automatic && jobId !== state.jobId) return;
     const version = automatic ? state.loadVersion : ++state.loadVersion;
     const requestedSeq = state.eventSeq;
     // Keep the selector and stream bound to the visible editor until the new job loads.
     $("job-select").value = state.jobId || "";
-    const detail = await api("/api/jobs/" + encodeURIComponent(jobId));
+    const detail = await api("/api/jobs/" + encodeURIComponent(jobId), {signal});
+    const streamChanged = detail.event_stream_id !== state.job?.event_stream_id;
     if (version !== state.loadVersion || detail.id !== jobId || (automatic && state.jobId !== jobId)) return;
     const switching = jobId !== state.jobId;
     if (switching) {
@@ -593,7 +600,7 @@
     if (setJobDetail(detail, {
       keepSelection: keepSelection && !switching, automatic, fromLoad: true, saved,
       authoritative: switching || requestedSeq === state.eventSeq,
-    })) connectEvents(jobId);
+    }) && (!keepStream || streamChanged || !state.eventSource)) connectEvents(jobId);
   }
 
   function setJobDetail(detail, {
@@ -621,6 +628,7 @@
       state.runId = null;
       state.stage = null;
       state.progress = null;
+      state.focusScene = 0;
       if (detail.runtime_state === "running" || detail.runtime_state === "queued") {
         // The bounded history may start in the middle of a stage.
         state.runId = detail.active_run_id ?? events[0]?.run_id;
@@ -629,8 +637,11 @@
           // A busy journal can miss stage_start even when later counters are durable.
           state.stage = detail.active_stage;
           for (const event of current) {
-            if (event.type === "progress") updateRun(event);
-            else if (event.type === "stage_end" || event.type === "stage_start") state.progress = null;
+            if (event.type === "progress" || event.type === "scene_focus") updateRun(event);
+            else if (event.type === "stage_end" || event.type === "stage_start") {
+              state.progress = null;
+              state.focusScene = 0;
+            }
           }
         } else {
           state.stage = current[0]?.stage;
@@ -641,6 +652,7 @@
     const preserve = (automatic || !fromLoad) && state.job?.id === detail.id;
     const submitted = saved.segmentId === state.selectedSegId ? saved.segment : undefined;
     const segmentDirty = preserve && (submitted ?? savedForms.segment) !== formValues(segmentFields);
+    if (state.job?.id !== detail.id || state.job?.active_run_id !== detail.active_run_id) resetAnalysisPreview();
     state.job = detail;
     const card = state.jobs.find(item => item.id === detail.id);
     if (card) Object.assign(card, {
@@ -1220,6 +1232,12 @@
     } else if (ev.type === "stage_start") {
       state.stage = ev.stage;
       state.progress = null;
+      state.focusScene = 0;
+    } else if (ev.type === "scene_focus") {
+      if (state.stage !== "vlm" || ev.stage !== "vlm" || !Number.isSafeInteger(ev.scene_id) || ev.scene_id < 0) {
+        return false;
+      }
+      state.focusScene = ev.scene_id;
     } else if (ev.type === "progress") {
       if (!state.runId || !state.stage || ev.stage !== state.stage) return false;
       if (!Number.isSafeInteger(ev.done) || ev.done < 0) return false;
@@ -1230,6 +1248,7 @@
       else if (ev.stage !== state.stage) return false;
       state.stage = null;
       state.progress = null;
+      state.focusScene = 0;
     }
     return true;
   }
@@ -1249,6 +1268,12 @@
     box.scrollTop = box.scrollHeight;
   }
 
+  let resumeJobStream = () => {};
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) resumeJobStream();
+  });
+  window.addEventListener("online", () => resumeJobStream());
+
   function connectEvents(jobId) {
     if (state.eventSource) {
       state.eventSource.close();
@@ -1259,18 +1284,38 @@
     const es = new EventSource(generation ? url + "&generation=" + encodeURIComponent(generation) : url);
     state.eventSource = es;
 
-    // A failed terminal write has no replay cursor. Reconcile with the runner on reconnect.
-    const resync = () => {
-      if (state.eventSource !== es || state.jobId !== jobId) return;
-      loadJob(jobId, { keepSelection: true, automatic: true }).catch(error => showToast(error.message));
+    // Recover even if the browser keeps a stalled connection open without firing onerror.
+    const current = () => state.eventSource === es && state.jobId === jobId;
+    let lastSignal = Date.now(), lastSnapshot = lastSignal, syncing = false;
+    const resync = (keepStream = false) => {
+      if (!current() || syncing) return;
+      syncing = true;
+      lastSnapshot = Date.now();
+      loadJob(jobId, {keepSelection: true, automatic: true, keepStream, signal: AbortSignal.timeout(8000)})
+        .catch(() => {})
+        .finally(() => { syncing = false; });
+    };
+    const checkStream = () => {
+      if (!current()) return;
+      if (state.job.runtime_state !== "idle" && !document.hidden) {
+        const now = Date.now();
+        const stalled = now - lastSignal >= 15000;
+        if (stalled || now - lastSnapshot >= 25000) resync(!stalled);
+      }
+      setTimeout(checkStream, 5000);
+    };
+    setTimeout(checkStream, 5000);
+    resumeJobStream = () => {
+      if (current() && state.job.runtime_state !== "idle") resync(false);
     };
     let reconnecting = false;
     es.onerror = () => { reconnecting = true; };
     es.onopen = () => {
-      if (reconnecting) resync();
+      if (reconnecting) resync(true);
       reconnecting = false;
+      lastSignal = Date.now();
     };
-    es.addEventListener("resync", resync);
+    es.addEventListener("resync", () => resync());
     es.addEventListener("heartbeat", raw => {
       // The terminal write may have failed between the detail read and subscription.
       let heartbeat;
@@ -1279,6 +1324,8 @@
       } catch {
         return;
       }
+      if (!current()) return;
+      lastSignal = Date.now();
       if (heartbeat && (("active_run_id" in heartbeat && heartbeat.active_run_id !== state.runId) ||
           ("active_stage" in heartbeat && heartbeat.active_stage !== state.stage))) resync();
       else if (heartbeat?.queue && state.eventSource === es && state.jobId === jobId && state.runId) {
@@ -1296,6 +1343,8 @@
         return;
       }
       if (!ev || !Number.isSafeInteger(ev.seq) || ev.seq <= state.eventSeq || ev.job !== jobId) return;
+      lastSignal = Date.now();
+      if (ev.seq > state.eventSeq + 1) resync(true);
       state.eventSeq = ev.seq;
       if (!updateRun(ev)) {
         // A short run may already be idle when its start reaches this client.
@@ -1303,7 +1352,9 @@
         return;
       }
       if (ev.type === "stage_start" || ev.type === "stage_end") state.job.queue = {};
-      if (ev.type !== "progress") {
+      if (ev.type === "scene_focus" && ev.scene_id &&
+          !state.job.analysis_frames?.some(frame => frame.id === ev.scene_id)) resync(true);
+      if (ev.type !== "progress" && ev.type !== "scene_focus") {
         const events = state.job.events;
         events.push(ev);
         if (events.length > 80) events.shift();
@@ -1328,7 +1379,7 @@
       if (ev.type === "job_start" || ev.type === "job_queued") projectTools?.update(true);
     };
 
-    ["job_queued", "job_start", "stage_start", "progress", "log", "stage_end", "job_end"].forEach((name) => {
+    ["job_queued", "job_start", "stage_start", "progress", "scene_focus", "log", "stage_end", "job_end"].forEach((name) => {
       es.addEventListener(name, handleEvent);
     });
   }
@@ -1475,6 +1526,59 @@
     seekVideo(position);
   }
 
+  function resetAnalysisPreview() {
+    state.analysisSelection = null;
+    state.analysisSource = false;
+  }
+
+  function renderAnalysisPreview(running) {
+    const active = running && state.stage === "vlm";
+    const frames = state.job.analysis_frames || [];
+    const paused = state.analysisSource || state.analysisSelection !== null;
+    const showImage = active && !state.analysisSource;
+    const select = $("analysis-scene");
+    $("analysis-controls").hidden = !active;
+    $("analysis-preview").hidden = !showImage;
+    $("analysis-live").hidden = !paused;
+    if (!active) {
+      resetAnalysisPreview();
+      return;
+    }
+    const scene = state.analysisSelection ?? state.focusScene;
+    const frame = frames.find(item => item.id === scene);
+    const image = $("analysis-frame");
+    const key = frame ? state.job.id + "/" + frame.url : "";
+    if (image.dataset.frame !== key) {
+      image.dataset.frame = key;
+      if (frame) image.src = authedUrl(frame.url);
+      else image.removeAttribute("src");
+    }
+    image.hidden = !frame;
+    image.alt = frame ? tr("analysis_scene") + " " + frame.id : "";
+    $("analysis-wait").hidden = !!frame;
+    $("analysis-wait").textContent = tr(state.focusScene ? "analysis_wait" : "analysis_preparing");
+    $("analysis-label").textContent = tr(paused ? "analysis_paused" : "analysis_following");
+    if (scene) $("analysis-label").textContent += " · " + tr("analysis_scene") + " " + scene;
+    const choices = state.lang + "/" + state.job.id + "/" + frames.map(item => item.id).join(",");
+    if (select.dataset.choices !== choices) {
+      select.dataset.choices = choices;
+      select.textContent = "";
+      const blank = document.createElement("option");
+      blank.value = "";
+      blank.textContent = tr("analysis_choose");
+      select.appendChild(blank);
+      for (const item of frames) {
+        const option = document.createElement("option");
+        option.value = String(item.id);
+        option.textContent = tr("analysis_scene") + " " + item.id + " · " + formatTime(item.start);
+        select.appendChild(option);
+      }
+    }
+    select.disabled = !frames.length;
+    select.value = frame && !state.analysisSource ? String(frame.id) : "";
+    if (showImage) $("monitor-error").hidden = true;
+  }
+
   function bindMonitor() {
     setMode(workspacePreference("mode"));
     const layout = $("desk-layout");
@@ -1484,9 +1588,22 @@
       $("desk").dataset.layout = layout.value;
       workspacePreference("layout", layout.value);
     });
+    $("analysis-scene").addEventListener("change", event => {
+      if (!event.target.value) return;
+      state.analysisSelection = Number(event.target.value);
+      state.analysisSource = false;
+      $("project-video").pause?.();
+      renderStatusPills();
+    });
+    $("analysis-live").addEventListener("click", () => {
+      resetAnalysisPreview();
+      $("project-video").pause?.();
+      renderStatusPills();
+    });
     for (const mode of ["source", "final"]) {
       $("view-" + mode).addEventListener("click", () => {
         state.previewMode = mode;
+        if (mode === "source" && state.stage === "vlm") state.analysisSource = true;
         renderStatusPills();
       });
     }
@@ -1997,6 +2114,7 @@
     const count = counter ? " · " + counter.done + (counter.total ? " / " + counter.total : "") : "";
     $("tune-voice").hidden = running || !job.segments?.length;
     updateMonitor(null, job, ready);
+    renderAnalysisPreview(running);
     $("project-title").textContent = tr(running ? (job.queue?.canceling ? "task_canceling" : queued ? "waiting" : "working")
       : outcome === "interrupted" ? "task_interrupted" : failed ? "failed" : outcome === "canceled" ? "canceled" : ready ? "ready" : silent ? "task_silent" : analyzed ? "analyzed" : review ? "review_ready" : "paused");
     $("project-note").textContent = tr(running ? "keep_open" : failed
