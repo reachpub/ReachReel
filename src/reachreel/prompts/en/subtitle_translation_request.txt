@@ -1,0 +1,1 @@
+Translate the subtitle text below into {language} ({tag}). Return the JSON object with the same cue IDs.

@@ -9,6 +9,7 @@ from .modules import (
     RenderModule,
     ScriptModule,
     SubtitleModule,
+    TranslateSubtitlesModule,
     VoiceoverModule,
 )
 from .renderers import render_check_video, render_stage_output
@@ -23,6 +24,9 @@ class StagesPlugin:
         host.register_module("reel.stage.script", ScriptModule(), renderer=render_stage_output)
         host.register_module("reel.stage.voiceover", VoiceoverModule(), renderer=render_stage_output)
         host.register_module("reel.stage.subtitle", SubtitleModule(), renderer=render_stage_output)
+        host.register_module(
+            "reel.stage.translate_subtitles", TranslateSubtitlesModule(), renderer=render_stage_output,
+        )
         host.register_module("reel.stage.mix", MixModule(), renderer=render_stage_output)
         host.register_module("reel.stage.render", RenderModule(), renderer=render_stage_output)
         host.register_module("reel.stage.check_video", CheckVideoModule(), renderer=render_check_video)

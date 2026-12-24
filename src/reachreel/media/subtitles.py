@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.config import Settings, normalize_subtitle_render
-from ..core.util import find_ffmpeg, local_hf_model, srt_timestamp
+from ..core.util import atomic_write_text, find_ffmpeg, local_hf_model, srt_timestamp
 from ..domain.models import Cue, NarrationSegment, QualityFlag
 from ..languages import resolve_subtitle_language
 
@@ -317,8 +317,7 @@ def write_srt(cues: list[Cue], path: Path) -> None:
         lines.append(f"{srt_timestamp(cue.start)} --> {srt_timestamp(cue.end)}")
         lines.append(cue.text)
         lines.append("")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines), encoding="utf-8")
+    atomic_write_text(path, "\n".join(lines))
 
 
 def _srt_seconds(text: str) -> float:

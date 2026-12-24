@@ -337,6 +337,7 @@ All capability input models inherit `ReachReelInput(BaseModel)` with `model_conf
 | | `script` | `reel.stage.script` | `readonly=False, open_world=True` | `1: workdir`; `llm_model`, `narration_preset`, `narration_style`, `oral_polish`, `video_context`, `narration_amount`, vision overrides. |
 | | `voiceover` | `reel.stage.voiceover` | `readonly=False, open_world=False` | `1: workdir`; `voice`, `voice_engine`, `voice_speed`, `voice_instructions`, advanced TTS options. |
 | | `subtitle` | `reel.stage.subtitle` | `readonly=False, open_world=False` | `1: workdir`; `subtitle_timing` (`speech\|segments`), `subtitle_model`, layout & style options. |
+| | `translate-subtitles` | `reel.stage.translate_subtitles` | `readonly=False, open_world=True` | `workdir`, `target_language`. Write a separate SRT with original timings. |
 | | `mix` | `reel.stage.mix` | `readonly=False, open_world=False` | `1: workdir`; `bgm` (`bool \| None`), `background_music`, `background_music_dir`, ducking & loudness options. |
 | | `render` | `reel.stage.render` | `readonly=False, open_world=False` | `1: workdir`; `subtitle_mode` (`always-on\|selectable`), `height`, `fps`, `quality`, subtitle layout options. |
 | | `check-video` | `reel.stage.check_video` | `readonly=False, idempotent=True, open_world=False` | `1: workdir`; `fail_on_warning`. Writes `qa.json` & attaches to manifest; renderer returns `summary.exit_code`. |

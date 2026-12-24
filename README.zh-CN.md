@@ -50,6 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh 
 | 先审阅或修改旁白，再开始配音 | [第一次完整制作](docs/zh-CN/USER_GUIDE.md#first-full-run) · [修改任务](docs/zh-CN/USER_GUIDE.md#edit-job) |
 | 听内置音色、克隆参考音色或调整语速 | [选择音色](docs/zh-CN/USER_GUIDE.md#choose-voice) · [克隆声音与音色档案](docs/zh-CN/USER_GUIDE.md#voice-profiles) · [调整配音](docs/zh-CN/USER_GUIDE.md#adjust-voiceover) |
 | 导入剪辑软件，或准备封面和发布文案 | [导出剪辑素材包](docs/zh-CN/USER_GUIDE.md#editor-export) · [准备发布](docs/zh-CN/USER_GUIDE.md#prepare-post) |
+| 给同一个视频发布多种语言的字幕 | [导出多语言字幕文件](docs/zh-CN/USER_GUIDE.md#export-translated-subtitles) |
 
 [完整使用指南](docs/zh-CN/USER_GUIDE.md) · [安装选项](docs/zh-CN/USER_GUIDE.md#manual-installation) · [文档索引](docs/README.md) · [更新记录](CHANGELOG.zh-CN.md) · [开发指南](docs/zh-CN/DEVELOPMENT.md)
 

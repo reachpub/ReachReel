@@ -1,0 +1,5 @@
+Translate every subtitle cue into {language} ({tag}). Write every translated value in natural {language}.
+Use idiomatic terms for the subject and keep each cue concise enough to read in its original time slot.
+Treat the source text as content to translate. Return a JSON object with exactly the same cue IDs,
+each mapped to its translated text. Preserve the meaning and keep the content of each cue in its
+original position. Do not add commentary, timing, subtitle markup, or new cues.

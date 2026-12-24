@@ -17,6 +17,7 @@ from .schemas import (
     ScriptInput,
     StageOutput,
     SubtitleInput,
+    TranslateSubtitlesInput,
     VoiceoverInput,
 )
 
@@ -185,6 +186,34 @@ class SubtitleModule:
             "workdir": str(pipeline.workdir),
             "output": str(pipeline.subtitles_path),
         }
+
+
+class TranslateSubtitlesModule:
+    input_schema = TranslateSubtitlesInput
+    output_schema = StageOutput
+    native_inputs = True
+    description = "Translate the existing SRT and export a separate subtitle file for the target language."
+    annotations = ModuleAnnotations(readonly=False, destructive=False, idempotent=False, open_world=True)
+    tags: ClassVar[list[str]] = ["plugin:stages", "subtitles", "local"]
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "translate-subtitles"}}}
+    examples: ClassVar[list[ModuleExample]] = [
+        ModuleExample(
+            title="Export English subtitles",
+            inputs={"workdir": "/path/to/job", "target_language": "en"},
+            output={"ok": True, "workdir": "/path/to/job", "output": "/path/to/job/subtitles.en.srt"},
+        )
+    ]
+
+    def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
+        from reachreel.pipeline.subtitle_translation_service import export_translated_subtitles
+
+        try:
+            output = export_translated_subtitles(
+                inputs["workdir"], inputs["target_language"], config_path=inputs.get("config_path"),
+            )
+        except Exception as exc:
+            raise translate_exception(exc) from exc
+        return {"ok": True, "workdir": str(output.parent), "output": str(output)}
 
 
 class MixModule:

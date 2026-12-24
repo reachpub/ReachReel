@@ -1174,6 +1174,28 @@ reachreel render output/xxx
 
 `render` 使用现有的 `mix.wav` 和编辑后的 SRT。硬字幕模式会重新生成 `subtitles.ass`，软字幕模式会更新字幕轨。
 
+<a id="export-translated-subtitles"></a>
+
+#### 导出其他语言的独立字幕
+
+在已经生成 `subtitles.srt` 的任务上运行下面的命令。如果缺少字幕文件，先运行 `reachreel subtitle "/path/to/job"`。
+
+```bash
+reachreel translate-subtitles "/path/to/job" --target-language en
+reachreel translate-subtitles "/path/to/job" --target-language ja
+reachreel render "/path/to/job" --subtitle-mode selectable
+```
+
+每次翻译使用配置的 Ollama 语言模型，在任务目录下保存一份 UTF-8 字幕文件，例如 `subtitles.en.srt` 或 `subtitles.ja.srt`。译文沿用原字幕的时间码。每种目标语言运行一次命令。语言标签可以包含语言、可选的文字体系和地区，例如 `zh-Hant-TW`。原文字幕保存在 `subtitles.srt`。
+
+渲染命令会更新 MP4，画面上不会烧录字幕，原文字幕以可开关的轨道内嵌。在 YouTube Studio 中上传一次 MP4，再按语言分别添加 SRT。如果需要烧录原文字幕，渲染时使用 `--subtitle-mode always-on`。
+
+如果模型返回了其他语言，命令会报错退出，并保留这个语言标签下已有的 SRT。要替换旧版本导出的错语言文件，请重新运行翻译命令。如果反复报错，请核对目标语言标签，或在[配置](CONFIGURATION.md)中把 `llm_model` 改为另一个已安装的 Ollama 模型。
+
+可导出的语言以本机识别器支持的范围为准。校验针对主要语言，极短的字幕可能难以判断。请自行检查地区用词和文字体系是否符合要求。
+
+上传前请检查译文。修改或重新生成原文 SRT 后，重新运行翻译命令即可覆盖对应语言的导出文件。任务清单在 `subtitle_translations` 下记录每份译文的文件名、原文文件指纹和模型。
+
 ### 10.3 全部重做
 
 ```bash

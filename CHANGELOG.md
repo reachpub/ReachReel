@@ -2,6 +2,16 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Export translated SRT files with `reachreel translate-subtitles` while keeping the original cue timings.
+
+### Fixed
+
+- Name the target language in the translation prompts and reject detected language mismatches before replacing an exported SRT.
+
 ## [0.11.0] - 2026-12-22
 
 ### Added

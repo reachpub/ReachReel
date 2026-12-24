@@ -50,6 +50,7 @@ curl -fsSL https://raw.githubusercontent.com/reachpub/ReachReel/main/install.sh 
 | Review or edit the script before recording | [First full run](docs/en/USER_GUIDE.md#first-full-run) · [Edit a job](docs/en/USER_GUIDE.md#edit-job) |
 | Hear different voices, clone a reference voice, and choose a pace | [Choose a voice](docs/en/USER_GUIDE.md#choose-voice) · [Voice profiles](docs/en/USER_GUIDE.md#voice-profiles) · [Adjust the voiceover](docs/en/USER_GUIDE.md#adjust-voiceover) |
 | Finish in my editor or prepare a cover and caption | [Export to an editor](docs/en/USER_GUIDE.md#editor-export) · [Prepare a post](docs/en/USER_GUIDE.md#prepare-post) |
+| Publish one video with subtitles in several languages | [Export translated subtitle files](docs/en/USER_GUIDE.md#export-translated-subtitles) |
 
 [Full user guide](docs/en/USER_GUIDE.md) · [Installation options](docs/en/USER_GUIDE.md#manual-installation) · [Documentation index](docs/README.md) · [Changelog](CHANGELOG.md) · [Development guide](docs/en/DEVELOPMENT.md)
 

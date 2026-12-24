@@ -55,6 +55,14 @@ class SubtitleInput(ConfigOptionMixin, LanguageOptionMixin, SubtitleLayoutMixin)
     subtitle_model: str | None = Field(default=None, description="Whisper model identifier.")
 
 
+class TranslateSubtitlesInput(ConfigOptionMixin):
+    workdir: str = Field(
+        description="Path to an existing ReachReel job work directory.",
+        json_schema_extra={"x-cli-positional": 1},
+    )
+    target_language: str = Field(description="Language tag for the exported subtitles.")
+
+
 class MixInput(ConfigOptionMixin, AudioMixOptionMixin):
     workdir: str = Field(
         description="Path to an existing ReachReel job work directory.",

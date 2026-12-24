@@ -2574,6 +2574,19 @@ wheels = [
 ]
 
 [[package]]
+name = "py3langid"
+version = "0.4.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/16/fc/51c88e5ef8346878ae6c09e1f7c86c6e6308c57794723bf423a72ddba4dd/py3langid-0.4.0.tar.gz", hash = "sha256:5924159039b5cc282c2edc10a7ea9363b2099834a0e99ed8d5bea3cc435d7871", size = 4604185, upload-time = "2026-09-02T09:10:53.983Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/69/2d/0eeff2727c970b1d553be70d15ba2d84e3830696c09a79d954c5ae3d5212/py3langid-0.4.0-py3-none-any.whl", hash = "sha256:c25bd038147951ba3a89efe9ec12cc7d2116cb6f311ff8af84ade398a8bc0616", size = 4600605, upload-time = "2026-09-02T09:10:49.54Z" },
+]
+
+[[package]]
 name = "pycparser"
 version = "3.12"
 source = { registry = "https://pypi.org/simple" }
@@ -2982,6 +2995,7 @@ version = "0.11.0"
 source = { editable = "." }
 dependencies = [
     { name = "apcore-kit", extra = ["cli"] },
+    { name = "babel" },
     { name = "misaki", extra = ["zh"] },
     { name = "mlx-audio" },
     { name = "mlx-whisper" },
@@ -2989,6 +3003,7 @@ dependencies = [
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
     { name = "platformdirs" },
+    { name = "py3langid" },
 ]
 
 [package.optional-dependencies]
@@ -3020,6 +3035,7 @@ dev = [
 requires-dist = [
     { name = "apcore-kit", extras = ["cli"], specifier = ">=0.3.1,<0.4" },
     { name = "apdev", extras = ["dev"], marker = "extra == 'dev'", specifier = ">=0.2.11" },
+    { name = "babel", specifier = ">=2.17,<3" },
     { name = "espeakng-loader", marker = "extra == 'tts-en'", specifier = ">=0.2" },
     { name = "misaki", extras = ["zh"], specifier = ">=0.9" },
     { name = "misaki", extras = ["zh"], marker = "extra == 'tts-zh'", specifier = ">=0.9" },
@@ -3033,6 +3049,7 @@ requires-dist = [
     { name = "phonemizer-fork", marker = "extra == 'tts-en'", specifier = ">=3.3" },
     { name = "platformdirs", specifier = ">=4.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=3.5" },
+    { name = "py3langid", specifier = ">=0.4,<0.5" },
     { name = "spacy", marker = "extra == 'tts-en'", specifier = ">=3.8,<4" },
 ]
 provides-extras = ["tts-zh", "tts-en", "dev", "docs"]

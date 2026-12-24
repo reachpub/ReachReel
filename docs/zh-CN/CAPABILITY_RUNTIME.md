@@ -337,6 +337,7 @@ def create_runtime(
 | | `script` | `reel.stage.script` | `readonly=False, open_world=True` | `1: workdir`；`llm_model`、`narration_preset`、`narration_style`、`oral_polish`、`video_context`、`narration_amount` 及视觉覆盖项。 |
 | | `voiceover` | `reel.stage.voiceover` | `readonly=False, open_world=False` | `1: workdir`；`voice`、`voice_engine`、`voice_speed`、`voice_instructions` 及高级 TTS 参数。 |
 | | `subtitle` | `reel.stage.subtitle` | `readonly=False, open_world=False` | `1: workdir`；`subtitle_timing`（`speech\|segments`）、`subtitle_model`、样式与边距参数。 |
+| | `translate-subtitles` | `reel.stage.translate_subtitles` | `readonly=False, open_world=True` | `workdir`、`target_language`。保留时间码并写独立 SRT。 |
 | | `mix` | `reel.stage.mix` | `readonly=False, open_world=False` | `1: workdir`；`bgm`（`bool \| None`）、`background_music`、`background_music_dir`、闪避与响度参数。 |
 | | `render` | `reel.stage.render` | `readonly=False, open_world=False` | `1: workdir`；`subtitle_mode`（`always-on\|selectable`）、`height`、`fps`、`quality` 及字幕布局参数。 |
 | | `check-video` | `reel.stage.check_video` | `readonly=False, idempotent=True, open_world=False` | `1: workdir`；`fail_on_warning`。写入 `qa.json` 并关联 manifest；渲染器返回 `summary.exit_code`。 |

@@ -43,9 +43,17 @@
 3. `subtitle_language` 只是**转写**提示，不决定输出语言：它只影响时间对齐，因此在配音
    语言与稿子语言不同时可以单独设置。
 
+<a id="subtitle-translation-validation"></a>
+
+### 字幕翻译
+
+`translate-subtitles --target-language` 为独立导出的 SRT 指定目标语言。命令接受主语言以及可选的文字体系和地区子标签，例如 `ja`、`ja-JP` 或 `zh-Hant-TW`。这个选项独立于上面的四个任务设置和下方的配音支持表。
+
+Babel 为发给 Ollama 的两条消息提供目标语言的全称。翻译完成后，`py3langid` 在本机检查整份字幕和每条译文的主要语言。有较高把握识别出其他语言时，导出失败。如果日文译文只使用拉丁字母，即使识别器无法确定语言，也会报错。检查无法确认地区用词、文字变体或翻译准确性。示例和排查方法见[导出其他语言的独立字幕](USER_GUIDE.md#export-translated-subtitles)。
+
 ## 3. 语言档案
 
-唯一的登记表位于 `src/reachreel/languages.py`，每种语言是一个档案：
+制作流水线的语言档案定义在 `src/reachreel/languages.py`：
 
 | 字段 | 用途 |
 |---|---|

@@ -373,6 +373,8 @@ Key fields:
 
 `artifact_inputs` records stage input fingerprints, plus the published movie and hard-subtitle sidecar for a successful render. Media identities use the sampled video fingerprint and modification time. The TTS scene fingerprint covers timing and duration, so a change to a scene description alone does not invalidate narration timing. Standalone QA and the pipeline share these checks through `StageInputs`; legacy work directories use available fingerprints and modification times until their stages run again.
 
+`subtitle_translations` maps a target-language tag to the relative SRT filename (`file`), the original SRT fingerprint (`source_key`), and the Ollama model (`model`). The exporter validates the complete translation before publishing the file and updating that record. These snapshots are outside the render and QA stage inputs. See [subtitle language validation](LANGUAGES.md#subtitle-translation-validation).
+
 When `make` updates saved production settings, each successful stage records any remaining stages in `pending_settings_stages`. A retry can finish those stages with the saved settings after an interruption. Each stage clears its entry when it finishes.
 
 `analysis_elapsed_seconds` measures the latest successful `analyze` stage, from capturing inputs through the whole-video pass, technical scene preparation, and per-shot visual analysis, using a monotonic clock. It includes cache checks and survives later manifest updates by other stages. Older manifests can omit it. `analyze --format json` returns this stage measurement as `elapsed_seconds`.
@@ -404,6 +406,7 @@ When `make` updates saved production settings, each successful stage records any
 | `bgm_loop.wav` | BGM looped to the video length |
 | `mix.wav` | Final mix |
 | `subtitles.srt` | Subtitles (soft-subtitle/compatible) |
+| `subtitles.<language>.srt` | Optional translated SRT with original cue timings, indexed in `manifest.json` under `subtitle_translations` |
 | `subtitles.ass` | Burned-in subtitle layout, `PlayResX/Y` = output resolution |
 | `script.md` | Human-readable script preview for the review gate |
 | `qa.json` | QA gate results |

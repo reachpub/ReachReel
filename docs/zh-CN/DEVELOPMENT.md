@@ -373,6 +373,8 @@ qa
 
 `artifact_inputs` 记录阶段输入指纹，成功渲染时也会记录已发布的成片和硬字幕侧文件。媒体身份使用采样指纹和修改时间。TTS 的镜头指纹只涵盖切点与时长，修改画面描述本身不会使旁白时间轴失效。独立 QA 和流水线通过 `StageInputs` 共用检查逻辑。旧工作目录在对应阶段重跑前会利用已有指纹与修改时间判断。
 
+`subtitle_translations` 按目标语言标签记录 SRT 相对文件名（`file`）、原始 SRT 指纹（`source_key`）和 Ollama 模型（`model`）。导出流程先验证完整译文，再发布文件并更新对应记录。这些导出文件不参与渲染和质检的阶段输入。另见[字幕翻译的语言校验](LANGUAGES.md#subtitle-translation-validation)。
+
 用 `make` 更新已有任务的制作设置时，每个阶段成功后将仍待更新的阶段存入 `pending_settings_stages`。如果制作中断，重试会使用已保存的设置完成这些阶段。每个阶段完成后都会移除对应条目。
 
 `analysis_elapsed_seconds` 使用单调时钟按秒记录最近一次成功执行 `analyze` 阶段的耗时，从记录输入指纹开始，涵盖整片分析、镜头准备、视觉分析和缓存检查。其他阶段更新清单时会保留该值。旧版清单可以缺少此字段。`analyze --format json` 以 `elapsed_seconds` 返回同一阶段的耗时。
@@ -404,6 +406,7 @@ qa
 | `bgm_loop.wav` | 循环到视频长度的 BGM |
 | `mix.wav` | 最终混音 |
 | `subtitles.srt` | 字幕（软字幕/兼容） |
+| `subtitles.<language>.srt` | 可选的译文 SRT，沿用原始时间码，由 `manifest.json` 的 `subtitle_translations` 索引 |
 | `subtitles.ass` | 硬字幕布局，`PlayResX/Y` = 输出分辨率 |
 | `script.md` | 供人工确认的脚本预览 |
 | `qa.json` | QA 闸门结果 |

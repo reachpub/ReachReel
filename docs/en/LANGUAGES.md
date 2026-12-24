@@ -49,10 +49,17 @@ Rules:
    improves timing, so it may differ from `tts_language` when the voice speaks a
    different language than the script.
 
+<a id="subtitle-translation-validation"></a>
+
+### Subtitle translation
+
+`translate-subtitles --target-language` sets the language of a separate SRT export. The command accepts a primary language with optional script and region subtags, such as `ja`, `ja-JP`, or `zh-Hant-TW`. This option is independent of the four job settings above and of the voice support table below.
+
+Babel supplies the full target-language name for both Ollama messages. After translation, `py3langid` checks the primary language offline across the full track and individual cues. A confident mismatch fails the export. Japanese output containing only Latin letters also fails, including when the classifier is uncertain. The check does not certify regional or script variants or the accuracy of the translation. See [Export subtitles in another language](USER_GUIDE.md#export-translated-subtitles) for examples and recovery steps.
+
 ## 3. Language profiles
 
-One registry, `src/reachreel/languages.py`, defines every supported language as
-a profile:
+The production pipeline uses `src/reachreel/languages.py` for language profiles:
 
 | Field | Purpose |
 |---|---|

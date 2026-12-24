@@ -1171,6 +1171,28 @@ reachreel render output/xxx
 
 `render` uses the existing `mix.wav` and the edited SRT. It regenerates `subtitles.ass` for burned-in subtitles or updates the subtitle track in soft-subtitle mode.
 
+<a id="export-translated-subtitles"></a>
+
+#### Export subtitles in another language
+
+Run these commands on a job that already has `subtitles.srt`. If the SRT is missing, run `reachreel subtitle "/path/to/job"` first.
+
+```bash
+reachreel translate-subtitles "/path/to/job" --target-language en
+reachreel translate-subtitles "/path/to/job" --target-language ja
+reachreel render "/path/to/job" --subtitle-mode selectable
+```
+
+Each translation uses the configured Ollama language model and saves a UTF-8 file such as `subtitles.en.srt` or `subtitles.ja.srt` in the job directory. It keeps the original cue timings. Use one command per target language. A language tag can contain a language and optionally a script and region, such as `zh-Hant-TW`. The original-language file is `subtitles.srt`.
+
+The render command updates the MP4 with a selectable original-language subtitle track and leaves the picture free of burned-in subtitles. In YouTube Studio, upload the MP4 once and add each SRT under its corresponding language. For a video with burned-in original-language subtitles, render with `--subtitle-mode always-on`.
+
+If the translation comes back in a different language, the command exits with an error and leaves any existing SRT for that language in place. Rerun the command to replace an incorrect export from an earlier version. If the error persists, check the target tag or choose a different installed Ollama model with `llm_model` in your [configuration](CONFIGURATION.md).
+
+Only languages supported by the local detector can be exported. The check targets the main language and can be uncertain on very short text. Review regional spelling and script variants yourself.
+
+Review the translations before uploading. After editing or regenerating the original SRT, rerun the translation commands to replace the exported files for those languages. The job manifest records each export's filename, source file fingerprint, and model under `subtitle_translations`.
+
 ### 10.3 Redo everything
 
 ```bash

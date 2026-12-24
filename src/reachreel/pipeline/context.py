@@ -1,6 +1,7 @@
 """Pure, apcore-free application context, settings loading, and path validation."""
 from __future__ import annotations
 
+import fcntl
 import os
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -10,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from ..core.config import Settings
+from ..core.config import Settings, public_ollama_url
 from ..core.paths import config_path as default_config_path
 from ..core.util import read_json
 from ..i18n import normalize_language, t
@@ -67,6 +68,23 @@ class WorkdirBusyError(ContextError):
 
     def __init__(self, message: str) -> None:
         super().__init__("REEL_WORKDIR_BUSY", message)
+
+
+@contextmanager
+def workdir_write_lock(workdir: Path) -> Iterator[None]:
+    """Hold the cross-process writer lock once around a complete checkpoint update."""
+    try:
+        descriptor = os.open(workdir, os.O_RDONLY | os.O_DIRECTORY)
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ContextError("REEL_WORKDIR_NOT_FOUND", t("error.workdir_not_found", workdir=workdir)) from exc
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise WorkdirBusyError(t("error.workdir_busy", workdir=workdir)) from exc
+        yield
+    finally:
+        os.close(descriptor)
 
 
 class StaleCutRevisionError(ValueError):
@@ -163,12 +181,46 @@ def load_settings(
     return settings, resolved
 
 
-def validate_job_paths(workdir: Path) -> None:
-    """Reject symlink escapes on core job metadata files."""
+def validate_job_paths(workdir: Path, *additional_names: str) -> None:
+    """Check core job metadata and any additional paths the caller uses."""
     resolved_root = workdir.resolve()
-    for name in ("manifest.json", "scenes.json"):
-        if not (resolved_root / name).resolve().is_relative_to(resolved_root):
-            raise ContextError("REEL_PATH_ESCAPE", t("output.escape", path=resolved_root, root=resolved_root))
+    for name in ("manifest.json", "scenes.json", *additional_names):
+        path = resolved_root / name
+        if not path.resolve().is_relative_to(resolved_root):
+            raise ContextError("REEL_PATH_ESCAPE", t("output.escape", path=path, root=resolved_root))
+
+
+def read_job_manifest(workdir: Path) -> dict[str, Any] | None:
+    """Read a comparable snapshot, distinguishing a missing file from corrupt metadata."""
+    validate_job_paths(workdir)
+    path = workdir / "manifest.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    data = read_json(path)
+    if not isinstance(data, dict):
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_settings.invalid_manifest"))
+    for key in ("settings", "settings_snapshot", "render_settings", "artifact_inputs", "video"):
+        if not isinstance(data.get(key, {}), dict):
+            raise ContextError("REEL_INVALID_ARGUMENT", t("studio_settings.invalid_manifest"))
+    for key, kind in (("pending_settings_stages", str), ("quality_flags", dict)):
+        items = data.get(key, [])
+        if not isinstance(items, list) or not all(isinstance(item, kind) for item in items):
+            raise ContextError("REEL_INVALID_ARGUMENT", t("studio_settings.invalid_manifest"))
+    return data
+
+
+def read_manifest_for_update(workdir: Path, *, initialize: bool = False) -> dict[str, Any] | None:
+    """Read a locked job without republishing legacy credentials."""
+    data = read_job_manifest(workdir)
+    if data is None and not initialize:
+        return None
+    data = data or {}
+    snapshot = data.get("settings_snapshot")
+    if isinstance(snapshot, dict) and "ollama_url" in snapshot:
+        endpoint = public_ollama_url(snapshot.pop("ollama_url"))
+        if endpoint is not None:
+            snapshot["ollama_url"] = endpoint
+    return data
 
 
 def check_output_writable(path: Path) -> None:
