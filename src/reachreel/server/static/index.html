@@ -26,7 +26,7 @@
         <span>ReachReel Studio</span>
       </div>
       <span id="workspace-name"></span>
-      <button class="btn compact" id="tools-open" data-i18n="tools_title"></button>
+      <button class="btn compact" id="tools-open" aria-controls="project-tools" aria-expanded="false" data-i18n="tools_title"></button>
       <button id="return-btn" class="btn compact" type="button" data-i18n="back_job" hidden></button>
     </div>
     <div class="topbar-center mode-bar" role="group">
@@ -135,6 +135,13 @@
           <button class="btn" id="cat-empty-choose" data-i18n="cat_folder"></button>
           <p data-i18n="cat_intro"></p>
         </div>
+        <section id="cat-player" aria-labelledby="cat-current" hidden>
+          <div class="cat-row">
+            <strong id="cat-current"></strong>
+            <button class="btn compact" id="cat-close" data-i18n="dialog_close"></button>
+          </div>
+          <video id="cat-video" controls playsinline></video>
+        </section>
         <div id="cat-grid"></div>
         <div id="cat-jobs" hidden></div>
         <section id="cat-arrange" hidden>
@@ -143,15 +150,12 @@
           <div id="cat-groups"></div>
         </section>
       </section>
-      <dialog class="utility-dialog panel" id="cat-player">
-        <video id="cat-video" controls playsinline></video>
-        <button class="btn" id="cat-close" data-i18n="dialog_close"></button>
-      </dialog>
     </div>
     <div id="desk" data-layout="auto" data-panel="library">
       <div id="file-area" class="file-area panel">
         <nav id="file-tabs" class="mode-bar">
           <button id="show-library" class="btn" aria-pressed="true" data-i18n="library_title"></button>
+          <button id="show-production" class="btn" aria-controls="project-tools" aria-pressed="false" data-i18n="production_tab"></button>
           <button id="show-tools" class="btn" aria-pressed="false" data-i18n="fine_heading"></button>
         </nav>
         <aside id="library" aria-labelledby="show-library">
@@ -421,6 +425,50 @@
               <pre id="log-console" class="console-box tall"></pre>
             </div>
           </div>
+        </aside>
+        <aside id="project-tools" aria-labelledby="tools-open">
+          <section id="tool-body">
+            <div class="tool-heading">
+              <select id="tool-nav" class="select" aria-labelledby="tools-open"></select>
+              <button id="tools-close" type="button" class="btn compact" data-i18n="dialog_close"></button>
+            </div>
+            <p id="tool-hint"></p>
+            <p id="tool-needs"></p>
+            <div id="tool-inputs">
+              <label id="tool-refresh-row"><input type="checkbox" id="tool-refresh"><span data-i18n="tool_refresh"></span></label>
+              <label id="tool-brief-row"><span data-i18n="tool_brief"></span><textarea rows="3" maxlength="500" id="tool-brief"></textarea></label>
+              <div class="voice-grid" id="tool-speech">
+                <label><span data-i18n="nav_voices"></span><select class="select" id="tool-profile"></select></label>
+                <label><span data-i18n="tool_speed"></span><input id="tool-speed" type="number" min="0.5" max="2" step="any"></label>
+              </div>
+              <label id="tool-translation"><span data-i18n="sys_target"></span>
+                <input type="text" id="tool-language" list="translated-tags" maxlength="17" placeholder="en">
+                <datalist id="translated-tags"><option>en</option><option>zh-Hans</option><option>zh-Hant</option><option>ja</option><option>ko</option><option>fr</option><option>es</option></datalist>
+              </label>
+              <label id="tool-mode-row"><span data-i18n="caption_mode"></span>
+                <select id="tool-mode" class="select">
+                  <option value="" data-i18n="use_default"></option>
+                  <option value="selectable" data-i18n="caption_selectable"></option>
+                  <option value="always-on" data-i18n="caption_burn"></option>
+                </select>
+              </label>
+              <div id="tool-youtube" hidden>
+                <label><span data-i18n="youtube_targets"></span><input id="youtube-tags" maxlength="150" placeholder="en, ja"></label>
+                <label><input type="checkbox" id="youtube-regenerate"><span data-i18n="youtube_regenerate"></span></label>
+              </div>
+              <label id="tool-timing-row"><span data-i18n="tool_timing"></span>
+                <select id="tool-timing" class="select"><option value="speech" data-i18n="tool_speech"></option><option value="segments" data-i18n="tool_segments"></option></select>
+              </label>
+              <label id="tool-strict-row"><input id="tool-strict" type="checkbox"><span data-i18n="tool_strict"></span></label>
+              <button id="tool-adjust" class="btn" data-i18n="tool_adjust"></button>
+            </div>
+            <p id="tool-note" role="status"></p>
+            <div class="guide-actions">
+              <button id="tool-cancel" class="btn danger" data-i18n="btn_cancel" hidden></button>
+              <button id="tool-run" class="btn primary" data-i18n="tool_run"></button>
+            </div>
+            <div id="tool-result"></div>
+          </section>
         </aside>
       </div>
 
@@ -804,54 +852,6 @@
       <button id="system-reset" class="btn" data-i18n="sys_discard" hidden></button>
       <button id="system-save" class="btn primary" data-i18n="sys_review" hidden></button>
     </footer>
-  </dialog>
-  <dialog id="project-tools" class="guide-card utility-dialog" aria-labelledby="tools-title">
-    <header class="panel-heading">
-      <h2 id="tools-title" data-i18n="tools_title"></h2>
-      <button id="tools-close" class="btn compact" data-i18n="dialog_close"></button>
-    </header>
-    <div class="tool-layout">
-      <nav id="tool-nav"></nav>
-      <section id="tool-body">
-        <h3 id="tool-title"></h3>
-        <p id="tool-hint"></p>
-        <p id="tool-needs"></p>
-        <div id="tool-inputs">
-          <label id="tool-refresh-row"><input type="checkbox" id="tool-refresh"><span data-i18n="tool_refresh"></span></label>
-          <label id="tool-brief-row"><span data-i18n="tool_brief"></span><textarea rows="3" maxlength="500" id="tool-brief"></textarea></label>
-          <div class="voice-grid" id="tool-speech">
-            <label><span data-i18n="nav_voices"></span><select class="select" id="tool-profile"></select></label>
-            <label><span data-i18n="tool_speed"></span><input id="tool-speed" type="number" min="0.5" max="2" step="any"></label>
-          </div>
-          <label id="tool-translation"><span data-i18n="sys_target"></span>
-            <input type="text" id="tool-language" list="translated-tags" maxlength="17" placeholder="en">
-            <datalist id="translated-tags"><option>en</option><option>zh-Hans</option><option>zh-Hant</option><option>ja</option><option>ko</option><option>fr</option><option>es</option></datalist>
-          </label>
-          <label id="tool-mode-row"><span data-i18n="caption_mode"></span>
-            <select id="tool-mode" class="select">
-              <option value="" data-i18n="use_default"></option>
-              <option value="selectable" data-i18n="caption_selectable"></option>
-              <option value="always-on" data-i18n="caption_burn"></option>
-            </select>
-          </label>
-          <div id="tool-youtube" hidden>
-            <label><span data-i18n="youtube_targets"></span><input id="youtube-tags" maxlength="150" placeholder="en, ja"></label>
-            <label><input type="checkbox" id="youtube-regenerate"><span data-i18n="youtube_regenerate"></span></label>
-          </div>
-          <label id="tool-timing-row"><span data-i18n="tool_timing"></span>
-            <select id="tool-timing" class="select"><option value="speech" data-i18n="tool_speech"></option><option value="segments" data-i18n="tool_segments"></option></select>
-          </label>
-          <label id="tool-strict-row"><input id="tool-strict" type="checkbox"><span data-i18n="tool_strict"></span></label>
-          <button id="tool-adjust" class="btn" data-i18n="tool_adjust"></button>
-        </div>
-        <p id="tool-note" role="status"></p>
-        <div class="guide-actions">
-          <button id="tool-cancel" class="btn danger" data-i18n="btn_cancel" hidden></button>
-          <button id="tool-run" class="btn primary" data-i18n="tool_run"></button>
-        </div>
-        <div id="tool-result"></div>
-      </section>
-    </div>
   </dialog>
   <dialog id="design-dialog" class="guide-card utility-dialog" aria-labelledby="design-title">
     <header class="panel-heading">

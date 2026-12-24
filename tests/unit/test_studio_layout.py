@@ -63,6 +63,19 @@ class StudioLayoutTest(unittest.TestCase):
         self.assertNotIn("task-dock", parents["ai-dock"])
         self.assertNotIn("ai-dock", parents["task-dock"])
 
+    def test_catalog_preview_stays_inside_the_board(self) -> None:
+        self.assertIn("catalog", self.ui.parents["cat-player"])
+        self.assertIn("cat-player", self.ui.parents["cat-video"])
+        self.assertTrue(self.ui.parents["cat-video"].isdisjoint(self.ui.modals))
+
+    def test_production_tools_share_the_left_panel(self) -> None:
+        self.assertIn("file-area", self.ui.parents["project-tools"])
+        for key in ("tool-nav", "tool-inputs", "tool-run", "tool-result"):
+            self.assertIn("project-tools", self.ui.parents[key])
+            self.assertTrue(self.ui.parents[key].isdisjoint(self.ui.modals))
+        for key in ("tools-open", "show-production"):
+            self.assertEqual(self.ui.attributes[key]["aria-controls"], "project-tools")
+
     def test_sidebar_keyboard_controls_and_labels(self) -> None:
         attrs = self.ui.attributes
         for key, orientation in [("rail-grip", "vertical"), ("rail-split", "horizontal")]:
@@ -84,7 +97,7 @@ class StudioLayoutTest(unittest.TestCase):
         # Remove IDs as the P1/P2 migrations land. New exceptions need a rationale in section 1.6.
         allowed = {
             "auth-modal",
-            "cat-player", "project-tools", "design-dialog", "voice-details", "profiles-dialog", "voice-dialog",
+            "design-dialog", "voice-details", "profiles-dialog", "voice-dialog",
             "start-guide", "doctor-dialog", "system-dialog",
         }
         self.assertFalse(self.ui.modals - allowed, f"Review new blocking surfaces: {self.ui.modals - allowed}")

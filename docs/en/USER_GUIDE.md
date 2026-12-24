@@ -1484,7 +1484,9 @@ Saving and cache cleanup require an idle queue. When Studio starts without an ex
 
 #### Run one step, check the result and prepare a post
 
-Open one project, including a project from a batch. Ask AI to “Regenerate captions using segment timing” or “Prepare titles, a description and a cover.” Review the options and click **Run this step only**. Both layouts also offer **Production tools** in the header. Save any manual edits first. Other projects stay unchanged.
+Open one project, including a project from a batch. Ask AI to “Regenerate captions using segment timing” or “Prepare titles, a description and a cover.” Review the options in the left **Produce** panel and click **Run this step only**. Both layouts also offer **Production tools** in the header. Save any manual edits first. Other projects stay unchanged.
+
+In Library, select a thumbnail to preview it above the grid while picking clips. Closing the preview preserves your selection.
 
 - **Production.** Analysis includes probing and profiling. Writing accepts a brief, replaces the script and may refresh analysis. Choose a voice profile and speed for voiceover. Segment timing replaces captions without speech recognition. Mix, render and QA also run independently. Return to the project to continue the remaining stages.
 - **Fine adjustments.** Try “Set the height to 720 pixels and the frame rate to 25.” Or adjust line length, outline and margins, source ducking, music fades, loudness and quality manually. Render after saving to update the video.

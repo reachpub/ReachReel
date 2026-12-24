@@ -309,8 +309,13 @@ Object.assign(snapshot, {
 
     def test_empty_review_offers_rewrite_without_starting_production(self) -> None:
         self.client(r"""
-let opened;
-window.bindStudioTools = () => ({open(action){ opened = action; }, update(){}});
+require(require("node:path").join(require("node:path").dirname(process.argv[1]), "tools.js"));
+global.Option = class { constructor(label, value) { this.textContent = label; this.value = value; } };
+for (const id of ["tool-nav", "tool-profile", "tool-result"]) {
+  Object.assign(get(id), {options:[], add(option){this.options.push(option);},
+    replaceChildren(){this.options=[];}, querySelectorAll(){return [];}});
+}
+get("voice-profile").options = [];
 Object.assign(snapshot, {runtime_state:"idle", tools:{}, events:[], segments:[],
   status:{pending_stages:["tts","subtitles","mix","render","qa"], narration_status:"no_grounded_narration"}});
 """, r"""
@@ -318,7 +323,15 @@ Object.assign(snapshot, {runtime_state:"idle", tools:{}, events:[], segments:[],
   assert.equal(get("continue-btn").textContent, "task_original");
   assert.equal(get("rewrite-empty").hidden, false);
   get("rewrite-empty").click();
-  assert.equal(opened, "script");
+  assert.equal(get("desk").dataset.panel, "production");
+  assert.equal(get("tool-nav").value, "script");
+  assert.equal(get("tool-nav").options.length, 12);
+  assert.equal(get("tool-brief-row").hidden, false);
+  get("tool-brief").value = "Keep the opening short";
+  get("show-library").click();
+  get("show-production").onclick();
+  assert.equal(get("tool-brief").value, "Keep the opening short");
+  assert.equal(get("project-title").textContent, "task_silent");
 """)
 
     def test_follow_up_keeps_last_preview_and_can_restore_it_without_writing(self) -> None:

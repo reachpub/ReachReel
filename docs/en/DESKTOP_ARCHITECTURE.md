@@ -39,6 +39,8 @@ Imports share the optional `batch` query parameter on `POST /api/jobs` (32 lower
 
 #### Library and batch production
 
+Select a thumbnail to preview it above the grid. Selection and reordering leave the preview open. Leaving the library, rescanning or changing index revisions stops playback and releases the video.
+
 Batch creates one project per video. Library imports on confirmation and distinguishes equal filenames using numeric folder IDs assigned in the browser. Managed copies live in `.catalog-<id>/source/` under the workspace. `CatalogPipeline` writes `index/catalog.json` and thumbnails. `collection.json` records the display name, scan mode and latest job group. Older projects reopen from their own work directories. Rescanning reads imported copies. Choose the folder again to include changes on disk.
 
 Both layouts share one conversation and controls. The local model receives the request, history, selection count, index state and controls. It can propose bounded choices. Chat and manual controls use `rank_candidates` and `continuous_takes` with theme, defect, rating, orientation, speech, people, duplicate and count filters. Select up to 500 clips at once. Automatic grouping recognizes continuous takes by capture times and shared subject. Unmatched clips produce individual outputs. An explicit compilation preserves the confirmed order. Duration previews sum clip lengths before frame alignment.
@@ -165,7 +167,7 @@ Both AI and manual actions must identify the segment, current project, selection
 
 #### Exceptions and acceptance
 
-Allow `auth-modal` when authentication blocks access. P1 moves `cat-player`, `project-tools`, `design-dialog`, `voice-details`, `profiles-dialog` and `voice-dialog` into preview, project or voice workspaces. P2 moves `start-guide`, `doctor-dialog` and `system-dialog` into inline onboarding and Settings. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
+Allow `auth-modal` when authentication blocks access. Production tools and library previews are embedded. P1 still moves `design-dialog`, `voice-details`, `profiles-dialog` and `voice-dialog` into the voice workspace. P2 moves `start-guide`, `doctor-dialog` and `system-dialog` into inline onboarding and Settings. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
 
 Record ownership, AI and manual paths, confirmation conditions, recovery and results in the PR. Cover English and Chinese, AI and Pro, and applicable single and batch paths. Check long filenames, empty lists, running, failed and completed states at 1100×700 and 1440×900. During playback expand, resize, maximize and restore. Verify playhead, drafts, selection and keyboard focus. Explain omissions.
 
@@ -285,7 +287,7 @@ Use `narration_status` to distinguish insufficient evidence from intentional sil
 
 ### 7.2 Standalone production and delivery
 
-Production tools and chat open the same review in both layouts. Text and numeric edits show a diff. The model can propose one action with a brief, speech speed, profile name, caption timing, analysis refresh or strict QA. After confirmation, `POST /api/jobs/{id}/tools` checks the project revision and bounded inputs. The runner checks the revision again before dispatch. Ordinary tools queue one action. YouTube captions queues a confirmed sequence of optional realignment, one translation per target, `selectable` rendering and QA. Accept up to eight target tags. The serial runner stops on failure. Completed SRTs remain downloadable while the source matches. No upload occurs. Analysis includes probing and profiling. Writing may refresh analysis. Continue still runs pending stages.
+Production tools and chat open the same left Produce panel in both layouts. The step selector leads to prerequisites, parameters and results. Fine adjustments switches to the relevant inspector tab. Opening or closing the panel preserves playback and chat. Switching projects clears old previews and ignores late submissions from the previous project. Text and numeric edits show a diff. The model can propose one action with a brief, speech speed, profile name, caption timing, analysis refresh or strict QA. After confirmation, `POST /api/jobs/{id}/tools` checks the project revision and bounded inputs. The runner checks the revision again before dispatch. Ordinary tools queue one action. YouTube captions queues a confirmed sequence of optional realignment, one translation per target, `selectable` rendering and QA. Accept up to eight target tags. The serial runner stops on failure. Completed SRTs remain downloadable while the source matches. No upload occurs. Analysis includes probing and profiling. Writing may refresh analysis. Continue still runs pending stages.
 
 Cut suggestions live in `manifest.json` under `studio_cut_preview`. Comparison and application use saved IDs and a proposal revision. The server verifies the source, analysis, cuts and script and recomputes selected suggestions. Application reuses the edit and undo path. Comparison videos, covers and credits come from managed directories. Post preparation creates a local draft. Title and description edits affect only the downloaded text.
 

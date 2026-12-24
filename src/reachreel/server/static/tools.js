@@ -2,10 +2,12 @@
 
 // Both the assistant and the project menu open the same review before a write.
 window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showProfiles,
-                                    loadProfiles, selectPanel, hasDraft}) {
+                                    loadProfiles, selectPanel, showSidebar, hasDraft}) {
   const steps = ["vlm", "script", "tts", "subtitles", "translate", "youtube", "mix", "render", "qa", "cuts", "post", "licenses"];
   const panels = {script: "segment", tts: "segment", subtitles: "subtitles", mix: "mix", render: "mix", qa: "qa"};
-  const dialog = $("project-tools");
+  const nav = $("tool-nav");
+  const visible = () => $("desk").dataset.panel === "production";
+  let previous = "library", wasOpen = false, generation = 0;
   let step, project, revision, pending = false, submitting = false;
   const el = (tag, text) => {
     const node = document.createElement(tag);
@@ -126,14 +128,16 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       }
     }
   }
-  function choose(action, direction = "") {
-    step = action;
-    for (const item of $("tool-nav").children) {
-      const status = state.job.status.stages?.find(s => s.stage === item.dataset.step)?.status;
-      item.setAttribute("aria-pressed", String(item.dataset.step === step));
-      item.querySelector("small").textContent = status ? tr("tool_status_" + status) : "";
+  function localize() {
+    if (!project || project !== state.jobId) return;
+    nav.replaceChildren();
+    for (const name of steps) {
+      const status = state.job.status.stages?.find(s => s.stage === name)?.status;
+      const label = tr("tool_" + name) + (status ? " · " + tr("tool_status_" + status) : "");
+      nav.add(new Option(label, name));
     }
-    $("tool-title").textContent = tr("tool_" + step);
+    $("tool-run").textContent = tr(step === "youtube" ? "youtube_run" : "tool_run");
+    nav.value = step;
     $("tool-hint").textContent = tr("tool_hint_" + step);
     const inputs = {script: ["vlm"], tts: ["script"], subtitles: ["tts"], mix: ["tts"],
       translate: ["subtitles"], youtube: ["tts", "mix"], render: ["mix", "subtitles"], qa: ["render"], cuts: ["vlm"], post: ["vlm"]};
@@ -141,6 +145,10 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       state.job.status.stages?.some(s => s.stage === input && s.status !== "ok"));
     $("tool-needs").textContent = needs.length
       ? tr("tool_needs") + " · " + needs.map(input => tr("tool_" + input)).join(" / ") : "";
+  }
+  function choose(action, direction = "") {
+    step = action;
+    localize();
     $("tool-note").textContent = "";
     $("tool-refresh-row").hidden = step !== "vlm";
     $("tool-brief-row").hidden = !["script", "post"].includes(step);
@@ -163,7 +171,6 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       $("tool-timing-row").hidden = step !== "subtitles" && !(step === "youtube" && rebuild.checked);
     };
     rebuild.onchange();
-    $("tool-run").textContent = tr(step === "youtube" ? "youtube_run" : "tool_run");
     $("tool-strict-row").hidden = step !== "qa";
     $("tool-timing").value = $("asr-select").value === "none" ? "segments" : "speech";
     $("tool-strict").checked = $("tool-refresh").checked = false;
@@ -172,8 +179,14 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     results();
   }
   function update(running, fresh = false) {
-    if (!dialog.open) return;
-    if (state.jobId !== project) return dialog.close();
+    if (!project) return;
+    if (state.jobId !== project) {
+      generation++;
+      project = null;
+      pending = submitting = false;
+      $("tool-result").replaceChildren();
+      return;
+    }
     const locked = running || submitting || (pending && !fresh);
     $("tool-run").disabled = locked;
     $("tool-cancel").hidden = !running;
@@ -193,12 +206,13 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     } else if (revision !== state.job.tools.revision) {
       note.textContent = tr("tool_changed");
       $("tool-run").disabled = true;
-      $("tool-result").inert = true;
+      nav.inert = $("tool-inputs").inert = $("tool-result").inert = true;
     }
   }
   async function queue(action, selection) {
     const note = $("tool-note");
-    if (submitting || state.job.runtime_state !== "idle") return;
+    if (!visible() || project !== state.jobId || submitting || state.job.runtime_state !== "idle") return;
+    if (revision !== state.job.tools.revision) return update(false);
     if (hasDraft()) { note.textContent = tr("tool_draft"); note.scrollIntoView(); return; }
     const body = {action, revision};
     if (selection) Object.assign(body, {selection, cut_revision: state.job.tools.cuts.revision});
@@ -223,38 +237,44 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       if ($("tool-speed").value) body.speed = $("tool-speed").valueAsNumber;
       if ($("tool-profile").value) body.profile = $("tool-profile").value;
     }
-    const id = project;
+    const id = project, request = generation;
     $("tool-body").scrollTop = 0;
     submitting = true;
     update(false);
     try {
       await api("/api/jobs/" + encodeURIComponent(id) + "/tools", {method: "POST", body});
-      if (state.jobId !== id) return;
+      if (state.jobId !== id || request !== generation) return;
       pending = true;
       submitting = false;
       await loadJob(id, {keepSelection: true, automatic: true});
     } catch (err) {
+      if (request !== generation) return;
       pending = false;
       note.textContent = err.message;
     } finally {
-      submitting = false;
-      update(state.job?.runtime_state !== "idle");
+      if (request === generation) {
+        submitting = false;
+        update(state.job?.runtime_state !== "idle");
+      }
     }
   }
   function open(action, direction = "", expected, options = {}) {
     if (action === "voices") return showProfiles();
     if (action === "voice_design") return design(direction);
-    if (!state.job?.tools) return;
+    if (!state.job?.tools || $("studio").dataset.view === "start") return;
+    if (!visible()) {
+      previous = $("desk").dataset.panel;
+      wasOpen = $("desk").dataset.sidebar === "open";
+      selectPanel("production");
+    }
+    if (submitting || (!action && project === state.jobId && revision === state.job.tools.revision)) {
+      update(state.job.runtime_state !== "idle");
+      return;
+    }
+    generation++;
     project = state.jobId;
     revision = expected || state.job.tools.revision;
     pending = state.job.runtime_state !== "idle";
-    $("tool-nav").replaceChildren();
-    for (const name of steps) {
-      const item = button("tool_" + name, () => choose(name));
-      item.dataset.step = name;
-      item.append(el("small"));
-      $("tool-nav").append(item);
-    }
     const next = state.job.status.pending_stages?.[0];
     choose(action === "report" ? "qa" : action || (steps.includes(next) ? next : "vlm"), direction);
     $("tool-speed").value = options.speed ?? "";
@@ -269,16 +289,23 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
         $("tool-profile").value = "!";
       }
     }
-    dialog.showModal();
     update(pending);
   }
-  $("tools-open").onclick = () => open();
-  $("tools-close").onclick = () => dialog.close();
-  dialog.onclose = () => $("tool-result").replaceChildren();
+  function hide() {
+    for (const video of $("tool-result").querySelectorAll("video")) video.pause();
+  }
+  function close() {
+    selectPanel(previous === "tools");
+    showSidebar(wasOpen || $("studio").dataset.mode === "pro");
+    $("tools-open").focus();
+  }
+  nav.onchange = () => choose(nav.value);
+  $("tools-open").onclick = () => visible() ? close() : open();
+  $("show-production").onclick = () => open();
+  $("tools-close").onclick = close;
   $("tool-run").onclick = () => queue(step);
   $("tool-cancel").onclick = () => $("cancel-btn").click();
   $("tool-adjust").onclick = () => {
-    dialog.close();
     selectPanel(true);
     document.querySelector('.tab-btn[data-tab="' + panels[step] + '"]').click();
   };
@@ -365,5 +392,5 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       };
     } catch (err) { error.textContent = err.message; }
   }
-  return {open, update, detailButton: name => button("voice_details", () => details(name))};
+  return {open, update, localize, hide, detailButton: name => button("voice_details", () => details(name))};
 };

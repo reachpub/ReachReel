@@ -387,10 +387,14 @@
   }
 
   function selectPanel(tools) {
-    $("desk").dataset.panel = tools ? "tools" : "library";
-    showSidebar(tools || $("desk").dataset.sidebar === "open");
+    const production = tools === "production";
+    if (!production) projectTools?.hide();
+    $("desk").dataset.panel = production ? "production" : tools ? "tools" : "library";
+    $("show-production").setAttribute?.("aria-pressed", String(production));
+    $("tools-open").setAttribute?.("aria-expanded", String(production));
+    showSidebar(!!tools || $("desk").dataset.sidebar === "open");
     $("show-library").setAttribute?.("aria-pressed", String(!tools));
-    $("show-tools").setAttribute?.("aria-pressed", String(tools));
+    $("show-tools").setAttribute?.("aria-pressed", String(tools === true));
   }
 
   function jobStatus(card) {
@@ -1437,6 +1441,7 @@
 
   function renderNavigation() {
     if ($("studio").dataset.catalog === "open") {
+      projectTools?.hide();
       $("workspace-name").textContent = $("workspace-name").title = tr("cat_nav");
       $("return-btn").hidden = !state.job;
       $("new-btn").setAttribute("aria-pressed", "false");
@@ -1525,11 +1530,12 @@
   function switchMode(mode) {
     if ($("studio").dataset.mode === mode) return;
     const editing = state.job && $("studio").dataset.view !== "start";
+    const production = $("desk").dataset.panel === "production";
     const position = editing ? activeVideo().currentTime || 0 : 0;
     setMode(mode);
     workspacePreference("mode", mode);
     if (!editing) return;
-    selectPanel(mode === "pro");
+    selectPanel(production ? "production" : mode === "pro");
     showView("project");
     seekVideo(position);
   }
@@ -1628,7 +1634,7 @@
 
   function showView(view) {
     if (view !== "start") view = $("studio").dataset.mode === "pro" ? "edit" : "project";
-    if (view === "project") showSidebar(false);
+    if (view === "project") showSidebar($("desk").dataset.panel === "production");
     if (view !== "start") {
       $("desk").dataset.results = "false";
       $("batch-results").hidden = $("batch-views").hidden = true;
@@ -2702,7 +2708,7 @@
       },
     });
     projectTools = window.bindStudioTools?.({
-      $, tr, state, api, authedUrl, loadJob, showProfiles, loadProfiles, selectPanel,
+      $, tr, state, api, authedUrl, loadJob, showProfiles, loadProfiles, selectPanel, showSidebar,
       hasDraft: () => !!chat.plan || savedForms.segment !== formValues(segmentFields)
         || savedForms.cues !== JSON.stringify(state.cuesDraft)
         || [...baseline].some(([key, value]) => fieldValue(key) !== value.display),
@@ -2740,6 +2746,7 @@
     $("lang-btn").addEventListener("click", () => {
       state.lang = state.lang === "zh-CN" ? "en" : "zh-CN";
       applyI18n();
+      projectTools?.localize();
       renderImport();
       renderStatusPills();
       if ($("studio").dataset.catalog === "open") catalog.localize();

@@ -94,6 +94,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     el("saved").value = key;
   }
   function reset() {
+    closePreview();
     clearTimeout(timer);
     key = name = revision = warning = lastFilters = "";
     files = []; items = []; selected = []; history = []; jobs = [];
@@ -129,12 +130,32 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     draw();
     render();
   }
+  let previewId = null;
+  function closePreview(restoreFocus = false) {
+    if (previewId === null) return;
+    const trigger = el("grid").querySelector('[aria-pressed="true"]');
+    trigger?.setAttribute("aria-pressed", "false");
+    previewId = null;
+    el("player").hidden = true;
+    const video = el("video");
+    video.pause();
+    video.onloadedmetadata = video.ontimeupdate = null;
+    video.removeAttribute("src");
+    video.load();
+    if (restoreFocus) (trigger || el("only")).focus();
+  }
   function player(item) {
+    previewId = item.id;
+    for (const button of el("grid").querySelectorAll("[data-preview]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.preview === String(item.id)));
+    }
+    el("current").textContent = (item.id + 1) + " · " + item.name;
+    el("player").hidden = false;
     const video = el("video");
     video.src = authedUrl(base() + "/preview/" + revision + "/" + item.id + "/video");
     video.onloadedmetadata = () => { video.currentTime = item.start || 0; };
     video.ontimeupdate = () => { if (item.end && video.currentTime >= item.end) video.pause(); };
-    el("player").showModal();
+    el("player").scrollIntoView({block:"nearest"});
   }
   function draw() {
     const grid = el("grid");
@@ -149,7 +170,9 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     for (const item of items) {
       if (el("only").checked && !selected.includes(item.id)) continue;
       const card = node("div",null,"cat-card");
-      const preview = button(tr("cat_preview"), () => player(item));
+      const preview = button(tr("cat_preview"), () => player(item), tr("cat_preview") + " · " + item.name);
+      preview.dataset.preview = item.id;
+      preview.setAttribute("aria-pressed", String(previewId === item.id));
       if (item.thumbnail) {
         const image = node("img");
         image.loading = "lazy";
@@ -212,6 +235,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
       el("only").checked = false;
     }
     selected = result.selection;
+    if (revision !== result.revision) closePreview();
     revision = result.revision;
     receipt = result.confirmation;
     const groups = result.groups;
@@ -289,6 +313,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     notice(tr("cat_state_canceled"));
   }
   async function scan() {
+    closePreview();
     if (files.length) {
       const folders = new Map();
       uploading = true;
@@ -364,6 +389,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     }
   }
   function close() {
+    closePreview();
     $("studio").dataset.catalog = "";
     $("catalog").hidden = true;
     $("catalog-open").setAttribute("aria-pressed","false");
@@ -420,8 +446,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
   el("example").onclick = ()=>{ el("input").value = tr("cat_example"); el("input").focus(); };
   el("clear").onclick = ()=>{ selected=[]; changed(); };
   el("only").onchange = draw;
-  el("close").onclick = ()=>el("player").close();
-  el("player").onclose = ()=>{ el("video").pause(); el("video").removeAttribute("src"); el("video").load(); };
+  el("close").onclick = () => closePreview(true);
   for (const id of [...fields,"voice"]) el(id).oninput = () => {
     if (!revision) return;
     invalidate();

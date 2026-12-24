@@ -75,7 +75,7 @@ Of 42 commands, one starts Studio and the other 41 have corresponding UI actions
 Apply the [layout and interaction rules](DESKTOP_ARCHITECTURE.md#studio-ui-rules) to new features. Review new destinations, modal exceptions and acceptance evidence with the code.
 
 - **P0 implemented.** Single, Batch, Library and Pro share a right sidebar. Resize, collapse, maximize and restore AI and Tasks. Task summaries refresh when collapsed. Expanding Tasks preserves the preview. Select batch candidates by keyword and count in chat, then confirm production.
-- **P1.** Move stage controls, captions, mixing and QA into project adjustments. Refine library selection, compilation and the voice workspace.
+- **P1 in progress.** The left Produce panel exposes 12 actions with links to relevant adjustments. Library previews appear above the grid. Next, consolidate the voice workspace and refine selection and compilation.
 - **P2.** Consolidate global settings, models, cache and diagnostics. Improve inline onboarding and notifications while keeping confirmation for consequential actions.
 
 ### P0-1 Rotation/portrait metadata (done)
