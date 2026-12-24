@@ -2,7 +2,7 @@
 
 # Changelog
 
-## [Unreleased]
+## [0.12.0] - 2026-12-24
 
 ### Added
 
@@ -16,6 +16,7 @@
 
 ### Fixed
 
+- Install the declared lightweight runtime dependencies in CI so subtitle translation tests can run.
 - Name the target language in the translation prompts and reject detected language mismatches before replacing an exported SRT.
 - Keep the voice library and standalone video checks usable after a saved narrator is removed. Avoid repeating analysis for a storage path change and preserve damaged job manifests on join retries.
 - Keep imported subtitles and narration on resume, preserve the actual mix target when rendering alone and recheck the video when QA thresholds change.

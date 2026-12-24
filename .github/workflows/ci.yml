@@ -83,14 +83,14 @@ jobs:
                   config_docs=true ;;
               esac
               case "$file" in
-                src/*|tests/*|scripts/*|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
+                src/*|tests/*|scripts/*|pyproject.toml|uv.lock|requirements.txt|.github/ci-model-excludes.txt|.github/workflows/ci.yml)
                   tests=true ;;
               esac
               case "$file" in
                 src/reachreel/server/static/*) ;;
                 tests/integration/test_catalog_handoff.py)
                   media=true ;;
-                src/reachreel/*|tests/integration/test_resume.py|tests/integration/test_scenes.py|tests/integration/test_timeline.py|tests/integration/test_export.py|tests/fixtures/*|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
+                src/reachreel/*|tests/integration/test_resume.py|tests/integration/test_scenes.py|tests/integration/test_timeline.py|tests/integration/test_export.py|tests/fixtures/*|pyproject.toml|uv.lock|requirements.txt|.github/ci-model-excludes.txt|.github/workflows/ci.yml)
                   media=true ;;
               esac
             done <<< "$changed_files"
@@ -173,18 +173,7 @@ jobs:
         run: uv venv --python ${{ matrix.python-version }}
 
       - name: Install package without runtime model dependencies
-        # Unit tests do not need MLX, Whisper, or Kokoro; skipping runtime deps
-        # keeps CI fast and avoids multi-gigabyte model wheels.
-        run: uv pip install --python .venv/bin/python --no-deps -e .
-
-      - name: Install lightweight dependencies used by unit tests
-        # Mirrors the non-MLX subset of the runtime dependencies in
-        # pyproject.toml. OpenCV is a hard import in engines/vlm.py and in the
-        # frame fixtures the unit tests build, so it belongs here too; only the
-        # multi-gigabyte MLX/Kokoro/Whisper wheels are skipped.
-        run: >-
-          uv pip install --python .venv/bin/python
-          'apcore-kit[cli]>=0.3.1,<0.4' 'platformdirs>=4.0' numpy 'opencv-python-headless>=4.10,<6'
+        run: uv pip install --python .venv/bin/python --excludes .github/ci-model-excludes.txt -e .
 
       - name: Lint
         run: uvx ruff@0.17.6 check src/reachreel tests scripts
@@ -214,12 +203,7 @@ jobs:
         run: uv venv --python 3.12
 
       - name: Install package without runtime model dependencies
-        run: uv pip install --python .venv/bin/python --no-deps -e .
-
-      - name: Install lightweight dependencies used by integration tests
-        run: >-
-          uv pip install --python .venv/bin/python
-          'apcore-kit[cli]>=0.3.1,<0.4' 'platformdirs>=4.0' numpy 'opencv-python-headless>=4.10,<6'
+        run: uv pip install --python .venv/bin/python --excludes .github/ci-model-excludes.txt -e .
 
       - name: Ensure FFmpeg is available
         run: |
