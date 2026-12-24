@@ -41,3 +41,13 @@ class DoctorInput(ConfigOptionMixin, LanguageOptionMixin):
 
 class DoctorOutput(ReachReelOutput):
     ok: bool
+
+class SystemChatInput(ReachReelInput):
+    message: str = Field(min_length=1, max_length=1000)
+    section: Literal["config", "models", "cache", "plan", "inspect"]
+    language: Literal["en", "zh-CN"]
+    focus: str = Field(default="", max_length=80)
+
+
+class ModelDownloadInput(ConfigOptionMixin):
+    name: str = Field(min_length=1, max_length=256)

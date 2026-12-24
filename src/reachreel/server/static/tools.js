@@ -1,0 +1,369 @@
+"use strict";
+
+// Both the assistant and the project menu open the same review before a write.
+window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showProfiles,
+                                    loadProfiles, selectPanel, hasDraft}) {
+  const steps = ["vlm", "script", "tts", "subtitles", "translate", "youtube", "mix", "render", "qa", "cuts", "post", "licenses"];
+  const panels = {script: "segment", tts: "segment", subtitles: "subtitles", mix: "mix", render: "mix", qa: "qa"};
+  const dialog = $("project-tools");
+  let step, project, revision, pending = false, submitting = false;
+  const el = (tag, text) => {
+    const node = document.createElement(tag);
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  function button(label, handler) {
+    const node = el("button", tr(label));
+    node.className = "btn";
+    node.type = "button";
+    node.onclick = handler;
+    return node;
+  }
+  function preview(file) {
+    return authedUrl("/api/jobs/" + encodeURIComponent(project) + "/preview/" + file);
+  }
+  function download(name, value) {
+    const link = el("a");
+    link.download = name;
+    link.href = URL.createObjectURL(new Blob([value], {type: "text/plain;charset=utf-8"}));
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+  }
+  function renderCuts(root, cuts) {
+    const chosen = new Set();
+    const apply = button("tool_apply", () => {
+      if (chosen.size && window.confirm(tr("tool_confirm"))) queue("cut_apply", [...chosen]);
+    });
+    apply.disabled = true;
+    for (const warning of cuts.warnings || []) root.append(el("p", warning));
+    if (!cuts.items.length) root.append(el("p", tr("tool_no_cuts")));
+    for (const item of cuts.items) {
+      const card = el("article"), label = el("label"), check = el("input");
+      check.type = "checkbox";
+      check.onchange = () => {
+        if (check.checked) chosen.add(item.id);
+        else chosen.delete(item.id);
+        apply.disabled = !chosen.size;
+      };
+      label.append(check, el("span", item.start + " – " + item.end + " s · " + tr("tool_" + item.reason)));
+      card.append(label);
+      if (item.evidence) {
+        const pair = el("div");
+        pair.className = "voice-grid";
+        for (const side of ["before", "after"]) {
+          const pane = el("div", tr("tool_" + side)), video = el("video");
+          video.src = preview(item.evidence + "/" + side + ".mp4");
+          video.controls = true;
+          video.preload = "metadata";
+          pane.append(video);
+          pair.append(pane);
+        }
+        card.append(pair);
+      } else card.append(button("tool_evidence", () => queue("cut_evidence", [item.id])));
+      root.append(card);
+    }
+    if (cuts.items.length) root.append(apply);
+  }
+  function renderPost(root, post) {
+    const image = el("img"), cover = el("a", tr("tool_cover"));
+    cover.className = "btn";
+    cover.href = image.src = preview(post.cover);
+    cover.download = "cover.jpg";
+    image.alt = tr("tool_cover");
+    const title = el("input"), body = el("textarea");
+    title.type = "text";
+    title.value = post.titles[0];
+    body.value = post.description;
+    body.rows = 5;
+    const choices = el("div");
+    for (const text of post.titles) {
+      const choice = button("tool_post", () => { title.value = text; });
+      choice.textContent = text;
+      choices.append(choice);
+    }
+    const label = el("label", tr("tool_title")), description = el("label", tr("tool_body"));
+    label.append(title);
+    description.append(body);
+    root.append(image, cover, choices, label, description,
+      button("tool_download", () => download("post.txt", title.value + "\n\n" + body.value)));
+  }
+  function results() {
+    const root = $("tool-result"), {tools, qa, status} = state.job;
+    root.replaceChildren();
+    if (tools.unavailable && ["licenses", "cuts", "post"].includes(step)) root.append(el("p", tr("tool_invalid")));
+    if (tools[step + "_stale"]) root.append(el("p", tr("tool_stale")));
+    if (step === "cuts" && tools.cuts) renderCuts(root, tools.cuts);
+    if (step === "post" && tools.post) renderPost(root, tools.post);
+    if (step === "licenses" && tools.licenses) {
+      root.append(button("tool_download", () => download("licenses.md", tools.licenses)), el("pre", tools.licenses));
+    }
+    if (["translate", "youtube", "subtitles", "render"].includes(step)) {
+      const files = status.artifacts?.subtitles && state.job.subtitles?.length && !status.pending_stages.includes("subtitles")
+        ? ["subtitles.srt", ...(tools.translations || [])] : [];
+      if (step === "youtube" && state.job.final_url && !state.job.settings.burn_subtitles &&
+          !status.pending_stages.includes("render")) {
+        const video = el("a", tr("youtube_video"));
+        video.href = authedUrl(state.job.final_url);
+        video.download = status.artifacts.output.split("/").pop();
+        video.className = "btn primary";
+        root.append(video);
+      }
+      for (const file of files) {
+        const link = el("a", file);
+        link.className = "btn";
+        link.download = file;
+        link.href = preview(file);
+        root.append(link);
+      }
+    }
+    if (step === "qa") {
+      if (status.qa?.stale || !qa?.checks?.length) root.append(el("p", tr("qa_pending")));
+      else for (const row of qa.checks) {
+        const item = el("article"), badge = el("strong", row.status);
+        badge.className = "qa-" + row.status;
+        item.append(badge, el("span", " · " + row.id), el("p", row.message));
+        root.append(item);
+      }
+    }
+  }
+  function choose(action, direction = "") {
+    step = action;
+    for (const item of $("tool-nav").children) {
+      const status = state.job.status.stages?.find(s => s.stage === item.dataset.step)?.status;
+      item.setAttribute("aria-pressed", String(item.dataset.step === step));
+      item.querySelector("small").textContent = status ? tr("tool_status_" + status) : "";
+    }
+    $("tool-title").textContent = tr("tool_" + step);
+    $("tool-hint").textContent = tr("tool_hint_" + step);
+    const inputs = {script: ["vlm"], tts: ["script"], subtitles: ["tts"], mix: ["tts"],
+      translate: ["subtitles"], youtube: ["tts", "mix"], render: ["mix", "subtitles"], qa: ["render"], cuts: ["vlm"], post: ["vlm"]};
+    const needs = (inputs[step] || []).filter(input =>
+      state.job.status.stages?.some(s => s.stage === input && s.status !== "ok"));
+    $("tool-needs").textContent = needs.length
+      ? tr("tool_needs") + " · " + needs.map(input => tr("tool_" + input)).join(" / ") : "";
+    $("tool-note").textContent = "";
+    $("tool-refresh-row").hidden = step !== "vlm";
+    $("tool-brief-row").hidden = !["script", "post"].includes(step);
+    $("tool-brief").value = direction;
+    $("tool-speech").hidden = step !== "tts";
+    $("tool-profile").replaceChildren(new Option(tr("tool_default"), ""));
+    for (const p of $("voice-profile").options) {
+      if (p.value) $("tool-profile").add(new Option(p.textContent, p.value));
+    }
+    $("tool-speed").value = "";
+    $("tool-translation").hidden = step !== "translate";
+    $("tool-language").value = direction || "en";
+    $("tool-mode-row").hidden = step !== "render";
+    $("tool-mode").value = "";
+    $("tool-youtube").hidden = step !== "youtube";
+    $("youtube-tags").value = direction || "en, ja";
+    const rebuild = $("youtube-regenerate");
+    rebuild.checked = !!state.job.status.pending_stages?.includes("subtitles") || !state.job.subtitles?.length;
+    rebuild.onchange = () => {
+      $("tool-timing-row").hidden = step !== "subtitles" && !(step === "youtube" && rebuild.checked);
+    };
+    rebuild.onchange();
+    $("tool-run").textContent = tr(step === "youtube" ? "youtube_run" : "tool_run");
+    $("tool-strict-row").hidden = step !== "qa";
+    $("tool-timing").value = $("asr-select").value === "none" ? "segments" : "speech";
+    $("tool-strict").checked = $("tool-refresh").checked = false;
+    $("tool-adjust").hidden = !panels[step];
+    $("tool-body").scrollTop = 0;
+    results();
+  }
+  function update(running, fresh = false) {
+    if (!dialog.open) return;
+    if (state.jobId !== project) return dialog.close();
+    const locked = running || submitting || (pending && !fresh);
+    $("tool-run").disabled = locked;
+    $("tool-cancel").hidden = !running;
+    $("tool-nav").inert = $("tool-inputs").inert = $("tool-result").inert = locked;
+    const note = $("tool-note");
+    if (locked) note.textContent = tr("tool_running");
+    else if (pending && fresh) {
+      pending = false;
+      revision = state.job.tools.revision;
+      const event = state.job.events.at(-1);
+      const targets = $("youtube-tags").value;
+      choose(step);
+      if (step === "youtube") $("youtube-tags").value = targets;
+      const empty = step === "script" && state.job.status.narration_status;
+      note.textContent = event?.status === "done" ? tr(empty ? "task_silent_choice" : "tool_done") :
+        (event?.error || tr(event?.status === "canceled" ? "canceled" : "tool_invalid"));
+    } else if (revision !== state.job.tools.revision) {
+      note.textContent = tr("tool_changed");
+      $("tool-run").disabled = true;
+      $("tool-result").inert = true;
+    }
+  }
+  async function queue(action, selection) {
+    const note = $("tool-note");
+    if (submitting || state.job.runtime_state !== "idle") return;
+    if (hasDraft()) { note.textContent = tr("tool_draft"); note.scrollIntoView(); return; }
+    const body = {action, revision};
+    if (selection) Object.assign(body, {selection, cut_revision: state.job.tools.cuts.revision});
+    if (step === "vlm") body.refresh = $("tool-refresh").checked;
+    if (step === "qa") body.strict = $("tool-strict").checked;
+    if (step === "translate") body.direction = $("tool-language").value.trim();
+    if (step === "render" && $("tool-mode").value) body.subtitle_mode = $("tool-mode").value;
+    if (step === "youtube") {
+      body.targets = $("youtube-tags").value.split(/[,，\s]+/).filter(Boolean);
+      body.regenerate = $("youtube-regenerate").checked;
+      if (!window.confirm([tr("youtube_confirm"), body.regenerate ? tr("youtube_regenerate") : "",
+        ...body.targets.map(tag => "subtitles." + tag + ".srt")].filter(Boolean).join("\n"))) return;
+    }
+    if (step === "subtitles" || step === "youtube") body.timing = $("tool-timing").value;
+    if (step === "script" || step === "post") body.direction = $("tool-brief").value;
+    if (step === "tts") {
+      if (!$("tool-speed").reportValidity()) return;
+      if ($("tool-profile").value === "!") {
+        note.textContent = tr("tool_unknown_voice");
+        return;
+      }
+      if ($("tool-speed").value) body.speed = $("tool-speed").valueAsNumber;
+      if ($("tool-profile").value) body.profile = $("tool-profile").value;
+    }
+    const id = project;
+    $("tool-body").scrollTop = 0;
+    submitting = true;
+    update(false);
+    try {
+      await api("/api/jobs/" + encodeURIComponent(id) + "/tools", {method: "POST", body});
+      if (state.jobId !== id) return;
+      pending = true;
+      submitting = false;
+      await loadJob(id, {keepSelection: true, automatic: true});
+    } catch (err) {
+      pending = false;
+      note.textContent = err.message;
+    } finally {
+      submitting = false;
+      update(state.job?.runtime_state !== "idle");
+    }
+  }
+  function open(action, direction = "", expected, options = {}) {
+    if (action === "voices") return showProfiles();
+    if (action === "voice_design") return design(direction);
+    if (!state.job?.tools) return;
+    project = state.jobId;
+    revision = expected || state.job.tools.revision;
+    pending = state.job.runtime_state !== "idle";
+    $("tool-nav").replaceChildren();
+    for (const name of steps) {
+      const item = button("tool_" + name, () => choose(name));
+      item.dataset.step = name;
+      item.append(el("small"));
+      $("tool-nav").append(item);
+    }
+    const next = state.job.status.pending_stages?.[0];
+    choose(action === "report" ? "qa" : action || (steps.includes(next) ? next : "vlm"), direction);
+    $("tool-speed").value = options.speed ?? "";
+    $("tool-strict").checked = !!options.strict;
+    $("tool-refresh").checked = !!options.refresh;
+    if (options.timing) $("tool-timing").value = options.timing;
+    if (options.subtitle_mode) $("tool-mode").value = options.subtitle_mode;
+    if (options.profile) {
+      $("tool-profile").value = options.profile;
+      if (!$("tool-profile").value) {
+        $("tool-profile").add(new Option(tr("tool_unknown_voice"), "!"));
+        $("tool-profile").value = "!";
+      }
+    }
+    dialog.showModal();
+    update(pending);
+  }
+  $("tools-open").onclick = () => open();
+  $("tools-close").onclick = () => dialog.close();
+  dialog.onclose = () => $("tool-result").replaceChildren();
+  $("tool-run").onclick = () => queue(step);
+  $("tool-cancel").onclick = () => $("cancel-btn").click();
+  $("tool-adjust").onclick = () => {
+    dialog.close();
+    selectPanel(true);
+    document.querySelector('.tab-btn[data-tab="' + panels[step] + '"]').click();
+  };
+
+  const voices = "/api/voice-profiles/";
+  let task = null;
+  function design(direction = "") {
+    if (!task) {
+      $("design-prompt").value = direction;
+      $("design-status").textContent = "";
+      $("design-lang").value = state.lang.startsWith("zh") ? "zh" : "en";
+    }
+    $("design-dialog").showModal();
+  }
+  $("profiles-design").onclick = () => design();
+  $("design-close").onclick = () => $("design-dialog").close();
+  $("design-form").onsubmit = async event => {
+    event.preventDefault();
+    if (task) return;
+    const status = $("design-status"), name = $("design-name").value;
+    const body = {name, design: $("design-prompt").value.trim(), sample_text: $("design-sample").value.trim(),
+      voice_engine: $("design-engine").value, content_language: $("design-lang").value,
+      speed: $("design-speed").valueAsNumber, pitch: $("design-pitch").valueAsNumber};
+    const controls = $("design-form").querySelectorAll("input,select,textarea,#design-submit");
+    controls.forEach(control => { control.disabled = true; });
+    status.textContent = tr("voice_saving");
+    try {
+      const response = await api(voices + "design", {method: "POST", body});
+      task = voices + "tasks/" + response.task;
+      $("design-cancel").hidden = false;
+      for (;;) {
+        await new Promise(resolve => setTimeout(resolve, 1100));
+        const result = await api(task);
+        if (["running", "queued"].includes(result.status)) continue;
+        if (result.status === "done") {
+          await loadProfiles();
+          status.textContent = tr("tool_done");
+          if ($("design-dialog").open) {
+            $("design-dialog").close();
+            details(name);
+          }
+        } else status.textContent = tr(result.status === "canceled" ? "canceled" : "design_failed");
+        break;
+      }
+    } catch (err) { status.textContent = err.message; }
+    finally {
+      task = null;
+      controls.forEach(control => { control.disabled = false; });
+      $("design-cancel").hidden = true;
+    }
+  };
+  $("design-cancel").onclick = async () => {
+    try { await api(task + "/cancel", {method: "POST", body: {}}); }
+    catch (err) { $("design-status").textContent = err.message; }
+  };
+  const view = $("voice-details"), audio = $("voice-reference"), remove = $("voice-delete");
+  $("voice-details-close").onclick = () => view.close();
+  view.onclose = () => { audio.pause(); audio.removeAttribute("src"); };
+  async function details(name) {
+    const url = voices + encodeURIComponent(name), input = $("voice-confirm"), error = $("voice-error");
+    $("voice-details-title").textContent = name;
+    $("voice-data").textContent = input.value = error.textContent = "";
+    $("voice-danger").open = false;
+    $("voice-danger").hidden = audio.hidden = remove.disabled = true;
+    view.showModal();
+    try {
+      const {profile, revision, audio: available} = await api(url);
+      if (!view.open || $("voice-details-title").textContent !== name) return;
+      $("voice-data").textContent = [profile.engine, profile.content_language, profile.source,
+        tr("voice_speed") + " " + (profile.speed ?? 1), tr("voice_pitch") + " " + (profile.pitch ?? 0),
+        profile.instruct].filter(Boolean).join(" · ");
+      audio.hidden = !available;
+      if (available) audio.src = authedUrl(url + "/preview/reference.wav");
+      $("voice-danger").hidden = false;
+      input.oninput = () => { remove.disabled = input.value !== name; };
+      remove.onclick = async () => {
+        remove.disabled = input.disabled = true;
+        try {
+          await api(url + "/delete", {method: "POST", body: {revision, confirm_name: input.value}});
+          view.close();
+          await loadProfiles();
+        } catch (err) { error.textContent = err.message; }
+        finally { input.disabled = false; }
+      };
+    } catch (err) { error.textContent = err.message; }
+  }
+  return {open, update, detailButton: name => button("voice_details", () => details(name))};
+};

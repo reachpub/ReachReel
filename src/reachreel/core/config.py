@@ -722,6 +722,11 @@ def _enum_choices() -> dict[str, tuple[str, ...]]:
     return _ENUM_CHOICES
 
 
+def setting_choices(name: str) -> tuple[str, ...]:
+    """Return the same choices for a settings form and the CLI parser."""
+    return _enum_choices().get(name, ())
+
+
 def settings_fields() -> dict[str, Any]:
     """Return ``{field: default}`` for the user-settable settings."""
     return {

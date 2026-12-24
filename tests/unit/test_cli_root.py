@@ -24,6 +24,28 @@ class CliRootTest(unittest.TestCase):
     def tearDown(self) -> None:
         self.runtime.close()
 
+    def test_studio_coverage_tracks_every_public_command_in_both_languages(self) -> None:
+        def leaves(group: click.Group, prefix: str = "") -> list[str]:
+            paths = []
+            with click.Context(group) as ctx:
+                for name in group.list_commands(ctx):
+                    command = group.get_command(ctx, name)
+                    self.assertIsNotNone(command)
+                    if isinstance(command, click.Group):
+                        paths.extend(leaves(command, f"{prefix}{name} "))
+                    elif not command.hidden:
+                        paths.append(prefix + name)
+            return paths
+
+        commands = leaves(self.cli)
+        docs = Path(__file__).resolve().parents[2] / "docs"
+        for language in ("en", "zh-CN"):
+            with self.subTest(language=language):
+                document = (docs / language / "DESKTOP_ARCHITECTURE.md").read_text(encoding="utf-8")
+                section = document.split("### 1.3 ", 1)[1].split("\n#", 1)[0]
+                listed = [line.split("`")[1] for line in section.splitlines() if line.startswith("| `")]
+                self.assertCountEqual(listed, commands)
+
     def test_root_exposes_all_public_plugins_and_hides_internal(self) -> None:
         ctx = click.Context(self.cli)
         commands = set(self.cli.list_commands(ctx))

@@ -6,7 +6,34 @@ from typing import Any, ClassVar
 from apcore_kit.core import Context, ModuleAnnotations, ModuleExample
 
 from ...errors import translate_exception
-from .schemas import MakeInput, ProductionOutput, RunInput
+from .schemas import MakeInput, PrepareVideoInput, ProductionOutput, RunInput
+
+
+class PrepareVideoModule:
+    input_schema = PrepareVideoInput
+    output_schema = ProductionOutput
+    native_inputs = True
+    description = "Validate a local Studio import and prepare its first production run."
+    annotations = ModuleAnnotations(
+        readonly=False, destructive=False, idempotent=False, open_world=False, discoverable=False,
+    )
+    tags: ClassVar[list[str]] = ["plugin:production", "internal", "local"]
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "prepare-video"}}}
+    examples: ClassVar[list[ModuleExample]] = [
+        ModuleExample(
+            title="Prepare a video for Studio",
+            inputs={"workdir": "/path/to/job", "filename": "Trip.mp4"},
+            output={"ok": True, "stages": ["profile", "vlm", "script"]},
+        )
+    ]
+
+    def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
+        from reachreel.pipeline.production_service import prepare_video
+
+        try:
+            return prepare_video(**inputs)
+        except Exception as exc:
+            raise translate_exception(exc) from exc
 
 
 class MakeModule:

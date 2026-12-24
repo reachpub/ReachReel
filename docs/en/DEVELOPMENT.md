@@ -293,6 +293,8 @@ Script-stage warnings on stderr identify the `stage`, `segment_id`, `scene_ids` 
 
 ### 4.6 `manifest.json`
 
+For a [Studio import](DESKTOP_ARCHITECTURE.md), `video.path` points to the copy under `source/`. The optional `studio_import.review_script` boolean preserves the review preference when Studio resumes before script generation. It has no effect on media cache keys or CLI continuation.
+
 Key fields:
 
 ```json
@@ -997,7 +999,7 @@ Current:
 - `tests/integration/test_scenes.py`: opt-in FFmpeg-only fixtures — a three-colour clip with cuts at 2 s / 4 s for `detect_scenes` (boundaries, `min_len` merge, `max_len` split), no-audio / mono / 5.1 clips for `probe_video` channel reporting, and 90° / 180° / 270° clips for coded-vs-display dimensions.
 - `tests/integration/test_timeline.py`: opt-in fixture for the narration speed-up path — generated WAVs overrun the clip, so `place_segments` must call `atempo`, rewrite `audio_path`, and shorten the durations; the no-fit case is asserted to leave files untouched.
 - `tests/integration/test_smoke.py::OnlyReuseTest`: opt-in `make --only` reuse smoke that hashes `scenes.json` / `narration.wav` / `subtitles.srt` to prove earlier stages are not redone.
-- CI selects checks by changed paths. Code and test changes run Ruff, unit tests, and `uv build` (3.12 only) on `ubuntu-latest` for Python 3.11 and 3.12. The `media-integration` job on `macos-15` (Python 3.12) installs `ffmpeg-full` and checks resume, scenes, timeline, editing export, and catalog handoff. Static Studio assets alone skip the media job. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
+- CI selects checks by changed paths. Code and test changes run Ruff, unit tests, and `uv build` (3.12 only) on `ubuntu-latest` for Python 3.11 and 3.12. The `media-integration` job on `macos-15` (Python 3.12) installs `ffmpeg-full` and checks resume, scenes, timeline, editing export, Studio creation and catalog handoff. Static Studio assets alone skip the media job. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
 - No golden outputs yet.
 
 Suggested additions:

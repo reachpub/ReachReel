@@ -348,6 +348,7 @@ All capability input models inherit `ReachReelInput(BaseModel)` with `model_conf
 | | `render` | `reel.stage.render` | `readonly=False, open_world=False` | `1: workdir`; `subtitle_mode` (`always-on\|selectable`), `height`, `fps`, `quality`, subtitle layout options. |
 | | `check-video` | `reel.stage.check_video` | `readonly=False, idempotent=True, open_world=False` | `1: workdir`; `fail_on_warning`. Writes `qa.json` & attaches to manifest; renderer returns `summary.exit_code`. |
 | `production` (`reachreel.production`) | `make` | `reel.job.make` | `readonly=False, open_world=True` | `1: source` (video / saved job / selection JSON / footage folder); `workspace`, `only`, `review_script`, `prepare_post`, `rebuild`, `redo_scenes_and_script`, `skip_video_check`, `fail_on_warning`, stage overrides. |
+| | Studio only | `reel.internal.prepare_video` | `readonly=False, discoverable=False` | Validate the managed source, probe it and checkpoint the new workdir. |
 | | `plan` | `reel.job.plan` | `readonly=True, idempotent=True, open_world=False` | `1: source`; computes execution plan without calling models or writing disk. |
 | | `run` | `reel.batch.run` | `readonly=False, open_world=True` | `1: source_dir`; `workspace`, `basic`, `theme`, `preset`, `top`, `auto_join`, `join_clips: list[str]`, `join_details: list[JoinDetailInput]`, `edit_only`, `preview_joins`, `join_audio_fade`, script/voice options. |
 | | `batch-plan` | `reel.batch.plan` | `readonly=True, idempotent=True, open_world=False` | `1: source_dir`; preview-only batch/join plan with zero writes. |
@@ -362,6 +363,9 @@ All capability input models inherit `ReachReelInput(BaseModel)` with `model_conf
 | | `import` | `reel.job.import_artifacts` | `readonly=False, open_world=False` | `1: workdir`; `script_path`, `subtitles_path`, `narration_audio_path`, `segment_audio: list[str]`, `background_music_path`, `cut_list_path`, `timeline_path`, `update_video`, `preview_only: bool = False`. |
 | | `undo` | `reel.job.undo` | `readonly=False, open_world=False` | `1: workdir`; `update_video`, `subtitle_timing`, `skip_video_check`, `fail_on_warning`, `preview_only: bool = False`. Shared by CLI `reachreel undo <workdir>` and Studio `POST /api/jobs/{id}/undo`. |
 | | *(hidden via `ExposureFilter`)* | `reel.internal.audition_segment` | `readonly=False, open_world=False, discoverable=False` | `workdir`, `segment_id`, `force`. Used by Studio `POST /api/jobs/{id}/segments/{seg_id}/audition`. |
+| | Studio only | `reel.internal.update_settings` | `readonly=False, discoverable=False` | `workdir`, `changes`. Save validated subtitle and mix settings. |
+| | Studio only | `reel.internal.suggest_edit` | `readonly=True, discoverable=False` | Preview a local suggestion from the saved project, message and recent history. |
+| | Studio only | `reel.internal.revise_narration` | `readonly=False, discoverable=False` | Validate `before` and save the approved `after` lines together. |
 | `voice_profiles` | `voice-profile delete` | `reel.voice_profile.delete` | `destructive=True, requires_approval=True` | `1: name`. Delete one local voice profile after confirmation. |
 | **Local host utilities** | `studio`, `config`, `cache`, `voices`, `inspect` | *(host Click commands)* | — | Local server launch, `$EDITOR` editing, local cache cleanup, `afplay` voice audition, and `apcore` discovery (`list`/`describe`/`validate`). |
 
@@ -409,6 +413,17 @@ Each `StudioState` owns one `ReachReelRuntime(include_internal=True)` (closed in
 - `GET /api/doctor` → `runtime.call("reel.diagnostics.doctor", ...)`
 - `GET /api/jobs` & `GET /api/jobs/{id}` → `runtime.call("reel.job.status", {"workdir": ...})`
 - `PATCH /api/jobs/{id}/segments/{seg_id}` → `runtime.call("reel.job.edit", ...)`
+- `POST /api/catalogs/{id}/scan` and `/produce` enqueue `reel.internal.catalog_scan` and one `reel.internal.catalog_prepare` per output. The server assigns work directories and bounded inputs before regular job stages. Clients cannot supply either queue stage name.
+- `POST /api/catalogs/chat` and `/api/catalogs/{id}/plan` invoke read-only `reel.internal.catalog_chat` and `reel.internal.catalog_plan`. The model proposes settings. Production requires user confirmation.
+- `POST /api/jobs` → `reel.internal.prepare_video` → serial stage workers. The server supplies the workdir and file name. See [Studio](DESKTOP_ARCHITECTURE.md) for upload limits.
+- `GET /api/voice-profiles` → `reel.voice_profile.list`
+- `POST /api/voice-profiles` → `reel.voice_profile.create`
+- `POST /api/system/chat` calls read-only `reel.internal.system_chat`. `preview` and `plan` use `reel.job.plan`. `validate` only calls `executor.validate` on public commands. Confirmed downloads run `reel.internal.model_download` in the isolated worker. Configuration and cache use the local utilities’ core services.
+- `POST /api/jobs/{id}/tools` maps an allowed action to one stage, credits, post preparation or hidden `reel.internal.studio_cuts` in the serial worker. Cut review accepts saved proposal revisions and IDs.
+- `POST /api/voice-profiles/design` queues `reel.voice_profile.create`. Details use `reel.voice_profile.show`. Deletion binds one approval for `reel.voice_profile.delete` to the confirmed name and target revision.
+- `POST /api/jobs/{id}/chat` → `reel.internal.suggest_edit`
+- `POST /api/jobs/{id}/revise-narration` → `reel.internal.revise_narration`
+- `PUT /api/jobs/{id}/settings` → `runtime.call("reel.internal.update_settings", ...)`
 - `POST /api/jobs/{id}/undo` → `runtime.call("reel.job.undo", ...)`
 - `POST /api/jobs/{id}/import` → `runtime.call("reel.job.import_artifacts", ...)`
 - `POST /api/jobs/{id}/export` → `runtime.call("reel.delivery.export", ...)`
@@ -416,7 +431,7 @@ Each `StudioState` owns one `ReachReelRuntime(include_internal=True)` (closed in
 - `POST /api/jobs/{id}/stages` → `runner.enqueue(...)` → isolated capability worker
 - `POST /api/jobs/{id}/cancel` → `runner.cancel(job_id)`
 
-HTTP routes never accept arbitrary `capability_id` values or unrestricted paths from the browser; `StudioState.resolve_job(job_id)` remains the sole authorization boundary.
+`StudioState.resolve_job(job_id)` resolves an authorized directory. Studio checks it again before dispatch and restricts automatic export replacement to `<workdir>/edit`. Routes never accept unrestricted paths or browser-supplied `capability_id` values.
 
 ### 5.2 Isolated capability worker (`capabilities/worker.py` + `server/runner.py`)
 
@@ -428,12 +443,13 @@ HTTP routes never accept arbitrary `capability_id` values or unrestricted paths 
    {
      "capability_id": "reel.stage.voiceover",
      "inputs": {"workdir": "/abs/path/to/job"},
-     "host_context": {"config_path": "/abs/path/config.toml", "ui_language": "en"}
+     "event_protocol": 1,
+     "host_context": {"config_path": "/abs/path/config.toml", "ui_language": "en", "run_id": "2b1adbbc421248178289cf4e85341bcd"}
    }
    ```
-3. `worker.py` configures logging, creates `create_runtime(include_internal=True)`, binds `HostContext`, executes `runtime.call(capability_id, inputs)` and calls `runtime.close()` in `finally`. Runner currently treats merged stdout/stderr as logs and uses process exit status, preserving nonzero QA exits. See §7 for the proposed structured progress and result protocol.
+3. `worker.py` configures logging, creates `create_runtime(include_internal=True)`, binds `HostContext`, executes `runtime.call(capability_id, inputs)` and calls `runtime.close()` in `finally`. Runner keeps merged stdout/stderr for logs and reads optional progress and result metadata on a dedicated pipe (§7.5.3). The process exit status preserves nonzero QA exits.
 4. On cancellation, `JobRunner._terminate_proc()` sends `os.killpg(proc.pid, signal.SIGTERM)`, waits up to 5 s, and escalates to `os.killpg(proc.pid, signal.SIGKILL)` so no orphaned FFmpeg or MLX worker continues mutating the workdir.
-5. Existing `events.jsonl` event stream (`job_queued`, `job_start`, `stage_start`, `log`, `stage_end`, `job_end`, `heartbeat`) and state invariants (`queued -> running -> done | failed | canceled`, `queued -> canceled`) remain unchanged.
+5. Runner persists `job_queued`, `job_start`, `stage_start`, `log`, `progress`, `stage_end` and `job_end` in `events.jsonl`. The live `heartbeat` has no sequence. State transitions remain `queued -> running -> done | failed | canceled` and `queued -> canceled`.
 
 ## 6. Implementation roadmap (4 clean phases)
 
@@ -486,7 +502,7 @@ done
 
 ## 7. Phase two unified execution governance
 
-The CLI and worker share business exit codes, write locks and execution context. Studio HTTP settings, queue cancellation and event replay remain design targets.
+**Slices 0 through 4 and review fixes 5a through 5f, 6a through 6f, 7a through 7f and 8a through 8f are implemented.** See §7.6 for performance limits. The verification environments use Python 3.11 and 3.12, `apcore==0.35.0` and `apcore-kit[cli]==0.3.1`. Seven plugins register 28 public capabilities. See §4.3 for the Studio-only capabilities.
 
 Acceptance requires the same QA verdict across CLI and Studio, settings that survive a save and reload, and no lost checkpoints under concurrent writes. Canceling a run must stop its processes. After reconnecting, a creator can distinguish successive runs of one job and resume from the last valid artifacts.
 
@@ -558,26 +574,67 @@ CLI and worker map `SCHEMA_VALIDATION_ERROR` to 45 and `EXECUTION_CANCELLED` to 
 
 **One lock owner per write.** Extract the nonblocking directory `flock` from `pipeline/orchestrator.py` into a shared application context manager. Keep `_serialize_workdir_write` as a caller. A second open of the same directory can conflict with this process's own lock. Public write services acquire once, reread under the lock, call an internal helper that assumes ownership, then release in `finally`. Apply this rule to editing, settings and QA. Never call a locking entry point from a locked helper. Read-only previews remain free of writes.
 
-1. Move `PUT /api/jobs/{id}/settings` from direct manifest writes to `reel.internal.update_settings` in the editing plugin. Preserve the flat HTTP body and `{ok, updated, job}` response. Resolve the workdir server-side and pass `{workdir, changes}` to a hidden, non-readonly module. Filter to the existing allowlist, reject empty patches, validate ranges, finite numbers and strict booleans. Test the change from coercing strings such as `"false"`.
+1. Move `PUT /api/jobs/{id}/settings` to `reel.internal.update_settings` in the editing plugin. Preserve the flat HTTP body and `{ok, updated, job}` response. Resolve the workdir server-side. Accept `{workdir, changes}` in the hidden module with `readonly=False` and `discoverable=False`. Move the field allowlist, ranges and stage ownership to the service. Preserve the HTTP adapter's filtering of unknown keys, reject an empty filtered patch and reject undeclared fields in direct capability input. Validate the entire patch before any mutation. Require native booleans, finite numbers and integers where specified. Reject `"false"`, numeric strings, `null` and booleans in numeric fields.
 2. In `pipeline/edit_service.py`, lock, reread the manifest, update `settings_snapshot` and synchronize overlapping `render_settings` fields only for legacy jobs, stamp `artifact_inputs[stage].studio_settings_rev` only for affected stages, and publish once via `atomic_write_json`. Release before refreshing job details. Invalid input returns 400. Contention returns `REEL_WORKDIR_BUSY` / 409 with no write.
 3. Move standalone `CheckVideoModule` settings resolution, report generation and `attach_to_manifest` into a locked service. Reuse the inner operation from already-locked `Pipeline.run`. Publish the report before its manifest reference. File replacements are atomic individually. After interruption validate disk state and rerun pending work.
-4. Settings and QA validate locked manifests, reject corrupt files and strip legacy endpoint credentials.
+4. Settings and QA read locked manifests through `read_manifest_for_update`. Reject corrupt manifests and strip legacy endpoint credentials. If a Studio write succeeds but refreshing the job fails, return `job_refresh_failed` with `retryable=false` and ask the user to reload.
 
 A pipeline built from a job context carries the manifest used to resolve its settings. After acquiring the directory lock, compare that snapshot with disk before any stage writes. On a mismatch return `REEL_WORKDIR_BUSY` and ask the caller to reload. Refresh the snapshot under the lock after each successful operation. For jobs with only `scenes.json`, preserve the validated video reference when saving settings. Reject unknown `quality` values. Both QA entry points validate the manifest structure before replacing `qa.json`.
 
-For a batch continuation with the same source, copy the batch settings per job and inherit its editable fields. Explicit overrides still win.
+For a batch continuation with the same source, copy the batch settings per job and inherit its editable fields. Explicit overrides still win. Studio displays the effective values and lists fields controlled by configuration in `configured_settings`. Omit them from form submissions and reject a conflicting patch in full.
 
 For partial manifests, recover a missing video reference from validated `scenes.json` during settings, import and QA writes. Compare the report summary with the flat or nested manifest summary. Missing, malformed or inconsistent summaries leave QA pending even when `qa.json` exists.
 
-Use `continuation_stages` for job, edit, and batch runs. Plan explicit editable changes before deciding to reuse an item. A failed QA check or a warning under strict mode requires a new check unless skipped. Standalone rendering preserves the last mix settings. Explicit `make --only` options for future stages are saved with pending markers. Importing subtitles or a complete narration satisfies only `subtitles` or `tts` respectively. Respect each editable field’s owning stage before applying prefix rules. Changing `subtitle_preset` only affects rendering and its dependents. Record the last mix target in `mix_loudness` so a render alone cannot attribute a deferred target to existing audio.
+Use `continuation_stages` for job, edit, batch and Studio pending runs. Plan explicit editable changes before deciding to reuse an item. A failed QA check or a warning under strict mode requires a new check unless skipped. Standalone rendering preserves the last mix settings. Explicit `make --only` options for future stages are saved with pending markers. Importing subtitles or a complete narration satisfies only `subtitles` or `tts` respectively. Respect each editable field’s owning stage before applying prefix rules. Changing `subtitle_preset` only affects rendering and its dependents. Record the last mix target in `mix_loudness` so a render alone cannot attribute a deferred target to existing audio.
 
-QA checks the consistency of checks, counts, verdict and exit code. A threshold change alone schedules QA once.
+QA and source preview use the recovered video reference from the first read. Require a nonempty list of checks with counts, verdict and exit code consistent with the summary. Studio hides stale reports. Propagate known upstream invalidations before displaying a verdict. Compare the thresholds in `qa.json` with the effective settings. A legacy report without thresholds can only satisfy defaults. A threshold change alone schedules QA once. Use the same effective thresholds for planning and the returned `next_stage`. The stages endpoint accepts only JSON booleans for `no_qa` and `qa_strict`.
 
-### 7.5 Progress, cancellation and recovery
+Studio sends only changed editable keys. The optional `_expected` map carries their original values to the module as `expected`. Compare under the write lock before publishing any changes. Legacy flat patches still work. Reconcile clean fields on automatic reload, preserve other drafts after a save and discard earlier outstanding reads. Bind drafts to the loaded job and segment. Commit navigation only after a successful detail read. Order responses by request start, retain later terminal refreshes and reread disk after a superseded write.
 
-Extend `core/progress.py` with an optional synchronous sink. Emit typed counts at their origin independently of INFO logging. Retain human logs and heartbeats. Mark completion after checkpoint publication. `Context.report_progress` is async. Future async modules can use `with_progress_reporter` and await the callback. Avoid creating an event loop per update in synchronous media code.
+**Studio round-trip tests.** Exercise the actual form payload, the PUT response, a fresh job-detail read and the saved manifest. Update `server/static/app.js` with the service change.
 
-Negotiate `event_protocol=1` in the trusted worker request. On supported POSIX hosts, inherit a dedicated pipe using `pass_fds`. Pass its write descriptor number in a Runner-controlled environment variable. Close unused descriptors immediately and drain concurrently with merged stdout/stderr logs. Legacy workers or absent negotiation keep log-only behavior. Never parse tool output as control messages.
+| Field | Previous behavior | Current behavior |
+|---|---|---|
+| `loudness` | The form reads and sends `target_lufs`. The server drops that key while accepting other mix fields. | Read and send `loudness`. Accept the old spelling only at the HTTP boundary during migration. Reject conflicting values. Store one canonical key. Verify −18 LUFS persists and affects the mix stage. |
+| `subtitle_margin_v` | The form replaces zero with 36 via a truthiness check. | Preserve 0 on save and reload. Validate blanks explicitly. Only the render revision changes. |
+| `burn_subtitles` and mix levels | The form uses checkbox state and numeric parsers. Invalid numbers can become JSON `null`. | Preserve `false` and zero. Reject invalid or nonfinite values before submission and again on the server. A bad field leaves the entire manifest unchanged. |
+
+### 7.5 Runner cancellation, progress and recovery
+
+#### 7.5.1 Cancellation independent of the event protocol (P0)
+
+In the reproduced race, `cancel()` returned false during spawn, the child received no termination request and the job later reported `canceled`. Make acceptance and terminal state decisions under the same Runner lock. Scope cancellation to the current queued item or active run so it cannot affect a later run of the same job.
+
+| State when cancellation arrives | API response and action |
+|---|---|
+| Queued | Return `canceled=true`, skip spawn and emit one canceled `job_end` when removing the item. |
+| Starting or between stages | Return `canceled=true` even when `_active_proc` is empty. Check before spawn and again under lock when registering the child, before sending stdin. Terminate a newly registered child if cancellation won. |
+| Running | Return `canceled=true`. Capture the process under lock and terminate outside the lock. Repeated requests for the same canceling run are idempotent. |
+| Idle or already finalized | Return `canceled=false`. Leave no cancellation flag. |
+
+Keep `start_new_session=True`. Send `SIGTERM` to the process group, escalate to `SIGKILL` after five seconds, reap the child and close its streams. Apply the same spawn check during `stop()` and prevent queued launches after shutdown begins. Recheck accepted cancellation when committing terminal state. Otherwise use process exit even when a result frame is missing or contradictory. Emit one `stage_end` per started stage and one `job_end` per run while Runner lives. Finish the old run's terminal event before accepting a rerun. On restart, recompute pending stages from the manifest and artifacts.
+
+Shutdown waits outside the Runner lock for any concurrent cancellation, process cleanup and terminal publication. Studio maps `probe`, `profile` and `vlm` to one `reel.stage.analyze` worker when those stages are requested together.
+
+#### 7.5.2 Event sequence and replay (P1)
+
+Runner owns job, run, stage, time and sequence. `server/events.py` gives each run one `EventJournal`. The journal creates `events.jsonl` with mode `0600`. Its first append scans the log for the largest valid `seq` and separates an unterminated tail before writing. The Runner lock serializes publication and `flock` on the event file serializes writers across processes. A change in device, inode, size, modification time or change time triggers a rescan. An append failure invalidates the cache. Truncation cannot lower the current run’s sequence. A new run recovers from disk. Subscriptions register before replay and deduplicate live events after the `since` cursor.
+
+Live notifications and heartbeats wake an incremental disk reader so interleaved writes from other Studio processes remain in sequence. Job details include `active_run_id` and `event_stream_id`. Pass the latter as `generation` on SSE reconnect. A replaced or truncated journal or a cursor beyond the recorded history triggers an unsequenced `resync`. The client reloads job details and the cursor, preserving any newer live update that overtook the request. Check up to 256 bytes immediately preceding the saved byte offset on reconnect and live polls. This catches a changed tail even after the same file regrows beyond the offset with its first line intact.
+
+For a failed terminal append, check whether the record already reached disk and retry at most once. Persistent failure triggers `resync` without allocating a fictitious sequence. Reconnects and heartbeat checks reconcile the display with Runner state even if the terminal event could not be persisted. A permanent storage failure can leave a gap in the history.
+
+Standalone appenders wait for the file lock. Runner holds its state lock during publication and limits each file lock attempt to 50 ms. Job details and heartbeats include `active_stage` so a missing `stage_start` does not hide subsequent counters. After a timeout, logs and progress try the lock immediately until a write succeeds. Cancellation and shutdown can proceed while another writer holds the file.
+
+Keep the current stage start or latest counter in the 80-event tail. Live queue and start events carry local `active_run_id`, including `null` when idle. Preserve unsaved forms during automatic reconciliation. Compare `final_revision` on the preview to detect file replacement at a stable URL. These transport fields stay out of manifests and media keys.
+
+#### 7.5.3 Worker progress transport (P1)
+
+`core/progress.py` scopes a synchronous sink with `use_progress_sink`. Scene and segment counts and FFmpeg encoding percentages are independent of INFO logging. Logs and heartbeats remain available. `checkpoint_progress` holds the last unit until stage publication succeeds. `Context.report_progress` is async. Future async modules can use `with_progress_reporter` and await the callback. Avoid creating an event loop per update in synchronous media code.
+
+Runner negotiates `event_protocol=1` on the trusted request. It passes a POSIX pipe via `pass_fds` and sets `REACHREEL_EVENT_FD` only for the worker. `capabilities/worker_events.py` removes the variable, prevents descriptor inheritance by media subprocesses and sends atomic nonblocking frames. Old workers, missing negotiation or an unavailable pipe retain log-only operation.
+
+`server/worker_stream.py` uses `selectors` for nonblocking request writes and concurrent reads of the event pipe and merged stdout/stderr. It decodes UTF-8 with replacement, keeps up to 16 KiB per log line and never interprets logs as frames. After worker exit, the final drain is limited to one second before process group cleanup. Only a matching result can add `error_code` or `trace_id` to `stage_end`. Accepted cancellation takes precedence over process exit.
 
 ```json
 {"v":1,"kind":"progress","done":12,"total":40}
@@ -588,19 +645,57 @@ Negotiate `event_protocol=1` in the trusted worker request. On supported POSIX h
 ```
 
 - Use UTF-8 JSON lines up to 4 KiB. Require integer `done >= 0`, optional positive `total >= done`, and allow optional trace ID and registered error code on results. Drop malformed, oversized and unknown frames. Coalesce progress to four updates per second per worker. Use bounded nonblocking writes so a slow client cannot stall rendering.
-- Runner supplies job, run, stage, time and sequence. Add optional `run_id` and structured progress to SSE while preserving existing events and `since` replay. Seed `seq` once from the last valid record per active stream under the runner lock. Avoid rescanning `events.jsonl` on each update. Handle a truncated tail before appending. Keep logs out of the control path.
+- SSE carries optional `run_id` and `progress`. Unknown totals display only completed counts. A count is advisory, even at 100%. Only Runner publishes terminal events.
 - In `server/app.py`, emit an SSE `id` for sequenced events and resume after the larger valid cursor from `Last-Event-ID` and `since`. In `server/static/app.js`, subscribe to `progress` in `connectEvents`, deduplicate by `seq` and update counters for the current `run_id` only. Drop progress first on subscriber overflow. Disconnect if a terminal event cannot be delivered so the client can replay it.
-- Check cancellation before spawn and again when installing `_active_proc`. Terminate the process group with `SIGTERM`, escalate after five seconds to `SIGKILL`, reap and close readers. Accepted cancellation wins over a racing success. Otherwise process exit is authoritative even with a missing or contradictory result frame. Emit one `stage_end` per started stage and one `job_end` per run while the runner lives. On restart reload the manifest and artifacts, recompute pending stages and assign a new run ID.
+- Live subscriptions hold at most 256 events each. Tests saturate both pipes, suspend a subscriber, cancel during a burst, recover from a crashed worker with an inherited writer and run the job again.
 
 ### 7.6 Delivery order and release gates
 
 | Slice | Files and acceptance criteria |
 |---|---|
-| 1 · P0 · Outcomes and context | `capabilities/{runtime,outcomes,errors,worker}.py`, `cli/root.py`, `server/app.py`. Interleave distinct configurations, inject observer failure and test direct calls, Click, HTTP and worker. Compare strict QA, batch failures, schema errors, JSON and field selection. Assert one verdict and no leaked data. |
-| 2 · P0 · Writes and confirmation | Editing, stages and voice-profile plugins, pipeline services, Studio routes and CLI handler. Hold a real cross-process lock during settings and QA. Test invalid patches, symlink escape, pinned jobs, approval denial, environment bypass, explicit confirmation and preflight with temporary profiles. |
-| 3 · P1 · Structured progress | `core/progress.py`, orchestrator, worker and `server/runner.py`. Ship readers before writers. Test old workers, malformed frames, cancellation during spawn, TERM-resistant children, reconnect by sequence and a successful subsequent run. |
-| 4 · P1 · Release checks | Run repository gates and generated-media resume tests on Python 3.11 and 3.12. Compare cache keys, artifacts and manifests. Benchmark 30 paired cold starts and large catalog calls with observation on/off. Proposed median overhead budgets are 10 ms for startup and 5% for large results because Core copies snapshots per observer. |
+| 0 · Baseline | §4.5 and §7.3 agree. Retain existing error tests. Two timestamp variables in `engines/vlm.py` were renamed to avoid `F402` with Ruff 0.17.8. CI uses 0.17.6. |
+| 1 · P0 · Outcomes and context | `capabilities/{runtime,outcomes,worker}.py`, `cli/root.py`, `server/app.py`. Interleave configurations and exercise edit followed by status, nested exceptions and failed refreshes. Verify one verdict per dispatch, clean JSON, boolean handling, strict QA, batch errors, field selection and identical behavior with observers disabled or failing. |
+| 2 · P0 · Writes and confirmation | Editing, stages and voice-profile plugins, pipeline services, Studio forms and routes, CLI adapter. Hold a real lock in another process for settings and QA. Test same-process nested paths, symlink escape, pinned jobs and all §7.4 round trips. Use temporary profiles for TTY, redirected output, timeout, environment bypass, explicit consent and dry run. |
+| 2a · P0 · Cancellation | `server/runner.py` and the cancel route. Pause a fake `Popen` before returning it. Verify accepted cancellation, termination, exactly one terminal event per scope and immediate rerun. Include shutdown and a real TERM-resistant process group. Ship before the new pipe. |
+| 2b · P1 · Sequence cache | Instrument file scans across many log appends, reopening and a truncated tail. Check monotonic replay without a full scan per event. This change can ship independently. |
+| 3 · P1 · Structured progress | `core/progress.py`, orchestrator, worker, Runner and Studio SSE client. Ship readers before writers. Test old workers, simultaneous pipe saturation, malformed frames, slow readers and reconnect by sequence. |
+| 4 · P1 · Release checks | Run repository gates and generated-media resume tests on Python 3.11 and 3.12. Compare cache keys, artifacts and manifests. Core deep-copies each observer snapshot. Run 30 paired cold starts and large catalog calls with observation off/on under identical inputs. Record median deltas against proposed budgets of 10 ms for startup and 5% for large results. Keep observation opt-in and investigate overruns before expanding coverage. |
+| 5a · Concurrent writes | Interleave a settings update between context resolution and the write lock. Preserve the newer snapshot and revision, then retry successfully. |
+| 5b · Metadata | Save a scenes-only job, reject invalid quality atomically and leave both QA files intact on invalid metadata. |
+| 5c · Worker lifetime | Wait through spawn and concurrent cancellation. Run pending analysis only once. |
+| 5d · Event recovery | Test interrupted appends, concurrent writers, journal replacement, stale cursors and recovery of the current counter. |
+| 5e · Host behavior | Reject implicit consent in streaming modes, align worker exits, redact invalid identifiers and record interruptions. |
+| 5f · Regression checks | Exercise warning-only QA, actual Studio form handlers through the mix stage, and separate stdout and stderr redirection on a pseudo-terminal. Repeat the release checks. |
+| 6a · Settings | Resume individual batch items and verify explicit configuration through the Studio form and mixer. |
+| 6b · Recovery | Exercise partial manifests, malformed reports and interruption between report and manifest writes. |
+| 6c · Cancellation | Hold the event lock during a log burst and cancel over HTTP between stages. Verify shutdown and immediate rerun. |
+| 6d · Studio refresh | Keep edited segments, cues, style and mix on reconnect. Reload a replaced preview even after a missed terminal event. |
+| 6e · Replay and outcomes | Separate local and foreign runs, restore the stage before its first counter, check rejected cancellations, worker exits and interrupted output. |
+| 6f · Acceptance | Repeat the repository gates, generated-media recovery and paired benchmarks on both Python versions. |
+| 7a · Continuation | Compare explicit fields before batch reuse and Studio dispatch. Keep requested settings separate from the last completed mix and render. |
+| 7b · QA and preview | Test recovery on the first check and source preview, malformed reports, strict warnings, failures and skipped checks. |
+| 7c · Studio saves | Exercise field-level edits, conflicting updates, drafts in other forms and a delayed GET after a successful PUT. |
+| 7d · Confirmation | Change the data root and replace a directory during confirmation. Both operations must stop. |
+| 7e · Events and outcomes | Exercise stalled writers, stage recovery without a start event and interrupted trace output after deletion. |
+| 7f · Acceptance | Isolate ambient settings in fixed-input tests. Run both interpreter suites, offline media recovery, repository checks and paired benchmarks. |
+| 8a · Artifact reuse | Check imported SRT bytes and narration hashes across deferred settings and layout edits. Keep the requested loudness separate until remix. |
+| 8b · QA | Propagate upstream changes, recheck effective thresholds and reject non-boolean stage options. |
+| 8c · Studio | Drag another segment, fail a job switch and reorder saves and terminal refreshes. Check the write target and displayed values. |
+| 8d · Profile deletion | Replace the entry after the last confirmation check. Preserve unexpected entries and test contention with both creation paths. |
+| 8e · Replay | Rewrite the tail in place with the same first line. Check live polling, reconnection and normal growth. |
+| 8f · Acceptance | Repeat both default and offline suites, repository checks and paired benchmarks on both interpreters. |
 
-Extend `test_capabilities_runtime.py`, `test_plugin_conformance.py`, `test_cli_json_status.py`, `test_voice_profiles.py`, `test_studio_server.py` and `test_live_progress.py` under `tests/unit/`. Exercise generated-media recovery in `tests/integration/test_resume.py`.
+Focused suites under `tests/unit/` include `test_execution_governance.py`, `test_settings_governance.py`, `test_voice_profile_approval.py`, `test_studio_server.py` and `test_runner_governance.py`. Event and benchmark coverage lives in `test_studio_events.py`, `test_worker_progress.py`, `test_worker_transport.py`, `test_studio_progress.py` and `test_execution_benchmark.py`. Keep plugin conformance, CLI and persistence tests. Exercise generated-media recovery in `tests/integration/test_resume.py`.
 
-Deliver slices independently. Update both languages of user docs, locale catalogs and changelogs with behavior changes. Disable optional telemetry by removing the observer tuple and omit protocol negotiation to revert to log-only workers. Keep write locks and confirmation in place. No new service, dependency, configuration file or manifest migration is required.
+**Verification on macOS arm64.** On each Python version, 773 tests passed in the default suite. The 91 cases skipped by default all passed with `REACHREEL_INTEGRATION=1`, including 43 generated-media recovery tests. Both versions also passed 42 focused Studio and voice profile cases, including tests added while the offline run was in progress. The batch test stubs model analysis and script generation and runs the real mixer and renderer. After a per-job edit, the selected item retained −18 LUFS and a zero bottom margin, and its sibling’s manifest stayed byte-identical. Resuming with diagnostics and progress disabled and enabled preserved stage inputs, artifact hashes and the exact bytes of `manifest.json`. Neither run repeated analysis or synthesis.
+
+Run `python scripts/benchmark_execution.py --pairs 30 --records 5000` separately in each environment. Each workload warms up once per mode and alternates the order of paired runs. Cold startup includes a fresh interpreter and CLI process exit. Both catalog workloads call `reel.catalog.pick` in a warm runtime. The `disk` workload ranks 5,000 generated records, writes the real selection and HTML review, and returns a 286-byte summary. The `inline` stress test uses a service stub returning all 5,000 entries (873,924 JSON bytes). Each delta is the median of paired differences or percentages, calculated independently of the two column medians.
+
+| Python | `status` off / on (ms) | Paired Δ (ms) | Selection off / on (ms) | Paired Δ | Inline off / on (ms) | Paired Δ |
+|---|---:|---:|---:|---:|---:|---:|
+| 3.11.18 | 207.61 / 206.78 | +0.43 | 246.72 / 248.87 | −1.75% | 129.88 / 144.67 | +11.62% |
+| 3.12.16 | 214.97 / 217.66 | +0.53 | 256.72 / 260.73 | +2.11% | 129.74 / 143.85 | +10.91% |
+
+Cold startup stayed within the 10 ms budget and disk selection stayed within 5%. Negative deltas are within run-to-run variation. The large inline result exceeded 5% on both interpreters (+14.95 ms and +14.14 ms). Earlier separate timing of the two additional deep copies in `apcore/governed.py` (redacted output and per-observer snapshot) measured 15.59 ms and 13.97 ms combined on 3.11 and 3.12 respectively. The callback took about 0.01 ms. Keep `outcome_observers=()` by default and repeat the benchmark before expanding observation.
+
+Deliver slices independently. Update both languages of user docs, locale catalogs and changelogs alongside behavior changes. To roll back diagnostics, restore the empty observer tuple. To roll back progress, omit negotiation and retain the log reader. If sequence recovery fails, fall back to disk scans. Preserve cancellation, path checks, write locks and deletion confirmation. No new service, dependency, configuration file or manifest migration is required.

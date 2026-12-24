@@ -88,7 +88,7 @@ jobs:
               esac
               case "$file" in
                 src/reachreel/server/static/*) ;;
-                tests/integration/test_catalog_handoff.py)
+                tests/integration/test_studio_creation.py|tests/integration/test_catalog_handoff.py)
                   media=true ;;
                 src/reachreel/*|tests/integration/test_resume.py|tests/integration/test_scenes.py|tests/integration/test_timeline.py|tests/integration/test_export.py|tests/fixtures/*|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
                   media=true ;;
@@ -242,4 +242,4 @@ jobs:
           .venv/bin/python -m unittest -v
           tests.integration.test_resume tests.integration.test_scenes
           tests.integration.test_timeline tests.integration.test_export
-          tests.integration.test_catalog_handoff
+          tests.integration.test_studio_creation tests.integration.test_catalog_handoff

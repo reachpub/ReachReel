@@ -27,6 +27,17 @@ class JoinDetailInput(ReachReelInput):
     seconds: float = Field(description="Detail clip duration in seconds.")
 
 
+class PrepareVideoInput(ReachReelInput):
+    workdir: str
+    filename: str
+    content_language: Literal["zh", "en"] | None = None
+    review_script: bool = False
+    analysis_only: bool = False
+    batch_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    voice_profile: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    video_context: str | None = Field(default=None, max_length=500)
+
+
 class MakeInput(
     ConfigOptionMixin,
     LanguageOptionMixin,

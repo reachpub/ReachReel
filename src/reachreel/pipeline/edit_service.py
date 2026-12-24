@@ -317,3 +317,24 @@ def _audition_segment_locked(inputs: Mapping[str, Any]) -> dict[str, Any]:
         "duration": round(target.duration, 3),
         "relative_audio_path": rel,
     }
+
+
+def studio_cuts(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the verified proposal in the job, never accept a browser path or cut coordinates."""
+    wd, video, settings, manifest = resolve_workdir_context(
+        inputs["workdir"], config_path=inputs.get("config_path"), require_source=True,
+    )
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=wd, resume=True, create_dir=False)
+    operation = inputs["operation"]
+    if operation == "suggest":
+        return pipeline.save_cut_preview()
+    saved = manifest.get("studio_cut_preview") or {}
+    preview = saved.get("preview")
+    ids = inputs.get("selection") or []
+    if not preview or not ids or not saved.get("revision") or inputs.get("revision") != saved["revision"]:
+        raise ValueError(t("studio_create.tool_changed"))
+    if operation == "evidence" and len(ids) == 1:
+        return pipeline.export_cut_review(preview, ids[0])
+    if operation != "apply":
+        raise ValueError(t("studio_create.tool_changed"))
+    return {**pipeline.tune(cut_preview=preview, accepted_cut_ids=ids), "ok": True}

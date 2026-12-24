@@ -2,207 +2,143 @@
 
 # Desktop and Multi-Frontend Architecture
 
-This document defines the architecture, contracts, and implementation order for ReachReel's move from a command-line tool to a "desktop panel + CLI dual entry points".
+Studio takes a local video from import to a checked MP4 in the browser. This document defines its interface, process boundaries and planned desktop distribution.
 
-The conclusion first: **the panel is not a native GUI. Instead, ReachReel becomes a local service (`reachreel studio`), and the panel is its first client.**
-The CLI, browser panel, future Tauri desktop shell, and an iPad on the LAN all go through the same contract.
+Related docs — [Capability runtime](CAPABILITY_RUNTIME.md) · [Roadmap](ROADMAP.md) · [User guide](USER_GUIDE.md#open-studio)
 
-Related docs: [Development](DEVELOPMENT.md), [Roadmap](ROADMAP.md), [Configuration](CONFIGURATION.md).
+## 1. First video
 
----
+Launch Studio once. An empty workspace opens the importer. Choose one local video, optionally change its content language and select script review. Start production with one primary action. Keep advanced controls in the existing editor. The result view distinguishes a playable render from a passed quality check.
 
-## 1. Product positioning
+### 1.1 Desktop workspace
 
-### 1.1 End state
+Studio targets a local desktop browser. Portrait and landscape describe the footage. Two modes share the right-hand ReachReel AI panel. It collects the brief at import, shows progress and checks, and offers conversation during review and after production. Put confirmation, retry and file actions beside the current status. When an AI suggestion awaits review, show its actions and hide the competing production button.
 
-ReachReel's center of gravity is already clear in the code: `workdir + manifest.json + cache reuse + stage commands + QA gate`.
-These point to a product shape that is a **pipeline/factory**, not an editing suite.
+- **AI Create** is the default. Show the preview and AI panel, then add narration cards when the script arrives. Keep media, project history, language and voice controls available on demand.
+- **Pro workspace** exposes media and fine-tuning tabs on the left. An open project has a central player and a lightweight timeline spanning the left and center below it. Both modes can send the selected line to AI.
 
-| Direction | Will we go there | Rationale |
-|---|---|---|
-| Timeline editor for narrated videos | ❌ | Head-on competition with CapCut/Descript; UI investment is a bottomless pit |
-| **Local batch narration factory** | ✅ | Unattended, resumable, quality gates, privacy never leaves the machine |
-| Local render node + LAN interface | Proposed | The desktop node runs jobs; another device on the same network can review them if access is enabled. |
+Switch modes in place. Keep the current project, event stream, selected line, chat, proposal and draft forms. Pause playback and transfer the playhead between players once metadata is available. Store the mode and media layout separately in browser preferences. If storage is unavailable, keep changes for the current page. Switching projects isolates chats and discards unconfirmed proposals. Reloading clears chat.
 
-**The core interaction is just one thing: review the script → rerun locally.**
+During import or in AI Create, the layout selector positions the open media browser beside or below the monitor. Auto stacks these for landscape footage in narrower windows. Preview local files with object URLs and release them on replacement. Use authenticated project media URLs after import.
 
-VLM analysis of 18 shots takes 20 minutes; changing one line of narration takes 40 seconds (reusing `scenes.json` and `vlm_cache.json`).
-The value of the UI is turning "change one sentence → rerun only `tts → subtitles → mix → render → qa`" into a single click, not a big "Start" button.
+### 1.2 Folders and batches
 
-### 1.2 Why a local service is mandatory
+The browser enumerates only the folder the user selects. Relative paths distinguish files within this tab. Each selected source becomes an independent project in the serial worker queue. Users can produce immediately or run the profile and scene analysis behind `analyze` for each video and stop before writing. Results show status, thumbnail, duration, scene count and summaries of the first few scenes. Search matches names, current relative paths and summaries locally. Changing the filter clears production selections.
 
-In one sentence: **the machine that computes and the machine that watches do not need to be the same.**
+Imports share the optional `batch` query parameter on `POST /api/jobs` (32 lowercase hexadecimal characters, grouping only, never a path). Set `analysis=1` for analysis only. Store `studio_import.batch_id` in each project's `manifest.json` and restore groups from work directories. Unsubmitted files and checkbox state stay in the tab. Send `{"stages":"after_analysis"}` to each selected project's `/stages` endpoint. Recompute pending stages and return 409 unless the first is `script`. Preserve the original review gate. This avoids reimport and keeps the videos independent.
 
-A single job takes 10–40 minutes, 20–32 GB of RAM, Apple Silicon + MLX. The end state inevitably looks like this:
+#### Library and batch production
 
-```text
-Mac mini (always-on render node, plugged in and left running)
-   ↑ LAN
-   iPad / laptop browser (review the script on the couch, change a sentence, click rerun)
-```
+Batch creates one project per video. Library imports on confirmation and distinguishes equal filenames using numeric folder IDs assigned in the browser. Managed copies live in `.catalog-<id>/source/` under the workspace. `CatalogPipeline` writes `index/catalog.json` and thumbnails. `collection.json` records the display name, scan mode and latest job group. Older projects reopen from their own work directories. Rescanning reads imported copies. Choose the folder again to include changes on disk.
 
-A native GUI welds "interface" and "compute" to the same machine, the same process, and the same session, and can never reach this shape.
+Both layouts share one conversation and controls. The local model receives the request, history, selection count, index state and controls. It can propose bounded choices. Chat and manual controls use `rank_candidates` and `continuous_takes` with theme, defect, rating, orientation, speech, people, duplicate and count filters. Select up to 500 clips at once. Automatic grouping recognizes continuous takes by capture times and shared subject. Unmatched clips produce individual outputs. An explicit compilation preserves the confirmed order. Duration previews sum clip lengths before frame alignment.
 
-| Scenario | Native GUI | Local service + Web |
-|---|---|---|
-| Rendering for 30 minutes | Window cannot be closed; closing the lid kills it | Closing the page has no effect; the server keeps running |
-| Switching devices / a second reviewer | Not possible | Just open a browser |
-| Multi-platform clients | Write N UIs | One frontend |
-| Adding a Tauri shell later | — | Frontend assets are reused directly |
-| Automation (CI / watched folder / scheduled) | Build separately | Comes free with an HTTP API |
+The isolated queue handles scanning and preparation. On confirmation the server recomputes groups and checks index revision, picks, settings and voice. Each output gets its own project. The worker verifies file and content identities before copying one clip or using `plan_assembly` and `assemble_sources`. Record provenance and the compilation time map before regular production. Reselect a failed group or continue its project. The original folder remains unchanged.
 
-The only benefits of a native GUI (system integration, drag-and-drop, notifications, menu bar) can all be added in v2 with a Tauri shell, without touching the frontend.
+### 1.3 CLI and Studio coverage
 
----
+The 42 executable commands include 28 public capabilities and 14 local commands. Group headings are excluded. Available means the common task can be completed in Studio. Partial coverage means Studio handles part of the task while advanced options or handoffs remain CLI-only. Use `reachreel COMMAND --help` for standalone operation and all supported options. See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the catalog workflow.
 
-## 2. Design principles
+| Command | CLI task | Studio | Scope |
+|---|---|---|---|
+| `scan` | Index a folder, measure defects and group duplicates. Use --basic to skip semantic analysis. | Partial | Library indexes managed copies with technical checks, duplicates and optional local semantics |
+| `pick` | Filter a catalog by theme, quality, orientation, speech and duplicate groups | Partial | Theme, quality, orientation, speech, people, duplicate groups and limits by chat or hand. No reranking or file handoff |
+| `batch-plan` | Preview the run workflow and join plan | Partial | Library previews groups, order, duration and count. The full CLI execution plan remains separate |
+| `run` | Scan, select and optionally join clips automatically or manually before production | Partial | Separate outputs, automatic continuous takes or ordered compilation. Use CLI for silent edits and precise source ranges |
+| `plan` | Preview make for a video, existing job or batch | Partial | Preview run and skip decisions for one file, checked batch items or saved projects. Use the CLI for external selection JSON. |
+| `make` | Produce a video, resume a job or process a folder or selection JSON | Partial | Individual and queued videos, without selection JSON or CLI batch reports |
+| `analyze` | Analyze one source or job by profile and scene, optionally suggest cuts | Partial | Pause after batch analysis or analyze a project separately with optional cache bypass. Includes probe and profiling. |
+| `script` | Write or refresh narration from the analysis and brief | Partial | Rewrite with a brief, or edit individual lines in chat or by hand. |
+| `voiceover` | Synthesize and place narration | Partial | Choose a local profile and speed, run voiceover separately and audition lines. |
+| `subtitle` | Generate captions using speech alignment or segment timing | Partial | Run speech or segment timing and adjust cues, line length, margins and style. |
+| `translate-subtitles` | Export a translated SRT | Available | Export one SRT or use YouTube captions for multiple languages and a selectable original track. |
+| `mix` | Mix speech, ambient sound and music | Partial | Mix separately and adjust level, ducking, music fades and loudness. |
+| `render` | Render with encoding, resolution and caption settings | Partial | Choose height, frame rate, quality and burned or selectable original captions. |
+| `check-video` | Check a render and write the QA report | Partial | Run QA separately, optionally fail on warnings, and read current results and logs. |
+| `status` | Inspect artifacts, stale stages and next steps | Partial | Project state, progress, checks and continuation |
+| `suggest-cuts` | Suggest cuts without applying them | Partial | Request suggestions in chat or tools and inspect ranges and reasons. |
+| `evidence` | Export evidence frames for scenes, proposed cuts or rendered cuts | Partial | Compare suggested cuts in video excerpts. Frame evidence bundles still require the CLI. |
+| `edit` | Edit narration, voice, placement and ranges or accept cuts | Partial | Fine-tune lines, split manually and confirm selected suggestions. |
+| `import` | Import scripts, captions, audio, cuts or timelines | Partial | Upload editing assets and preview changes |
+| `undo` | Undo an edit or import with optional preview | Partial | Undo button |
+| `voices` | List and audition built-in voices or save a sample | Partial | Voice picker and in-project audition |
+| `voice-profile list` | List local voice profiles | Partial | Browse profiles in the voice library or during project voiceover. |
+| `voice-profile create` | Clone authorized speech or design a voice from text | Partial | Create from authorized audio or a description with speed and pitch settings. |
+| `voice-profile show` | Inspect a voice profile | Partial | Inspect properties and design instructions and play the local reference. |
+| `voice-profile delete` | Delete a profile and its recording after confirmation | Partial | Type the name to confirm. The server rechecks the target. AI cannot delete profiles. |
+| `export` | Export a bundle for external editing | Partial | Export in Fine-tune |
+| `licenses` | Write a summary of music license metadata | Partial | Generate, read and download the project music credits. |
+| `prepare-post` | Draft titles, description and cover still | Partial | Generate titles, description and cover locally. Edit and download without publishing. |
+| `studio` | Start the local workspace with an optional job and browser | Launch | Launches the GUI |
+| `doctor` | Diagnose local tools, models and speech settings | Partial | System shows required and optional checks, hints and retry. Overrides remain in the CLI |
+| `config path` | Print the active configuration path | Available | Global settings shows the active file location. |
+| `config list` | List effective configuration | Available | Browse machine settings with effective values and origins. |
+| `config get` | Read a setting | Available | Search by label or key to view an effective value. |
+| `config set` | Set a configuration value | Partial | Draft by chat or hand and review before saving. Paths, service addresses and environment values are read-only. |
+| `config unset` | Remove a configuration key | Partial | Remove file overrides for editable fields. |
+| `config init` | Create a starter configuration | Partial | Create a starter file only when missing. |
+| `config edit` | Open configuration in an editor | Partial | Edit several settings together. On macOS open the bound file in a text editor. |
+| `cache info` | Inspect cache path and usage | Partial | Show path, counts and size of recognized shared vision and speech files. |
+| `cache clean` | Preview or confirm cache removal | Partial | Preview and confirm cleanup. Preserve other files and recheck the inventory on change. |
+| `inspect list` | List registered capabilities and command paths | Partial | Search all public capabilities by command, ID, description or tag. |
+| `inspect describe` | Show metadata and input schema | Partial | View descriptions, input and output schemas and examples. |
+| `inspect validate` | Validate capability inputs | Available | Edit example JSON and run preflight on public commands. Review the checks and errors. |
 
-1. **The server is the only entry point.** The CLI and the panel share the same `Pipeline` / `JobRunner` call layer; do not write two sets of logic.
-2. **Disk is the truth.** Job state comes from `manifest.json` and `events.jsonl`, not from in-memory objects. After a process restart, scan `output/` to rebuild the job list.
-3. **Single-worker serial queue.** MLX/Ollama saturate memory; job-level concurrency only leads to OOM. Concurrency happens only inside a job (`vision_workers`).
-4. **Local, interchangeable engines.** MLX is one acceleration backend on arm64. Other platforms need compatible local backends.
-5. **Keep production on the desktop node.** Any future LAN review is an explicitly enabled client connection, not a change to where inference or rendering runs.
-6. **Stage-level actions must correspond one-to-one.** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`.
+### 1.4 Task navigation and coverage criteria
 
----
+**The goal is to support every user task in the table.** The left rail selects the task. The top switch controls how to work. AI Create emphasizes preview, conversation and the next decision. Pro workspace exposes media, fine-tuning and the timeline with the same AI suggestions. Keep status and confirmation together in the active task without duplicating actions in a footer.
 
-## 3. Overall architecture
+**Current switching behavior**
 
-```mermaid
-flowchart TB
-    subgraph clients["Clients (multiple windows/devices)"]
-        CLI["reachreel CLI<br/>calls the library directly, no HTTP"]
-        WEB["Browser panel<br/>Svelte/React static page"]
-        TAU["Tauri desktop shell (v2)<br/>same frontend assets"]
-        API["External HTTP clients<br/>scripts / CI / Webhook (v3)"]
-    end
+- Single and Batch keep separate selections, briefs, languages, voices and review preferences. Projects searches by filename, project ID or status. Voices and System open on demand and close back to the current task.
+- Visit an importer and choose Back to project to resume playback at the previous position with manual drafts and chat intact. Resolve unsaved edits before switching to another project or submitting a new single video. Unsubmitted drafts, file references and selections live only in the current page. Reloading restores imported projects and past batches from work directories.
 
-    subgraph server["Local service reachreel studio"]
-        FAST["FastAPI<br/>127.0.0.1 + token"]
-        SSE["SSE event stream<br/>/api/jobs/{id}/events"]
-        JOBS["JobRunner<br/>SQLite queue, single worker"]
-    end
+**Planned interactions and acceptance criteria**
 
-    subgraph core["Core library (current)"]
-        PIPE["Pipeline<br/>probe→vlm→script→tts→subtitles→mix→render→qa"]
-        ENG["engines/<br/>VisionLLM / TextLLM / TTS / ASR"]
-        QA["qa.py quality gate"]
-    end
+| Task | Controls and expected result |
+|---|---|
+| Select footage (core available) | Index an authorized folder. Show thumbnails, quality, themes and duplicate groups. Ask for three distinct beach clips, replace individual picks, then choose three separate videos or one compilation. Preview order, cuts and output count before running. |
+| Produce and revise | Select any eligible stage within a project. Show prerequisites, stale outputs, expected work and advanced options. Preview and apply cut suggestions, inspect evidence frames, import, undo, cancel and retry failures. |
+| Manage voices and deliver | Preview, design, clone, inspect and confirm deletion of voices. Collect QA, editing packages, music rights, covers and post copy in delivery. Distinguish a local draft from external publication. |
+| Configure and maintain | Separate project overrides and local defaults. Initialize, inspect, change, reset and open settings. Recheck dependencies, show cache usage and preview cleanup. Advanced tools list public capabilities, describe parameters and validate inputs. The desktop shell controls service lifetime and opening a selected project. |
 
-    subgraph disk["Disk (truth)"]
-        WD["output/{job_id}/<br/>manifest.json · events.jsonl<br/>scenes.json · script.json · video_narrated.mp4"]
-    end
+AI and manual controls share an action preview. Resolve scope first (line, project, selection or entire batch), then display changes, destinations and output counts. Clarify ambiguous requests. Invalidate previews when the project, selection or source revision changes. Require explicit confirmation for batch writes, overwrites, deletion and cleanup. Scope conversations to a project or batch. Keep completed outputs after cancellation and retry only failures.
 
-    WEB --> FAST
-    TAU --> FAST
-    API --> FAST
-    FAST --> JOBS
-    JOBS --> PIPE
-    PIPE --> ENG
-    PIPE --> QA
-    PIPE <--> WD
-    JOBS --> SSE
-    SSE --> WEB
-    CLI --> PIPE
-    JOBS -.scan on recovery.-> WD
-```
+Fixed server routes validate allowed actions, managed resource IDs and typed inputs. The model cannot supply arbitrary commands, capability IDs or paths. Reuse registered capabilities, services and isolated workers. Check inputs, defaults, previews, output and recovery against the CLI and verify both layouts. An automated test compares public command paths to both translations of the table when commands change. It checks inventory only. Usability still requires workflow tests.
 
-**Key point**: the CLI does not go through HTTP (offline use, scripts, and CI must all work), but it calls the same `Pipeline` as `JobRunner`.
-The only difference between the two is "who owns the queue" — the CLI is its own queue.
+### 1.5 Text or image to video (planned)
 
-### 3.1 Process model
+Creators without footage can start from a brief or reference image. Review the storyboard, duration and aspect ratio, approve one sample shot, then decide whether to generate the rest. Retry and replace individual shots. Select and join generated and filmed assets together or produce a video without narration. For narrated work, feed approved footage through the existing pipeline from `probe` through QA.
 
-```text
-reachreel studio            # a single uvicorn process; binds 127.0.0.1 only by default
-  └── worker thread/coroutine
-        └── subprocess: python -m reachreel __run_job <job_id>
-              └── Pipeline (MLX / Ollama / FFmpeg)
-```
+Use an optional adapter in `engines/`, shot management in `pipeline/`, an explicitly registered `FeaturePlugin` and isolated workers. Chat proposes the plan. Show local requirements, availability and time estimates before generation. Disclose outgoing data and fees and obtain consent before using a remote provider. Track provenance, rights, reference identities, model and prompt versions, parameters and seed. Key caches by all result-changing inputs. Save new assets separately, preserve originals and keep credentials out of artifacts. Existing local workflows remain available without a generation provider.
 
-**Long-running work must run in a subprocess.** Reasons:
+## 2. Boundaries
 
-- MLX/Ollama may spike memory or crash outright, and must not take down the UI service;
-- "Cancel" = `SIGTERM` to the subprocess tree, clean and simple;
-- the subprocess's standard output is the event source: naturally structured, naturally reconnectable.
+Reuse the shipped HTML, CSS and JavaScript. Evaluate a gradual React + TypeScript + Vite migration as the project browser grows. The CLI continues to call capabilities directly. The future Tauri shell reuses the same UI and manages process lifetime, native file selection, notifications and installation.
 
-### 3.2 Directory model
+## 3. Execution
 
-```text
-output/
-  20251122_1430_snow_ski/      <- job_id (= workdir name, already generated in Pipeline)
-    manifest.json              the truth about everything for "this job"
-    events.jsonl               append-only event log (SSE can replay it)
-    scenes.json  vlm_cache.json
-    script.json  timeline.json
-    tts/*.wav    narration.wav
-    subtitles.srt  subtitles.ass
-    bgm_loop.wav  mix.wav
-    video_narrated.mp4    qa.json    review.md
-```
+`Browser → authenticated local HTTP → production plugin → JobRunner → python -m reachreel.capabilities.worker → stage plugins → Pipeline`
 
-`job_id` directly reuses the existing `Pipeline.__init__` rule `f"{video.stem}_{stamp}"`, **without introducing a second ID scheme**.
+Use one serial queue per Studio process. Keep inference, synthesis and rendering in cancellable process groups. The browser follows SSE and reloads job details at completion. Closing a tab leaves the service running. Stopping the service stops its workers.
 
----
+## 4. Project lifecycle
 
-## 4. Job model
+### 4.1 Storage
 
-### 4.1 Fields
+The work directory is authoritative. Studio creates a private directory under the configured workspace, stores a copy in `source/` and writes the standard `manifest.json` after probing. No second job database. Keep the source for subsequent edits and retries.
 
-```python
-@dataclass
-class Job:
-    id: str                 # == workdir name
-    workdir: Path
-    video_path: Path
-    title: str              # defaults to video.stem, editable
-    status: str             # queued|running|paused|done|failed|canceled
-    stage: str | None       # current stage (one entry in STAGE_ORDER)
-    stages: list[str]       # stages planned for this run (from --only / review rerun)
-    params: dict            # snapshot of request parameters (brief/style/voice/height/burn...)
-    pause_after: list[str]  # e.g. ["script"]: pause after that stage and wait for human review
-    created_at / started_at / finished_at
-    exit_code: int | None
-    error: str | None       # failure reason (plain language, not a traceback)
-    qa_status: str | None   # pass|warn|fail
-    output_path: Path | None
-    elapsed_seconds: float
-```
+### 4.2 Recovery
 
-### 4.2 State machine
-
-```mermaid
-stateDiagram-v2
-    [*] --> queued
-    queued --> running: worker picks up the job
-    queued --> canceled: user cancels
-    running --> running: stage advances (stage changes, status unchanged)
-    running --> paused: pause_after reached
-    paused --> running: user confirms / reruns after editing the script
-    running --> done: all stages succeed (QA passes or only warns)
-    running --> failed: stage error / QA fail(strict)
-    running --> canceled: user cancels (SIGTERM the subprocess)
-    failed --> running: retry (resume, reuse caches)
-    done --> running: local rerun
-    canceled --> running: retry
-```
-
-**Recovery rules (important)**: on service startup run
-
-```text
-For each workdir under output/*/:
-  has manifest.json + has events.jsonl end marker -> derive done/failed from manifest
-  has manifest.json but no end marker              -> mark interrupted, attach a "can continue" action
-  no manifest.json (only intermediate artifacts)   -> mark queued (can continue from cache)
-```
-
-Do not decide based on "is this job in memory"; depend only on disk.
+An import appears in Studio after the runner accepts it. If preparation or queue admission fails, Studio removes the new import directory. Queued and running states come from the local runner, stage completion from artifacts and recent outcomes from `events.jsonl`. The project list shows a QA failure only while the report is current. Script review ends the first run after script generation. Continue explicitly using pending stages. A canceled or interrupted job retains its checkpoints. Restarting Studio does not automatically run work.
 
 ### 4.3 Stages and artifacts (following the existing definitions)
 
 | Stage | Label | Artifact | Can be rerun alone |
 |---|---|---|---|
-| `probe` | Read video | `scenes.json` | ✅ |
-| `vlm` | Scene detection + visual analysis | `vlm_cache.json` | ✅ |
+| `probe` | Read video | `manifest.json` | ✅ |
+| `profile` | Whole-video analysis | `profile.json` | Part of `analyze` |
+| `vlm` | Scene detection + visual analysis | `scenes.json`, `vlm_cache.json` | ✅ |
 | `script` | Write narration | `script.json` | ✅ |
 | `tts` | Voiceover + timeline | `timeline.json`, `narration.wav` | ✅ |
 | `subtitles` | Subtitles | `subtitles.srt`, `.ass` | ✅ |
@@ -210,19 +146,23 @@ Do not decide based on "is this job in memory"; depend only on disk.
 | `render` | Render final cut | `<source_stem>_narrated.mp4` | ✅ |
 | `qa` | Quality check | `qa.json` | ✅ |
 
-Aliases follow `STAGE_ALIASES` (`analyze→vlm`, `voiceover→tts`, `subtitle→subtitles`, `check-video→qa`, `scenes→probe`).
+Aliases follow `STAGE_ALIASES` (`analyze→profile + vlm`, `voiceover→tts`, `subtitle→subtitles`, `check-video→qa`).
 
 ---
 
 ## 5. Event protocol
 
-### 5.1 Transport
+### 5.1 Studio transport
 
-- On disk: `{workdir}/events.jsonl`, one JSON object per line, append-only, `seq` monotonically increasing.
-- Push: `GET /api/jobs/{id}/events?since=<seq>`, `text/event-stream`; first replay history with `seq > since`, then push live.
-- A client that reconnects only needs to pass `since`; **no logs are lost and the progress bar is not re-rendered**.
+Studio persists sequenced events in `{workdir}/events.jsonl`. The SSE endpoint `GET /api/jobs/{id}/events?since=<seq>` replays events after the larger valid cursor from `since` and `Last-Event-ID`, then streams live updates. Each rerun gets a new `run_id`. The client deduplicates by `seq` and shows counts for the active run and stage. Intermediate progress may be coalesced. Use `stage_end` and `job_end` for final decisions. Pass the job detail’s `event_stream_id` as `generation`. On an unsequenced `resync`, reload the job and its cursor. Use `active_run_id` to distinguish interleaved runs. The opaque generation token includes a bounded sample of the previously read tail to detect truncation followed by rapid regrowth.
 
-### 5.2 Event types
+A local idle Runner marks queue and start events with `active_run_id=null`. Other processes can append to the same file without exposing a local cancel action. Job details and heartbeats carry `active_stage` for recovery when a stage start cannot be recorded. Automatic refresh updates clean fields and preserves drafts. A successful save supersedes earlier reads. The player compares `final_revision` from file metadata to detect a new render at the same URL. Keep the current editor and stream until the next job loads. A segment draft stays with its original segment during timeline drags. Reconcile overlapping saves with a fresh read and keep later terminal refreshes.
+
+The [capability runtime](CAPABILITY_RUNTIME.md#execution-governance) defines the shipped event types and worker protocol. Runner publishes stage boundaries. The worker reports counts through `core/progress.py` on a separate pipe. Encoding percentages come from the FFmpeg progress file.
+
+### 5.2 Proposed desktop extensions
+
+These examples illustrate possible additional fields and events for future clients. Current Studio integrations should follow §5.1.
 
 ```jsonc
 // Job starts
@@ -254,76 +194,53 @@ Aliases follow `STAGE_ALIASES` (`analyze→vlm`, `voiceover→tts`, `subtitle→
 {"seq":21,"t":...,"type":"job_end","status":"failed","exit_code":1,"error":{"code":"llm_unreachable","params":{"url":"http://localhost:11434"},"message":"Cannot reach Ollama","hint":"Run `ollama serve`"}}
 ```
 
-### 5.3 Implementation (minimal change)
-
-`util.setup_logging()` gains a `sink` parameter:
-
-```python
-def setup_logging(verbose: bool = False, sink: Callable[[dict], None] | None = None) -> None: ...
-```
-
-`pipeline._run_stages` emits `stage_start/stage_end` at stage boundaries; each stage emits `progress` at "each completed unit" (VLM per scene, TTS per segment, render per second).
-**Do not change business logic, only add instrumentation**; when no `sink` is passed, behavior is exactly the same as today.
-
-The `render` stage needs real FFmpeg progress: pass `-nostats -progress pipe:1` and parse `out_time_ms` (two extra arguments + one callback on the existing command in `render.py`).
-
 ---
 
-## 6. HTTP API contract
+## 6. Local HTTP contract
 
-All endpoints require `X-ReachReel-Token` (see §10). By default it listens only on `127.0.0.1`.
+Use same-origin requests and the session token. `GET /api/health` is public. Send `X-ReachReel-Token` on writes. The browser sends one raw file with a known length (1 byte to 8 GiB), using `POST /api/jobs?filename=Trip.mp4&language=en&review=1`. Encode the basename. Optional language is `zh` or `en`, omitted for configured defaults. Review defaults to `0`. Reject arbitrary paths, JSON options and capability identifiers. Stream into the project with bounded memory. Remove incomplete imports. Success returns 202 with `job_id`, `stages` and `events_url`.
 
-| Method | Path | Corresponding CLI | Notes |
-|---|---|---|---|
-| GET | `/api/health` | — | Version, platform, whether busy, queue length (no token, local only) |
-| GET | `/api/doctor` | `doctor --json` | Engine/dependency/model availability matrix; the panel renders it as a checklist |
-| GET | `/api/engines` | — | Registered engines and `available` (unavailable entries grayed out) |
-| POST | `/api/jobs` | `make` | Create a job and enqueue it. body: `{video, brief, preset, settings, only, pause_after}` |
-| GET | `/api/jobs` | — | List, supports `?status=&limit=` |
-| GET | `/api/jobs/{id}` | — | Details: manifest summary + stage status + QA |
-| GET | `/api/jobs/{id}/events` | `make --emit-events` | SSE, supports `?since=` |
-| POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` the subprocess tree |
-| POST | `/api/jobs/{id}/retry` | `make <workdir>` | Continue from cache, keeping known stages |
-| POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`, **the only entry point for local reruns** |
-| GET/PUT | `/api/jobs/{id}/script` | Edit `script.json` by hand | Review page read/write; after PUT it is recommended to automatically trigger `tts→…→qa` |
-| GET | `/api/jobs/{id}/preview/{name}` | — | Play allowlisted artifacts. Request `final.mp4` to play the current render |
-| POST | `/api/jobs/{id}/reveal` | — | Show in Finder/Explorer (`open -R` / `explorer /select,` / `xdg-open`) |
-| GET/PUT | `/api/settings` | `config.toml` | Panel settings; secrets go through the Keychain separately and are never echoed in plaintext |
+Voice profiles use fixed `GET /api/voice-profiles` and `POST /api/voice-profiles` routes. The browser decodes authorized audio to mono 24 kHz 16-bit PCM. Studio accepts only 5–18 seconds and bounded parameters. The server provides a temporary WAV to the creation capability and disallows replacement. Video imports accept a profile name only in `X-ReachReel-Voice`. Resume resolves the library from the trusted data root.
 
-**Conventions**:
-- Any write operation returns `{job, events_url}`; the frontend subscribes based on that and does not perform optimistic updates.
-- Errors are uniformly `{"error": {"code": "...", "params": {...}, "message": "rendered in the current language", "hint": "what to do next"}}`; `code` is a localized contract and the panel translates it itself.
-- Language: server output and client display language are decoupled, see [LOCALIZATION.md](LOCALIZATION.md).
-- `settings` in `/api/jobs` is an **override**, synonymous with CLI options (reuse the field table in `cli._overrides` to avoid two sets of parameter names).
+## 7. Review and continuation
 
----
+Use `GET /api/jobs`, `GET /api/jobs/{id}` and §5 events. Edit one line with `PATCH /api/jobs/{id}/segments/{seg_id}`. Send `{"stages":"pending"}` to `POST /api/jobs/{id}/stages` to continue from disk. The same job supports `POST` actions `cancel` and `reveal`. Play the current output at `GET /api/jobs/{id}/preview/final.mp4`.
 
-## 7. Local rerun (review loop)
+In an empty workspace the first-video shortcut enables narration review before opening the file picker. It can be dismissed. Quick start remains available for single videos, batches, the library and setup checks.
 
-This is the product's core loop, and its implementation relies entirely on existing capabilities:
+While open, Tasks refreshes the project list every four seconds. Elapsed stage time, queue position and cancellation state come from the serial runner. Cards read at most the last 64 KiB of the journal for outcome, stage and stopping point. The model's `tasks` action only opens a filtered list. Users may cancel a specific run or confirm selected stopped projects by name and stopping point. Submit `stages=resume`, `run_id` and `revision` to each project's `/stages`. Check the run and revision, plan from disk and check the revision again before the first stage starts. Preserve analysis-only and narration review stops. Segment timing is optional. Missing sources, ambiguous records, standalone tools and finished projects are excluded from automatic retry. Tasks never replays commands, paths or model-provided arguments.
 
-```text
-User edits the narration of segment 7 on the review page
-  → PUT /api/jobs/{id}/script
-  → POST /api/jobs/{id}/stages {"stages":["tts","render","qa"]}
-      (the server fills in dependencies automatically: after tts it must run subtitles and mix before render)
-  → SSE pushes stage_start(tts) ... artifact(video_narrated.mp4) ... qa
-  → the panel refreshes only segment 7's timing and audio preview, not the whole page
-```
+### 7.1 Conversational editing
 
-**Dependency completion rules** (the server does this; don't expect users to understand it):
+The import request sends up to 500 characters of percent-encoded guidance in `X-ReachReel-Brief`. This maps to `video_context` and the existing `brief` setting. Chat is available while the project is idle, including before the first script. A tab keeps up to 24 messages for each of 12 recently left projects and sends six recent context entries. Switching projects drops unconfirmed edits. Clearing a chat affects only the open project. Reloading restores only disk projects.
 
-| User request | Actually executed |
-|---|---|
-| `script` | `script` (does not touch downstream; let the user read the draft first) |
-| `tts` | `tts → subtitles → mix → render` (+qa) |
-| `subtitles` | `subtitles → mix? (no) → render` |
-| `render` | `render` (+qa) |
-| any + `force=false` | reuse existing caches, redo only the affected segments |
+A follow-up includes a `draft`. Validate the originals, bounds, editable line IDs and settings expectations before projecting draft values into the model input. Merge same-kind edits and compare against disk. Keep the proposal on questions and inference errors. Allow stepping back through up to five previous previews in this project. Discarding a proposal resets its model context.
 
-TTS already synthesizes incrementally by text (`tts/*.wav` named by text hash), so when "only one sentence changes" only that segment is re-inferred.
+Ask AI to edit inserts the selected line ID into the composer. The creator can refine the request before sending. Switching panels preserves manual drafts and chat. If a proposed change overlaps a manual draft, ask the creator to save the draft and request a fresh suggestion before applying.
 
----
+The read-only suggestion capability reads enabled narration without replacement audio and editable controls from disk. It sends text and numbers only to the loopback Ollama writing model selected by trusted configuration. The service validates structured output. It accepts line IDs and text, bounded caption, audio and output values, or one predefined action for review. The preview lists actual differences and projected stages. The model cannot select paths, dispatch capabilities or start jobs.
+
+On confirmation the narration writer compares originals under lock, takes one undo snapshot and writes atomically. Settings reuse the existing endpoint with `_expected`. A conflict requires a fresh read and suggestion. If the user chooses generation, the serial workers continue from the saved state.
+
+Use `narration_status` to distinguish insufficient evidence from intentional silence. Identify projects without narration in the project and task center. Offer to rewrite through the existing `script` tool with its evidence checks or continue without narration.
+
+### 7.2 Standalone production and delivery
+
+Production tools and chat open the same review in both layouts. Text and numeric edits show a diff. The model can propose one action with a brief, speech speed, profile name, caption timing, analysis refresh or strict QA. After confirmation, `POST /api/jobs/{id}/tools` checks the project revision and bounded inputs. The runner checks the revision again before dispatch. Ordinary tools queue one action. YouTube captions queues a confirmed sequence of optional realignment, one translation per target, `selectable` rendering and QA. Accept up to eight target tags. The serial runner stops on failure. Completed SRTs remain downloadable while the source matches. No upload occurs. Analysis includes probing and profiling. Writing may refresh analysis. Continue still runs pending stages.
+
+Cut suggestions live in `manifest.json` under `studio_cut_preview`. Comparison and application use saved IDs and a proposal revision. The server verifies the source, analysis, cuts and script and recomputes selected suggestions. Application reuses the edit and undo path. Comparison videos, covers and credits come from managed directories. Post preparation creates a local draft. Title and description edits affect only the downloaded text.
+
+Text-based design uses `POST /api/voice-profiles/design` and an isolated worker with status and cancellation by task ID. Details expose selected attributes and reference audio. For deletion, the user retypes the profile name. The server verifies the target revision and grants approval for that single deletion. The model has no delete action.
+
+### 7.3 Settings, plans and inspection
+
+Settings and tools is available in empty workspaces and both project layouts. The local model can open settings, models, cache, plans or inspection and draft one setting. System chat sends the request, panel, selected key and suggestible key names. Project chat retains the context in §7.1. Model replies cannot save, clear, download or execute inspected commands.
+
+- Studio binds the configuration to the launch option or platform default. The form uses CLI types and choices and identifies value sources. Save checks the original revision and validates a candidate before atomic replacement. Paths, model service addresses and environment overrides are read-only. macOS users can explicitly open the bound file in a text editor. Saving from the panel and clearing caches require an idle queue.
+- Local Ollama lists installed models and sizes. After separate user confirmation the serial worker can ask Ollama to download a model over the network. Selecting a default is separate. Speech and recognition identifiers are editable. Ollama does not manage their weights.
+- Cleanup covers only recognized `vlm/*.json` and `tts/*.wav` names under the trusted shared root. Bind confirmation to the inventory revision. Exclude links and unrelated files. Preserve project caches.
+- Receive new videos one at a time in temporary storage, check the container header and call `reel.job.plan`. Resolve existing projects by managed ID. Show stages to run or skip, models, cache and output parameters. The Library keeps its own grouping preview.
+- Inspection reads public definitions, schemas and examples from the same registry. Map command names to `executor.validate` without exposing module execution or path selection. Translation uses a fixed stage and target language tag. Offer exports only while their source captions match.
 
 ## 8. Local engine abstraction
 
@@ -358,55 +275,19 @@ The pipeline owns cache identity, not the desktop panel. A provider change inval
 
 ### 8.6 doctor output
 
-```bash
-reachreel doctor --json
-```
-
-```json
-{"platform":{"os":"macos","arch":"arm64","py":"3.12.7"},
- "engines":{
-   "vlm":{"provider":"ollama","location":"local","ok":true,"detail":"qwen3-vl:8b-instruct ready"},
-   "llm":{"provider":"ollama","location":"local","ok":true,"detail":"..."},
-   "tts":{"provider":"kokoro-mlx","location":"local","ok":true,"detail":"..."},
-   "asr":{"provider":"mlx-whisper","location":"local","ok":true,"detail":"..."}},
- "deps":{"ffmpeg":{"ok":true,"path":"/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg","libass":true},
-         "fonts":{"ok":true,"path":".../NotoSansSC-Subset.otf"}},
- "notes":["16 GB RAM: set vision_workers = 1"]}
-```
+System reads `ok`, `checks` and `paths` from `/api/doctor` in the language of the request. Show the report even when `ok=false`, prioritizing unmet requirements. Use `reachreel doctor --format json` in the CLI. Grouping checks by engine is a future display option.
 
 ---
 
-## 9. Required cross-platform fixes (P0, before the panel)
+## 9. Cross-platform verification
 
-These 6 items must be fixed before the panel; otherwise Windows/Linux cannot even run the pipeline.
+Verify UTF-8 process output, long and non-ASCII paths, packaged FFmpeg and FFprobe, consistent subtitle fonts, platform-specific inference dependencies and cancellation of process groups. Keep user configuration and media outside application resources. Test one full run on each supported platform before distribution.
 
-| # | Location | Problem | Fix |
-|---|---|---|---|
-| 1 | `util.py:42` | `subprocess.run(text=True)` decodes with the system encoding; on Windows, FFmpeg output containing Chinese paths raises `UnicodeDecodeError` | add `encoding="utf-8", errors="replace"` |
-| 2 | `config.py:53` | `subtitle_font = "PingFang SC"` is macOS-only; when missing, libass falls back silently → glyph widths change → false QA "subtitle overflow" reports | ship a subsetted Source Han Sans/Noto Sans SC with the app, add `fontsdir=` to the `subtitles` filter, fix `FontName` |
-| 3 | `pyproject.toml` | MLX dependencies fail outright when installing on Windows/x86 | split extras: `accel-mlx` / `cpu` / `gui`; keep `misaki[zh]` in the main dependencies |
-| 4 | dependency tree | `torch` is installed at 580 MB but imported nowhere in the code; the Windows CUDA build is even worse | strip at build time, or install precisely with `--no-deps` |
-| 5 | global | paths depend on CWD (`output/`, `inputs/bgm/`), which inevitably fails inside `.app`/`.exe` | settings in `platformdirs` config dir; media in the visible `data_root`, default `~/reach-workspace/reachreel` |
-| 6 | `util.py:94` | FFmpeg detection hardcodes the Homebrew path | add "app-bundled `<resources>/bin/ffmpeg`" and prefer it; Windows uses the BtbN GPL static build, Linux uses johnvansickle static |
+## 10. Local access
 
-Other platform details: Windows long paths (workdir uses a short ID, don't expand Chinese names), `vision_workers` default per platform (Windows reclaims VRAM slowly, default 1), `say` engine marked macOS-only.
+Listen on loopback by default. Restrict previews to allowed artifacts. Resolve managed sources under the job directory. LAN access is outside this release.
 
----
-
-## 10. Security model
-
-The panel is a local tool, not a public service. Hard constraints:
-
-1. **Bind to `127.0.0.1` by default**, with a random port or starting at 8760.
-2. **Generate a one-time token at startup**, write it to `~/.reachreel/token` (permissions 0600); the frontend is injected via the URL fragment by `studio --open`; every `/api/*` validates `X-ReachReel-Token` (except `/api/health`).
-3. **No CORS**; static assets and API are same-origin; validate `Origin`/`Host` headers and reject cross-site requests (`Sec-Fetch-Site` check).
-4. `/preview/{name}` serves allowlisted artifacts from the work directory. The stable `final.mp4` preview name resolves to the current render recorded in the manifest.
-5. **Proposed remote access controls.** Require explicit opt-in and password protection, and show a local-network notice on the settings page. Document that port forwarding should stay off.
-6. `video` in `POST /api/jobs` accepts only paths that exist on the local machine; uploads go to a separate temporary directory and are never written into `output/`.
-
----
-
-## 11. Packaging and distribution
+## 11. Planned desktop distribution
 
 | Layer | Choice |
 |---|---|
@@ -425,94 +306,8 @@ Signing: macOS uses Developer ID + `notarytool` (requires the `com.apple.securit
 
 ---
 
-## 12. v1 scope
+## 12. Rollout and acceptance
 
-### Do
-
-| Page | Contents |
-|---|---|
-| New | Drag a video / paste a path / watch `inbox/`; `brief`, presets (travel/city/product/vertical), `dry-run` preview of which stages will run and what will be reused |
-| Queue | Card list: thumbnail, duration, status, stage progress, ETA, disk usage; sort, pause, cancel, retry |
-| Detail | Stage timeline (done/reused/rerun), live logs, QA report (red/yellow/green, click to jump to the corresponding timestamp) |
-| Review | Segment-by-segment narration editing, per-segment audio preview, per-segment rerun (→ `tts→render→qa`), subtitle line preview |
-
-Tech stack: backend FastAPI + SQLite + SSE; frontend Svelte or React + Vite + Tailwind, pure static hosting (no Next.js/SSR).
-Estimate: backend 800–1200 lines, frontend 1500–2500 lines, **about 2 weeks** (events and stage commands already exist; the work is "moving and displaying").
-
-### Don't
-
-Timeline editing, multi-track audio, transition effects, account systems, App Store, Windows GPU, multi-machine distribution, Gradio/Streamlit-style single-page forms.
-
-**Do not use Gradio/Streamlit**: fast to start, but it locks you into a "single-page form" and makes the review loop, queue, and reconnect impossible.
-
----
-
-## 13. Evolution path
-
-```text
-v1 (~2 weeks)   Local web panel: single machine, single queue, 4 pages, review loop; CLI unchanged
-                Acceptance: two real clips run end-to-end to a final cut in the browser, and changing one sentence reruns in 40 seconds
-
-v2 (~1 month)   Tauri shell (same frontend: double-click to use, drag-and-drop, notifications, menu bar always available)
-                + preset templates + batch (drop a folder = N jobs) + graphical engine matrix
-                + P0 cross-platform fixes complete, Windows/Linux can produce a final cut
-
-v3 (~3 months)  Render node mode: always-on Mac mini, LAN multi-user access;
-                project manager reviews + editors receive only the final cut; external HTTP API / Webhook
-```
-
-A future LAN review interface would leave computation and project storage on the desktop node.
-
----
-
-## 14. Open decisions
-
-| Item | Recommendation | Status |
-|---|---|---|
-| Whether Windows GPU (CUDA) goes into the first release | Validate the local CPU path first | Pending |
-| Whether panel features are 100% aligned with the CLI | Aligned (same JSONL protocol) | Proposed to approve |
-| Definition of cross-platform | Design for "consistent experience on three platforms", accept "Win/Linux can produce a final cut" | Proposed to approve |
-| Whether v1 should first hand-write a minimal HTML page to validate the event stream | Yes; at most two days wasted, avoiding two weeks of rework | Proposed to approve |
-
----
-
-## 15. Implementation order
-
-**P0 · Correctness (no architecture change, ~1 week)**
-1. `util.run` encoding
-2. `platformdirs` paths
-3. split extras, remove `torch`
-4. bundled subsetted fonts + `fontsdir`
-5. FFmpeg detection prefers the bundled binary
-6. `doctor --json`
-7. tests: non-ASCII filenames, vertical video, paths with spaces
-
-**P1 · Service-ification (~2 weeks)**
-8. `src/reachreel/events.py`: `EventSink` + `events.jsonl` + `pipeline._run_stages` instrumentation
-9. `src/reachreel/jobs.py`: SQLite job table, single-worker queue, startup scan recovery
-10. `src/reachreel/server/app.py`: REST + SSE + token
-11. `src/reachreel/cli/main.py` add `studio`, `make --emit-events`
-12. frontend four pages (first validate with a hand-written 200-line HTML page, then move to a framework)
-
-**P2 · Local engines**
-13. Reuse the shared adapter interfaces with MLX as the existing default
-14. Validate provider selection and cache identity for local model presets
-15. `faster-whisper` ASR (biggest payoff: immediate Win/Linux support)
-16. `kokoro-onnx` TTS
-
-**P3 · Packaging (~1 week)**
-17. Tauri shell, platform build scripts, signing and notarization; validate the release installer before adding an update channel
-
----
-
-## 16. v1 acceptance criteria
-
-- [ ] `reachreel studio --open` opens the panel with one command; existing `output/` jobs are visible in the browser
-- [ ] Create a job in the browser → run to completion → queue status, ETA, logs, and QA are all visible
-- [ ] Close the browser for 10 minutes and reopen it; progress and logs are not lost (SSE replay)
-- [ ] `Ctrl-C` / cancel → the subprocess is cleaned up, leaving no orphaned FFmpeg/Ollama requests
-- [ ] Edit one narration segment on the review page → only `tts→render→qa` rerun, taking < 1 minute
-- [ ] After a service restart, `interrupted` jobs can be continued with one click (reusing caches)
-- [ ] All CLI command behavior is exactly the same as today (no GUI dependency, no HTTP dependency)
-- [ ] The panel shows the model name for each stage that uses one
-- [ ] When Ollama is not installed / a model is missing / FFmpeg is missing, the panel gives clickable remediation guidance instead of a stack trace
+1. **P0 Studio.** Test an empty workspace, duplicate names, malformed media, interrupted upload, a complete single-video run, script review, cancellation, reconnect, retry and playback. Preserve CLI and existing editor behavior.
+2. **P0 onboarding.** Guide missing model and dependency repairs. Test first-time use against [roadmap targets](ROADMAP.md).
+3. **P1 desktop.** Validate signed macOS packaging and lifecycle before extending platform support. Extend folder selection, presets and the model manager later. Multi-track editing and remote service hosting are out of scope.

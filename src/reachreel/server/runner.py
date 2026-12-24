@@ -9,13 +9,20 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator
-from contextlib import suppress
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from ..capabilities.worker_events import EVENT_FD_ENV, EVENT_PROTOCOL
+from ..i18n import t
 from ..pipeline.orchestrator import STAGE_ORDER
+from ..pipeline.studio_tools_service import check_destinations, project_revision
+from .events import Event, EventJournal, EventReader, Subscription, iter_events, task_snapshot
+from .worker_stream import worker_output
 
 STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
     "probe": ("profile", "vlm", "script", "tts", "subtitles", "mix", "render", "qa"),
@@ -31,10 +38,20 @@ STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
 
 
 STAGE_CAPABILITIES: dict[str, str] = {
+    "cuts": "reel.internal.studio_cuts",
+    "cut_evidence": "reel.internal.studio_cuts",
+    "cut_apply": "reel.internal.studio_cuts",
+    "post": "reel.delivery.prepare_post",
+    "licenses": "reel.job.licenses",
+    "voice_design": "reel.voice_profile.create",
+    "model_download": "reel.internal.model_download",
+    "catalog_scan": "reel.internal.catalog_scan",
+    "catalog_prepare": "reel.internal.catalog_prepare",
     "vlm": "reel.stage.analyze",
     "script": "reel.stage.script",
     "tts": "reel.stage.voiceover",
     "subtitles": "reel.stage.subtitle",
+    "translate": "reel.stage.translate_subtitles",
     "mix": "reel.stage.mix",
     "render": "reel.stage.render",
     "qa": "reel.stage.check_video",
@@ -67,7 +84,14 @@ class _QueuedRun:
     no_qa: bool = False
     qa_strict: bool = False
     config_path: Path | None = None
+    catalog_inputs: dict[str, Any] = field(default_factory=dict)
+    tool_inputs: dict[str, Any] = field(default_factory=dict)
+    expected_revision: str = ""
+    resume_revision: str = ""
+    stage_options: list[dict[str, Any]] = field(default_factory=list)
     extra_args: list[str] = field(default_factory=list)
+    run_id: str = field(default_factory=lambda: uuid4().hex)
+    journal: EventJournal = field(default_factory=EventJournal, repr=False, compare=False)
 
 
 class JobRunner:
@@ -77,10 +101,15 @@ class JobRunner:
         self._lock = threading.Lock()
         self._queue: queue.Queue[_QueuedRun | None] = queue.Queue()
         self._pending_ids: list[str] = []
+        self._run_ids: dict[str, str] = {}
         self._active_job_id: str | None = None
-        self._active_proc: subprocess.Popen[str] | None = None
+        self._active_stage: str | None = None
+        self._stage_started = 0.0
+        self._active_proc: subprocess.Popen[bytes] | None = None
         self._canceled_jobs: set[str] = set()
-        self._subscribers: dict[str, list[queue.Queue[dict[str, Any]]]] = {}
+        self._termination_done = threading.Event()
+        self._termination_done.set()
+        self._subscribers: dict[str, set[Subscription]] = {}
         self._stopped = False
         self._worker = threading.Thread(
             target=self._loop,
@@ -99,7 +128,7 @@ class JobRunner:
         except PermissionError:
             return True
 
-    def _terminate_proc(self, proc: subprocess.Popen[str] | None, *, grace_seconds: float = 5.0) -> None:
+    def _terminate_proc(self, proc: subprocess.Popen[bytes] | None, *, grace_seconds: float = 5.0) -> None:
         if proc is None:
             return
         pgid = proc.pid
@@ -123,11 +152,30 @@ class JobRunner:
                 proc.wait(timeout=2.0)
 
     def stop(self) -> None:
+        proc = None
         with self._lock:
-            self._stopped = True
-            proc = self._active_proc
-        self._terminate_proc(proc)
-        self._queue.put(None)
+            if not self._stopped:
+                self._stopped = True
+                for subscribers in self._subscribers.values():
+                    for subscriber in subscribers:
+                        subscriber.close()
+                self._canceled_jobs.update(self._pending_ids)
+                if self._active_job_id:
+                    proc = self._cancel_locked(self._active_job_id)
+                self._queue.put(None)
+        if proc is not None:
+            self._terminate_active(proc)
+        # The worker joins any concurrent cancel owner before committing job_end.
+        if threading.current_thread() is not self._worker:
+            self._worker.join()
+
+    @contextmanager
+    def maintenance(self) -> Iterator[None]:
+        """Serialize short host writes with enqueue and reject writes during production."""
+        with self._lock:
+            if self._active_job_id or self._pending_ids or self._stopped:
+                raise ValueError(t("studio_create.sys_busy"))
+            yield
 
     def status_summary(self) -> dict[str, Any]:
         with self._lock:
@@ -139,12 +187,32 @@ class JobRunner:
             }
 
     def job_state(self, job_id: str) -> str:
+        return self.job_snapshot(job_id)[0]
+
+    def job_snapshot(self, job_id: str) -> tuple[str, str | None]:
+        state, run_id, _ = self.run_snapshot(job_id)
+        return state, run_id
+
+    def run_snapshot(self, job_id: str) -> tuple[str, str | None, str | None]:
+        """Read the local stage even when the journal could not record its start."""
         with self._lock:
+            run_id = self._run_ids.get(job_id)
             if self._active_job_id == job_id:
-                return "running"
-            if job_id in self._pending_ids:
-                return "queued"
-            return "idle"
+                return "running", run_id, self._active_stage
+            return ("queued", run_id, None) if run_id else ("idle", None, None)
+
+    def queue_info(self, job_id: str) -> dict[str, Any]:
+        """Expose position and cancellation without leaking other project IDs."""
+        with self._lock:
+            info: dict[str, Any] = {}
+            if self._active_job_id == job_id and self._active_stage and self._stage_started:
+                info["elapsed"] = int(time.monotonic() - self._stage_started)
+            if job_id in self._canceled_jobs:
+                info["canceling"] = True
+            elif job_id in self._pending_ids:
+                position = self._pending_ids.index(job_id)
+                info["position"] = 1 + sum(j not in self._canceled_jobs for j in self._pending_ids[:position])
+            return info
 
     def enqueue(
         self,
@@ -156,6 +224,13 @@ class JobRunner:
         no_qa: bool = False,
         qa_strict: bool = False,
         config_path: Path | None = None,
+        run_id: str | None = None,
+        catalog_inputs: dict[str, Any] | None = None,
+        tool_inputs: dict[str, Any] | None = None,
+        expected_revision: str = "",
+        resume_run: str = "",
+        resume_revision: str = "",
+        stage_options: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Queue a stage run for ``job_id`` if not already active/queued."""
         if not stages:
@@ -165,6 +240,13 @@ class JobRunner:
                 "stages": [],
                 "state": self.job_state(job_id),
             }
+        if workdir.is_symlink():
+            raise RuntimeError(t("error.studio_path_escape"))
+        # The analyze capability probes the video and builds the profile and scenes together.
+        if "probe" in stages or "profile" in stages:
+            stages = ["vlm", *(s for s in stages if s not in {"probe", "profile", "vlm"})]
+        if stage_options is not None and len(stage_options) != len(stages):
+            raise ValueError(t("studio_create.tool_invalid"))
         item = _QueuedRun(
             job_id=job_id,
             workdir=workdir.resolve(),
@@ -173,18 +255,24 @@ class JobRunner:
             no_qa=no_qa,
             qa_strict=qa_strict,
             config_path=config_path,
+            run_id=run_id or uuid4().hex,
+            catalog_inputs=catalog_inputs or {},
+            tool_inputs=tool_inputs or {},
+            expected_revision=expected_revision,
+            resume_revision=resume_revision,
+            stage_options=stage_options or [],
         )
         with self._lock:
+            if self._stopped:
+                raise RuntimeError(t("error.studio_runner_stopped"))
             if self._active_job_id == job_id or job_id in self._pending_ids:
-                raise RuntimeError(f"Job {job_id} is already running or queued.")
-            self._canceled_jobs.discard(job_id)
+                raise RuntimeError(t("error.studio_job_busy", job_id=job_id))
+            if resume_run and task_snapshot(item.workdir).get("run_id") != resume_run:
+                raise RuntimeError(t("studio_create.task_changed"))
             self._pending_ids.append(job_id)
-        self._emit(
-            workdir,
-            job_id,
-            {"type": "job_queued", "job": job_id, "stages": list(stages)},
-        )
-        self._queue.put(item)
+            self._run_ids[job_id] = item.run_id
+            self._emit_locked(item, "job_queued", stages=item.stages)
+            self._queue.put(item)
         return {
             "queued": True,
             "job_id": job_id,
@@ -192,103 +280,109 @@ class JobRunner:
             "state": self.job_state(job_id),
         }
 
-    def cancel(self, job_id: str) -> bool:
-        proc: subprocess.Popen[str] | None = None
-        canceled = False
+    def cancel(self, job_id: str, *, expected_run: str | None = None) -> bool:
         with self._lock:
-            self._canceled_jobs.add(job_id)
-            if self._active_job_id == job_id and self._active_proc is not None:
-                proc = self._active_proc
-                canceled = True
-            elif job_id in self._pending_ids:
-                canceled = True
+            if expected_run is not None and expected_run != self._run_ids.get(job_id):
+                return False
+            if self._active_job_id != job_id and job_id not in self._pending_ids:
+                return False
+            proc = self._cancel_locked(job_id)
         if proc is not None:
+            self._terminate_active(proc)
+        return True
+
+    def _cancel_locked(self, job_id: str) -> subprocess.Popen[bytes] | None:
+        """Only the first cancellation of a registered child owns its termination."""
+        if job_id in self._canceled_jobs:
+            return None
+        self._canceled_jobs.add(job_id)
+        if job_id == self._active_job_id and self._active_proc is not None:
+            self._termination_done.clear()
+            return self._active_proc
+        return None
+
+    def _terminate_active(self, proc: subprocess.Popen[bytes]) -> None:
+        try:
             self._terminate_proc(proc)
-        return canceled
+        finally:
+            self._termination_done.set()
 
-    def read_events(self, workdir: Path, *, since: int = 0) -> list[dict[str, Any]]:
-        path = workdir / "events.jsonl"
-        if not path.is_file():
-            return []
-        events: list[dict[str, Any]] = []
-        try:
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(item, dict) and int(item.get("seq") or 0) > since:
-                    events.append(item)
-        except OSError:
-            return []
-        return events
+    def read_events(self, workdir: Path, *, since: int = 0) -> list[Event]:
+        return list(iter_events(workdir, since))
 
-    def subscribe(self, job_id: str, workdir: Path, *, since: int = 0) -> Iterator[dict[str, Any]]:
-        """Yield historical events after ``since`` and then live events until closed."""
-        sub_q: queue.Queue[dict[str, Any]] = queue.Queue(maxsize=256)
+    def recent_events(self, workdir: Path, *, limit: int = 80, run_id: str | None = None) -> list[Event]:
+        """Keep the active stage or its latest counter across long, interleaved log tails."""
+        if limit <= 0:
+            return []
+        tail: deque[Event] = deque(maxlen=limit)
+        progress = None
+        for event in iter_events(workdir):
+            tail.append(event)
+            if run_id and event.get("run_id") != run_id:
+                continue
+            if event.get("type") in {"stage_start", "progress"}:
+                progress = event
+            elif event.get("type") != "log":
+                progress = None
+        if progress and limit > 1 and progress["seq"] < tail[0]["seq"]:
+            tail[0] = progress
+        return list(tail)
+
+    def subscribe(self, job_id: str, workdir: Path, *, since: int = 0, generation: str = "") -> Iterator[Event]:
+        """Subscribe before replay so events published during catch-up are never missed."""
+        subscriber = Subscription()
         with self._lock:
-            self._subscribers.setdefault(job_id, []).append(sub_q)
+            self._subscribers.setdefault(job_id, set()).add(subscriber)
         try:
-            last_seq = since
-            for event in self.read_events(workdir, since=since):
-                last_seq = max(last_seq, int(event.get("seq") or 0))
-                yield event
-            while not self._stopped:
-                try:
-                    event = sub_q.get(timeout=10.0)
-                except queue.Empty:
-                    yield {"type": "heartbeat", "t": round(time.time(), 3)}
-                    continue
-                seq = int(event.get("seq") or 0)
-                if seq <= last_seq:
-                    continue
-                last_seq = seq
-                yield event
+            reader = EventReader(since, generation)
+            notification = None
+            while True:
+                # The queue is a wakeup. Disk also contains other Studio processes' events.
+                for event in reader.poll(workdir):
+                    yield event
+                    if event.get("type") == "resync":
+                        return
+                if self._stopped:
+                    break
+                if notification and notification["type"] == "heartbeat":
+                    yield notification
+                notification = subscriber.receive()
+                if notification is None:
+                    break
+                if notification["type"] == "resync":
+                    yield notification
+                    break
         finally:
             with self._lock:
-                subs = self._subscribers.get(job_id)
-                if subs and sub_q in subs:
-                    subs.remove(sub_q)
+                subscribers = self._subscribers[job_id]
+                subscribers.discard(subscriber)
+                if not subscribers:
+                    del self._subscribers[job_id]
 
-    def _next_seq(self, path: Path) -> int:
-        if not path.is_file():
-            return 1
-        last_seq = 0
+    def _emit_locked(self, item: _QueuedRun, kind: str, **details: Any) -> None:
+        """Assign a sequence and publish under the same lock as the state change."""
+        if kind in {"job_queued", "job_start", "stage_start", "progress", "stage_end", "job_end"}:
+            # Persist only the stopping point, never tool inputs or commands.
+            scope = "manual"
+            if not (item.expected_revision or item.tool_inputs or item.stage_options or item.catalog_inputs
+                    or item.no_qa or item.qa_strict):
+                if item.stages == ["vlm"]:
+                    scope = "analysis"
+                elif item.stages and item.stages[-1] in {"script", "qa"}:
+                    scope = "review" if item.stages[-1] == "script" else "production"
+            details.update(scope=scope, asr=item.asr_engine)
+        subscribers = self._subscribers.get(item.job_id, ())
         try:
-            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    last_seq = max(last_seq, int(data.get("seq") or 0))
-                except ValueError:
-                    continue
+            event = item.journal.publish(item.workdir, {
+                "type": kind, "job": item.job_id, "run_id": item.run_id, **details,
+            })
         except OSError:
-            return 1
-        return last_seq + 1
-
-    def _emit(self, workdir: Path, job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        events_path = workdir / "events.jsonl"
-        with self._lock:
-            seq = self._next_seq(events_path)
-            event = {"seq": seq, "t": round(time.time(), 3), **payload}
-            try:
-                events_path.parent.mkdir(parents=True, exist_ok=True)
-                with events_path.open("a", encoding="utf-8") as fh:
-                    fh.write(json.dumps(event, ensure_ascii=False) + "\n")
-            except OSError:
-                pass
-            subs = list(self._subscribers.get(job_id, ()))
-        for sub_q in subs:
-            try:
-                sub_q.put_nowait(event)
-            except queue.Full:
-                pass
-        return event
+            # Do not invent a replayable ID for a failed write.
+            for subscriber in subscribers:
+                subscriber.offer({"type": "resync"})
+            return
+        for subscriber in subscribers:
+            subscriber.offer(event)
 
     def _build_stage_command(self, item: _QueuedRun, stage: str) -> list[str]:
         if stage not in STAGE_CAPABILITIES:
@@ -299,18 +393,20 @@ class JobRunner:
         capability_id = STAGE_CAPABILITIES.get(stage)
         if capability_id is None:
             raise ValueError(f"Unsupported stage for studio execution: {stage}")
-        inputs: dict[str, Any] = {}
+        inputs: dict[str, Any] = dict(item.tool_inputs)
         if stage == "vlm":
             inputs["source"] = str(item.workdir)
-        else:
+        elif stage not in {"voice_design", "model_download"}:
             inputs["workdir"] = str(item.workdir)
-        if item.config_path is not None:
+        if stage in {"catalog_scan", "catalog_prepare"}:
+            inputs = {**item.catalog_inputs, "workdir": str(item.workdir)}
+        elif item.config_path is not None and stage != "licenses":
             inputs["config_path"] = str(item.config_path)
         if stage == "subtitles":
             inputs["subtitle_timing"] = "segments" if item.asr_engine == "none" else "speech"
         if stage == "qa" and item.qa_strict:
             inputs["fail_on_warning"] = True
-        host_context: dict[str, Any] = {"ui_language": "en"}
+        host_context: dict[str, Any] = {"ui_language": "en", "run_id": item.run_id}
         if item.config_path is not None:
             host_context["config_path"] = str(item.config_path)
         return {
@@ -319,149 +415,148 @@ class JobRunner:
             "host_context": host_context,
         }
 
+    def _run_stage(self, item: _QueuedRun, stage: str) -> tuple[int, list[str], dict[str, Any]]:
+        if item.resume_revision and project_revision(item.workdir) != item.resume_revision:
+            raise ValueError(t("studio_create.task_changed"))
+        if item.expected_revision:
+            check_destinations(item.workdir, stage)
+            if project_revision(item.workdir) != item.expected_revision:
+                raise ValueError(t("studio_create.tool_changed"))
+        cmd = self._build_stage_command(item, stage)
+        request = self._build_stage_request(item, stage)
+        if item.workdir.resolve(strict=True) != item.workdir:
+            raise RuntimeError(t("error.studio_path_escape"))
+        with self._lock:
+            if self._stopped or item.job_id in self._canceled_jobs:
+                return 0, [], {}
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        env.pop(EVENT_FD_ENV, None)
+        with ExitStack() as readers:
+            with ExitStack() as writers:
+                try:
+                    read_fd, write_fd = os.pipe()
+                except OSError:
+                    read_fd = None
+                    pass_fds = ()
+                else:
+                    readers.callback(os.close, read_fd)
+                    writers.callback(os.close, write_fd)
+                    env[EVENT_FD_ENV] = str(write_fd)
+                    request["event_protocol"] = EVENT_PROTOCOL
+                    pass_fds = (write_fd,)
+                proc = subprocess.Popen(
+                    cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    env=env, pass_fds=pass_fds, start_new_session=True,
+                )
+            return self._collect_stage(item, stage, proc, request, read_fd)
+
+    def _collect_stage(
+        self, item: _QueuedRun, stage: str, proc: subprocess.Popen[bytes],
+        request: dict[str, Any], read_fd: int | None,
+    ) -> tuple[int, list[str], dict[str, Any]]:
+        try:
+            with self._lock:
+                self._active_proc = proc
+                canceled = self._stopped or item.job_id in self._canceled_jobs
+            if canceled:
+                self._terminate_proc(proc)
+                return proc.wait(), [], {}
+            if item.workdir.resolve(strict=True) != item.workdir:
+                raise RuntimeError(t("error.studio_path_escape"))
+            payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
+            tail: deque[str] = deque(maxlen=5)
+            result = {}
+            for kind, fields in worker_output(proc, read_fd, payload):
+                if kind == "result":
+                    result = fields
+                    continue
+                if kind == "log":
+                    tail.append(fields["msg"])
+                with self._lock:
+                    self._emit_locked(item, kind, stage=stage, **fields)
+            code = proc.wait()
+            with self._lock:
+                self._active_proc = None
+                canceled = item.job_id in self._canceled_jobs
+            if not canceled and self._pgroup_alive(proc.pid):
+                # A crashed leader can leave media processes running even after EOF.
+                self._terminate_proc(proc)
+            if result.pop("exit_code", None) != code:
+                result.clear()
+            return code, list(tail), result
+        except Exception:
+            self._terminate_proc(proc)
+            raise
+        finally:
+            with self._lock:
+                self._active_proc = None
+            # A dead leader can leave a TERM-resistant descendant in its group.
+            self._termination_done.wait()
+            for stream in (proc.stdin, proc.stdout):
+                if stream is not None and not stream.closed:
+                    with suppress(OSError):
+                        stream.close()
+
     def _loop(self) -> None:
         while True:
             item = self._queue.get()
             if item is None:
                 return
-            canceled_before_start = False
             with self._lock:
-                if item.job_id in self._pending_ids:
-                    self._pending_ids.remove(item.job_id)
-                if item.job_id in self._canceled_jobs:
+                self._pending_ids.remove(item.job_id)
+                if self._stopped or item.job_id in self._canceled_jobs:
+                    self._emit_locked(item, "job_end", status="canceled")
                     self._canceled_jobs.discard(item.job_id)
-                    canceled_before_start = True
-                else:
-                    self._active_job_id = item.job_id
-            if canceled_before_start:
-                self._emit(
-                    item.workdir,
-                    item.job_id,
-                    {"type": "job_end", "job": item.job_id, "status": "canceled"},
-                )
-                continue
+                    self._run_ids.pop(item.job_id, None)
+                    continue
+                self._active_job_id = item.job_id
+                self._emit_locked(item, "job_start", stages=item.stages)
 
-            started = time.time()
-            self._emit(
-                item.workdir,
-                item.job_id,
-                {"type": "job_start", "job": item.job_id, "stages": item.stages},
-            )
-            status = "done"
+            started = time.monotonic()
             error_msg: str | None = None
             exit_code = 0
-
-            for stage in item.stages:
-                if stage == "probe":
-                    continue
+            for index, stage in enumerate(item.stages):
+                if index:
+                    item.resume_revision = ""
+                if item.stage_options:
+                    item.tool_inputs = item.stage_options[index]
                 with self._lock:
                     if item.job_id in self._canceled_jobs:
-                        status = "canceled"
                         break
-                stage_start = time.time()
-                self._emit(
-                    item.workdir,
-                    item.job_id,
-                    {"type": "stage_start", "job": item.job_id, "stage": stage},
-                )
+                    self._active_stage = stage
+                    self._stage_started = time.monotonic()
+                    self._emit_locked(item, "stage_start", stage=stage)
+                stage_start = time.monotonic()
                 try:
-                    cmd = self._build_stage_command(item, stage)
-                    req_payload = json.dumps(self._build_stage_request(item, stage), ensure_ascii=False)
-                    env = {**os.environ, "PYTHONUNBUFFERED": "1"}
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE,
-                        stderr=subprocess.STDOUT,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        env=env,
-                        start_new_session=True,
-                    )
-                    if proc.stdin is not None:
-                        with suppress(BrokenPipeError, OSError):
-                            proc.stdin.write(req_payload)
-                            proc.stdin.close()
-                    with self._lock:
-                        self._active_proc = proc
-                    tail: list[str] = []
-                    assert proc.stdout is not None
-                    for raw_line in proc.stdout:
-                        line = raw_line.rstrip()
-                        if not line:
-                            continue
-                        tail.append(line)
-                        if len(tail) > 20:
-                            tail.pop(0)
-                        self._emit(
-                            item.workdir,
-                            item.job_id,
-                            {
-                                "type": "log",
-                                "job": item.job_id,
-                                "stage": stage,
-                                "msg": line,
-                            },
-                        )
-                    rc = proc.wait()
+                    rc, tail, metadata = self._run_stage(item, stage)
                 except Exception as exc:  # noqa: BLE001 - isolate worker exceptions
-                    rc = 1
-                    tail = [str(exc)]
-                finally:
-                    with self._lock:
-                        self._active_proc = None
+                    rc, tail, metadata = 1, [str(exc)], {}
 
-                elapsed = round(time.time() - stage_start, 2)
                 with self._lock:
                     canceled = item.job_id in self._canceled_jobs
-                if canceled:
-                    status = "canceled"
-                    self._emit(
-                        item.workdir,
-                        item.job_id,
-                        {
-                            "type": "stage_end",
-                            "job": item.job_id,
-                            "stage": stage,
-                            "ok": False,
-                            "elapsed": elapsed,
-                        },
+                    self._active_stage = None
+                    self._emit_locked(
+                        item, "stage_end", stage=stage, ok=not canceled and rc == 0,
+                        elapsed=round(time.monotonic() - stage_start, 2),
+                        **({} if canceled else {"exit_code": rc, **metadata}),
                     )
+                if canceled:
                     break
-                ok = rc == 0
-                self._emit(
-                    item.workdir,
-                    item.job_id,
-                    {
-                        "type": "stage_end",
-                        "job": item.job_id,
-                        "stage": stage,
-                        "ok": ok,
-                        "elapsed": elapsed,
-                        "exit_code": rc,
-                    },
-                )
-                if not ok:
-                    status = "failed"
+                if rc:
                     exit_code = rc
-                    error_msg = "\n".join(tail[-5:]) if tail else f"Stage {stage} exited with {rc}"
+                    error_msg = "\n".join(tail) if tail else f"Stage {stage} exited with {rc}"
                     break
 
+            # The job ID remains reserved through terminal publication. A new
+            # run cannot inherit the previous cancellation or overtake job_end.
             with self._lock:
+                status = "failed" if exit_code else "done"
+                if item.job_id in self._canceled_jobs:
+                    status, exit_code, error_msg = "canceled", 0, None
+                self._emit_locked(
+                    item, "job_end", status=status, exit_code=exit_code, error=error_msg, stage=stage,
+                    elapsed=round(time.monotonic() - started, 2),
+                )
                 self._active_job_id = None
-                self._active_proc = None
                 self._canceled_jobs.discard(item.job_id)
-
-            self._emit(
-                item.workdir,
-                item.job_id,
-                {
-                    "type": "job_end",
-                    "job": item.job_id,
-                    "status": status,
-                    "exit_code": exit_code,
-                    "error": error_msg,
-                    "elapsed": round(time.time() - started, 2),
-                },
-            )
+                self._run_ids.pop(item.job_id, None)

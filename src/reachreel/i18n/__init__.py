@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib import resources
 
 DEFAULT_LANGUAGE = "en"
@@ -15,6 +18,7 @@ SUPPORTED_LANGUAGES = ("en", "zh-CN")
 
 _catalog: dict[str, str] = {}
 _current = DEFAULT_LANGUAGE
+_request_language: ContextVar[tuple[str, dict[str, str]] | None] = ContextVar("request_language", default=None)
 
 
 def supported_languages() -> tuple[str, ...]:
@@ -51,7 +55,19 @@ def negotiate_language(
 
 
 def current_language() -> str:
-    return _current
+    active = _request_language.get()
+    return active[0] if active else _current
+
+
+@contextmanager
+def request_language(language: str) -> Iterator[None]:
+    """Localize one request without changing the process-wide CLI language."""
+    locale = normalize_language(language)
+    token = _request_language.set((locale, _load_catalog(locale)))
+    try:
+        yield
+    finally:
+        _request_language.reset(token)
 
 
 def set_language(value: str | None = None) -> str:
@@ -63,11 +79,20 @@ def set_language(value: str | None = None) -> str:
     return language
 
 
-def t(key: str, /, **params: object) -> str:
+def translated_section(section: str, language: str) -> dict[str, str]:
+    """Render one flat UI section without changing the language of other HTTP requests."""
+    catalog = _load_catalog(normalize_language(language))
+    prefix = section + "."
+    return {key[len(prefix):]: t(key, _messages=catalog) for key in catalog if key.startswith(prefix)}
+
+
+def t(key: str, /, *, _messages: dict[str, str] | None = None, **params: object) -> str:
     """Render a translated key; unknown keys return the key itself."""
-    if not _catalog:
+    if _messages is None and (active := _request_language.get()):
+        _messages = active[1]
+    if _messages is None and not _catalog:
         set_language(negotiate_language())
-    template = _catalog.get(key, key)
+    template = (_messages if _messages is not None else _catalog).get(key, key)
     try:
         return template.format(**params)
     except (KeyError, ValueError):

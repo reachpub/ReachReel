@@ -1,0 +1,29 @@
+{
+  "ambiguous": "\\b(?:not|never|don't|without|except|instead of|avoid)\\b",
+  "orientation": {
+    "horizontal": "\\b(?:landscape|horizontal)\\b",
+    "vertical": "\\b(?:portrait|vertical)\\b",
+    "any": "any orientation|both orientations"
+  },
+  "mode": {
+    "join": "\\b(?:one compilation|join (?:them |all )?into one|combine into one|one combined video)\\b",
+    "separate": "\\b(?:separately|separate videos|each clip separately)\\b",
+    "auto": "\\b(?:continuous takes|continuous shots)\\b"
+  },
+  "count": "\\b(?:pick|choose|select|keep|top)\\s+(?:the best )?([1-9][0-9]{0,2}|one|two|three|four|five|six|seven|eight|nine|ten)\\b(?!\\s*(?:seconds?|s\\b|minutes?))",
+  "numbers": [
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten"
+  ],
+  "rescan": "rescan|re-scan|analyze again|scan again|content analysis|analy[sz]e (the |this )?(folder|footage)",
+  "review": "review (the )?(script|narration)|review first",
+  "basic": "quick scan|technical scan"
+}

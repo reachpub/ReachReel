@@ -1,11 +1,11 @@
 """Pydantic v2 schemas for the editing feature plugin."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
-from ...schemas import ConfigOptionMixin, ReachReelOutput
+from ...schemas import ConfigOptionMixin, ReachReelInput, ReachReelOutput
 
 
 class EditInput(ConfigOptionMixin):
@@ -89,5 +89,32 @@ class AuditionSegmentInput(ConfigOptionMixin):
     force: bool = Field(default=False, description="Bypass TTS cache for this audition.")
 
 
+class UpdateSettingsInput(ReachReelInput):
+    workdir: str = Field(min_length=1, description="Path to an existing ReachReel job directory.")
+    changes: dict[str, Any] = Field(description="Studio settings with their native JSON types.")
+    expected: dict[str, Any] | None = Field(default=None, description="Original values of the edited fields.")
+
+
+class SuggestEditInput(ReachReelInput):
+    workdir: str = Field(min_length=1)
+    message: str = Field(min_length=1, max_length=1000)
+    history: list[str] = Field(default_factory=list, max_length=6)
+    draft: dict[str, Any] | None = None
+    ui_language: Literal["en", "zh-CN"] = "en"
+
+
+class ReviseNarrationInput(ReachReelInput):
+    workdir: str = Field(min_length=1)
+    before: dict[str, str] = Field(min_length=1, max_length=20)
+    after: dict[str, str] = Field(min_length=1, max_length=20)
+
+
 class EditingOutput(ReachReelOutput):
     ok: bool
+
+
+class StudioCutsInput(ConfigOptionMixin):
+    workdir: str
+    operation: Literal["suggest", "evidence", "apply"]
+    selection: list[str] = Field(default_factory=list, max_length=100)
+    revision: str = ""

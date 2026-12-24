@@ -301,7 +301,11 @@ class Pipeline:
         create_dir: bool = True,
         batch_report: Path | None = None,
         expected_manifest: dict[str, Any] | None = None,
+        imported_video_review: bool | None = None,
+        imported_batch_id: str | None = None,
     ) -> None:
+        self.imported_video_review = imported_video_review
+        self.imported_batch_id = imported_batch_id
         self._expected_manifest = expected_manifest
         self.video = video.resolve()
         self.settings = settings
@@ -1584,6 +1588,16 @@ class Pipeline:
         """Preview removals of quiet stationary holds around confirmed source actions."""
         return self._suggest_cuts(*self._cut_preview_inputs())
 
+    @_serialize_workdir_write
+    def save_cut_preview(self) -> dict[str, Any]:
+        """Checkpoint a review without changing any cut or narration."""
+        preview = self.suggest_cuts()
+        _require_cut_preview_revisions(preview, self._cut_preview_inputs()[-1])
+        manifest = read_job_manifest(self.workdir) or {}
+        manifest["studio_cut_preview"] = {"revision": _data_key(preview), "preview": preview}
+        atomic_write_json(self.manifest_path, manifest)
+        return {"ok": True}
+
     def _suggest_cuts(
         self, info: VideoInfo, scenes: list[Scene], cuts: CutList, segments: list[NarrationSegment],
         revisions: dict[str, str], *, forecast_timing: bool = True,
@@ -1845,6 +1859,23 @@ class Pipeline:
         for row in sorted(selected, key=lambda item: item["start"]):
             planned = _remove_preview_interval(planned, row["start"], row["end"])
         return planned, selected, round(cuts.edited_duration - planned.edited_duration, 3)
+
+    @_serialize_workdir_write
+    def revise_narration(self, before: dict[str, str], after: dict[str, str]) -> None:
+        """Check every approved revision under the script lock before publishing any of them."""
+        if self.script_path.is_symlink() or self.history_dir.is_symlink():
+            raise ValueError(t("error.studio_path_escape"))
+        data = _read_dict_json(self.script_path)
+        segments = _load_segments(data)
+        targets = {str(seg.id): seg for seg in segments if seg.enabled and not seg.audio_override}
+        if (before.keys() != after.keys() or not after or len(segments) != len(data.get("segments", []))
+                or any(key not in targets or targets[key].text != text for key, text in before.items())):
+            raise ValueError(t("studio_create.chat_stale"))
+        for key, text in after.items():
+            targets[key].text = text.strip()
+            targets[key].action_evidence = None
+        self._save_history_snapshot("revise_narration")
+        self._write_script_data(segments, data)
 
     @_serialize_workdir_write
     def tune(
@@ -3166,6 +3197,10 @@ class Pipeline:
                 **({"travel_arc": str(self.travel_arc_path)} if self.travel_arc_path.is_file() else {}),
             },
         }
+        if self.imported_video_review is not None and not existing:
+            data["studio_import"] = {"review_script": self.imported_video_review}
+            if self.imported_batch_id:
+                data["studio_import"]["batch_id"] = self.imported_batch_id
         pending_settings = set(existing.get("pending_settings_stages") or ()) | set(self._invalidated_settings_stages)
         if pending_settings := pending_settings - self.refreshed_stages:
             data["pending_settings_stages"] = [stage for stage in STAGE_ORDER if stage in pending_settings]

@@ -14,7 +14,7 @@ This document answers two questions:
 
 ## 0. Current status
 
-**Next architecture milestone (proposed):** preserve and verify the local narration workflow while migrating the CLI and Studio to a shared Python capability runtime. See [Capability runtime](CAPABILITY_RUNTIME.md) for the migration sequence and release gates. New production workflows follow this milestone; the runtime does not replace the video engine.
+The first priority is a complete first video in [Studio](DESKTOP_ARCHITECTURE.md). The CLI remains available for automation. Both clients use the [capability runtime](CAPABILITY_RUNTIME.md).
 
 Already working reliably:
 
@@ -58,6 +58,17 @@ Validated on two real clips:
 ## P0: Correctness and usability (next priority)
 
 If these are not solved, the more features we add, the more likely things break.
+
+### P0-11 Studio workflows and CLI coverage (in progress)
+
+Of 42 commands, one starts Studio and the other 41 have corresponding UI actions. Some advanced options still require the CLI. Start in AI Create and switch to Pro workspace for manual control with the same chat. See [coverage and interactions](DESKTOP_ARCHITECTURE.md#13-cli-and-studio-coverage).
+
+1. **Available workflows** include single import, optional review, local chat for narration, subtitles and volume, cancellation, resume, MP4 playback and saving. Analyze a folder video by video, filter summaries, produce selected items and reopen past batches. Keep Single and Batch drafts separate, search projects, select voices, create profiles from authorized recordings and recheck the environment.
+2. **Library selection and joining are available in Studio.** Both layouts support folder import, indexing local copies, duplicate grouping and filtering by quality and theme. Refine selections and production settings by chat, override picks and order, then preview groups and confirm separate outputs, continuous takes or one compilation. Next, benchmark large libraries, improve multi-turn accuracy and recovery guidance. Target eight independent completions among ten beginners and under one minute to start on a ready machine.
+3. **Phase three connects production and delivery.** Chat and Production tools share standalone analysis, writing, voiceover, captions, mix, render and QA in both layouts. Adjust captions, audio and output, design and manage voices, compare and approve cuts, and download credits, covers and post copy. Next, extend frame evidence and handoff options. Validate follow-up edits, voice models and output quality on real projects.
+4. **Phase four connects settings and advanced tools.** Workspace chat and manual panels share global settings, model selection, Ollama downloads, cache preview and cleanup, single and batch plans, public discovery and input validation. Projects can export translated SRTs. Next, verify interrupted downloads, more editor integrations and service lifecycle in the desktop shell.
+5. **Phase five adds follow-up edits, onboarding and recovery.** Refine previews before saving and return to each project's chat in the same tab. Tasks shows queued, paused and stopped work. Confirm several resumptions while preserving selection and narration review. YouTube captions exports separate SRTs. Visual analysis took about 17 min 50 s for a 17 s pendulum clip and 29 min 11 s for an 18.43 s welding clip. The pendulum required an imported script and the welding narration repeated a point. Improve draft recovery, writing and analysis time. Next, measure follow-up accuracy, queue responsiveness and interruption recovery across more footage and observe first-time creators working independently.
+6. **Explore creation without footage.** Evaluate optional text or image to video providers. Approve a sample shot before generating the set, then reuse joining, narration and QA. Generation is unavailable today. Training our own video model remains out of scope.
 
 ### P0-1 Rotation/portrait metadata (done)
 
@@ -172,7 +183,7 @@ Remaining for Windows/desktop:
 
 **Acceptance**: non-ASCII filenames and paths containing spaces can run through to `<source_stem>_narrated.mp4` on all three platforms. macOS passes today; Windows waits for P2-1.
 
-### P0-10 Code language and string externalization (must be done before the panel)
+### P0-10 Code language and string externalization
 
 See [LOCALIZATION.md](LOCALIZATION.md).
 
@@ -188,6 +199,10 @@ See [LOCALIZATION.md §4](LOCALIZATION.md) (split table / migration steps / bann
 ---
 
 ## P1: Quality improvements (determine whether the final cut looks good)
+
+### P1-8 macOS distribution
+
+Reuse Studio in a Tauri shell on Apple Silicon first. Verify a signed, notarized installer on a clean Mac, model size and storage disclosure, resumable setup, background jobs and project preservation on upgrade. Then integrate folder production, presets and model management before expanding to Windows.
 
 ### P1-1 TTS upgrade
 
@@ -278,27 +293,9 @@ See [Media catalog and selection](MEDIA_CATALOG_AND_SELECTION.md) for the three-
 - non-Apple TTS: Piper and Kokoro ONNX;
 - non-Apple VLM: cross-platform Ollama is enough, but needs testing.
 
-### P2-2 Graphical interface
+### P2-3 Additional distribution channels
 
-**Chosen approach: local service (`reachreel studio`) + browser panel**, later wrapped in a Tauri shell reusing the same frontend.
-The complete job model, event protocol, API contract, and v1 scope are in [DESKTOP_ARCHITECTURE.md](DESKTOP_ARCHITECTURE.md).
-Do not use Gradio/Streamlit, and do not build a timeline editor.
-
-- media import;
-- scene/keyframe preview;
-- script editing + re-voiceover;
-- subtitle editing;
-- BGM selection/preview;
-- one-click render;
-- job queue.
-
-### P2-3 Distribution
-
-- `pipx install reachreel`;
-- Homebrew formula;
-- macOS `.dmg` / menu bar app;
-- Docker (CPU/GPU);
-- model download manager (Kokoro/Whisper/Ollama).
+Evaluate pipx, Homebrew and Docker after the macOS package.
 
 ### P2-4 Extensions and trusted distribution
 
@@ -347,7 +344,7 @@ These would significantly increase complexity with little current payoff:
 ### v0.4 — Easy to use
 
 - Folder watching;
-- local web UI;
+- Studio project browsing;
 - project files;
 - model management;
 - initial cross-platform support.

@@ -2,207 +2,143 @@
 
 # 桌面版与多前端架构
 
-本文定义 ReachReel 从「命令行工具」走向「桌面面板 + CLI 双入口」的架构、契约和落地顺序。
+本文说明如何通过本机浏览器从导入原片到生成并检查 MP4，定义 Studio 的接口、进程边界和桌面分发计划。
 
-结论先放在前面：**面板不做成原生 GUI，而是把 ReachReel 变成一个本地服务（`reachreel studio`），面板是它的第一个客户端。**
-CLI、浏览器面板、未来的 Tauri 桌面壳、局域网里的 iPad，全部走同一套契约。
+相关文档：[能力运行时](CAPABILITY_RUNTIME.md) · [路线图](ROADMAP.md) · [用户指南](USER_GUIDE.md#open-studio)
 
-相关文档：[开发文档](DEVELOPMENT.md)、[路线图](ROADMAP.md)、[配置参考](CONFIGURATION.md)。
+## 1. 第一次制作
 
----
+启动一次 Studio 后，空工作区直接显示导入页。选择一个本机视频，可以调整成片语言或选择先审稿，单击主按钮开始制作。高级控制留在已有编辑面板。结果页区分已有成片和质检通过。
 
-## 1. 产品定位
+### 1.1 电脑端工作台
 
-### 1.1 终局形态
+Studio 面向本机电脑浏览器。横屏和竖屏描述素材方向。两种模式共用右侧的 ReachReel AI 面板。面板在导入时接收创作要求，制作时显示进度和检查结果，审稿和出片后支持对话。确认生成、重试和成片操作紧邻当前状态。有待确认的 AI 建议时，显示建议的操作，隐藏原有生成按钮。
 
-ReachReel 的重心在代码里已经很清楚：`workdir + manifest.json + 缓存复用 + 阶段命令 + QA 闸门`。
-这些指向的产品形态是**流水线/工厂**，不是剪辑软件。
+- **AI 创作**为默认模式，先展示预览和 AI 面板，生成旁白后再显示分段卡片。素材、历史项目、语言和配音按需展开。
+- **专业工作台**左侧可切换素材和微调。打开项目后，中间显示播放器，轻量时间轴横跨左栏和中间区域下方。两种模式都可将选中的旁白交给 AI 修改。
 
-| 方向 | 是否会走 | 理由 |
-|---|---|---|
-| 解说版时间线编辑器 | ❌ | 与剪映/CapCut/Descript 正面竞争，UI 投入无底洞 |
-| **本地批量解说工厂** | ✅ | 无人值守、可恢复、质量闸门、隐私不出机器 |
-| 本地渲染节点 + 局域网界面 | 拟议 | 桌面节点运行任务；开启访问后，同一网络中的另一台设备可以审片。 |
+原地切换模式，保留当前项目、事件流、选中段落、对话、待确认建议和表单草稿。切换时暂停播放，等播放器读到视频元数据后恢复播放位置。浏览器分别记住模式与素材布局。存储不可用时，选择只在当前页面生效。切换项目时隔离对话并丢弃未确认的建议，刷新页面会清空对话。
 
-**核心交互只有一件事：审文案 → 局部重跑。**
+导入时或在「AI 创作」中，展开素材区后可将其置于预览旁边或下方。自动布局在窗口较窄且素材为横屏时上下排列。导入之前用文件对象 URL 预览，切换文件时释放。入队后使用受鉴权的原片或成片地址。
 
-VLM 分析 18 个镜头要 20 分钟，改一行旁白只要 40 秒（复用 `scenes.json` 与 `vlm_cache.json`）。
-界面的价值在于把「改一句 → 只重跑 `tts → subtitles → mix → render → qa`」变成一次点击，而不是一个大大的「开始」按钮。
+### 1.2 文件夹与批量
 
-### 1.2 为什么必须走本地服务
+浏览器只枚举用户选择的文件夹，相对路径仅在本页用于区分文件。勾选的文件逐条导入，每条有独立项目并复用串行工作进程。可直接制作，或先逐条执行 `analyze` 对应的整体与分镜分析，停在写稿之前。批次结果按任务状态显示缩略图、时长、镜头数和前几个镜头的摘要。搜索只匹配文件名、当前相对路径和摘要，不调用模型。切换筛选条件会清空出片勾选。
 
-一句话：**算的机器和看的机器不需要是同一台。**
+同一批导入使用 `POST /api/jobs` 的可选参数 `batch`（32 位小写十六进制分组标识，禁止用作路径）和 `analysis=1`（只分析）。分组保存在每个项目的 `manifest.json` 的 `studio_import.batch_id`。历史批次从工作目录恢复，未导入文件和勾选状态只在当前标签页保留。对勾选结果向每个项目的 `/stages` 提交 `{"stages":"after_analysis"}`。服务端重新检查待执行阶段，只有首项为 `script` 时才继续，否则返回 409。保留原审稿设置。无须重新上传，也不会将多个项目自动拼接。
 
-单条任务 10–40 分钟、20–32 GB 内存、Apple Silicon + MLX。终局必然出现：
+#### 素材库与批量制作
 
-```text
-Mac mini（常驻渲染节点，插电放着）
-   ↑ 局域网
-iPad / 笔记本浏览器（在沙发上审文案、改一句、点重跑）
-```
+「批量」按原片逐条创建项目。「素材库」先在用户确认后导入，按浏览器分配的数字子目录区分同名文件。工作区的 `.catalog-<id>/source/` 保存本机副本，`index/catalog.json` 和缩略图由 `CatalogPipeline` 生成。`collection.json` 记录显示名称、扫描模式和最近一批项目。历史项目按各自的工作目录恢复。重新扫描读取已导入的副本，原文件夹增删后需要重新选择。
 
-原生 GUI 把「界面」和「算力」焊死在同一台机器、同一个进程、同一个会话里，永远到不了这个形态。
+两种布局共享会话和控件。模型只接收创作请求、对话、选择数量、索引状态及当前设置，返回受限的筛选和制作建议。手动调整与 AI 建议共用 `rank_candidates` 和 `continuous_takes`。按主题、技术缺陷、模型评级、方向、人声、人物和重复组筛选，单次最多选 500 条。自动分组按拍摄时间和共同主题识别连续镜头，其余素材单独输出。手选合剪按确认顺序拼接。预览时长取素材时长之和，实际切点按帧对齐。
 
-| 场景 | 原生 GUI | 本地服务 + Web |
-|---|---|---|
-| 渲染 30 分钟 | 窗口不能关，合盖即断 | 关页面无影响，服务端继续跑 |
-| 换设备 / 第二个人审稿 | 不行 | 浏览器打开即可 |
-| 多平台客户端 | 写 N 个界面 | 一套前端 |
-| 后续加 Tauri 壳 | — | 前端资产直接复用 |
-| 自动化（CI / 监视目录 / 定时） | 另做 | HTTP API 天然有 |
+扫描和准备素材由隔离队列执行。确认制作时服务端重新计算分组，核对索引版本、选片、设置和音色。每个输出创建一个独立项目。工作进程复核文件和内容标识，再复制单片或调用 `plan_assembly`、`assemble_sources`，记录来源及合剪时间映射后进入常规制作。失败项可单独重选或打开项目继续。原有文件夹不会被修改。
 
-原生 GUI 唯一的好处（系统集成、拖拽、通知、菜单栏）都能在 v2 用 Tauri 外壳补上，且不动前端。
+### 1.3 CLI 与 Studio 功能对照
 
----
+共 42 个可执行命令，含 28 个公开能力和 14 个本地命令。命令组本身不计数。「可用」表示可在界面完成该任务的常规操作。「部分」表示界面已支持主要任务中的一部分，仍有高级选项或交接方式仅在 CLI 提供。全部参数以 `reachreel 命令 --help` 为准。素材库工作流见[素材库与选片](MEDIA_CATALOG_AND_SELECTION.md)。
 
-## 2. 设计原则
+| 命令 | CLI 用途 | Studio | 范围 |
+|---|---|---|---|
+| `scan` | 建立目录索引，检查画质、重复片段，默认分析语义，--basic 只做技术扫描 | 部分 | 素材库可按文件夹或多选导入，快速检查画质与重复，或增加本机语义分析。保留本机副本 |
+| `pick` | 按主题、质量、横竖屏、语音和重复组筛选素材库 | 部分 | 支持主题、画质、方向、人声、人物、去重和数量，可对话或手选。未提供模型重排与选片文件交接 |
+| `batch-plan` | 预览 run 的选片与拼接计划 | 部分 | 素材库预览分组、顺序、时长和数量，未显示完整命令行执行计划 |
+| `run` | 目录扫描、去重选片、可选自动或手动拼接和制作 | 部分 | 支持逐条、连续镜头自动分组及指定顺序合剪。无旁白剪辑及精确切点仍用 CLI |
+| `plan` | 预览 make 的单条、续跑或批量计划 | 部分 | 单片、批量勾选和已有项目可预览执行与跳过步骤。外部选片 JSON 仍用 CLI。 |
+| `make` | 制作单片、续做项目、按文件夹或选片 JSON 逐条制作 | 部分 | 单片及逐条制作，未接入选片 JSON 和 CLI 批次报告 |
+| `analyze` | 单片或已有项目的整体与分镜分析，可附剪辑建议 | 部分 | 支持批量分析后暂停，也可单独分析并跳过缓存。自动检查源视频和整体特征。 |
+| `script` | 按画面和创作要求写稿或重写 | 部分 | 可补充要求后重写整篇，或用对话和微调修改单句。 |
+| `voiceover` | 合成旁白并安排时间 | 部分 | 可选本机音色档案、语速并单独配音，支持逐段试听。 |
+| `subtitle` | 按语音或段落时间生成字幕 | 部分 | 按语音或段落单独生成，支持改字幕、行长、边距和样式。 |
+| `translate-subtitles` | 导出译文 SRT | 可用 | 可单独导出，或用 YouTube 字幕分离生成多语种 SRT 和可开关原文字幕的 MP4。 |
+| `mix` | 混合旁白、环境音和背景音乐 | 部分 | 可单独混音，支持音量、旁白时衰减、淡入淡出和响度。 |
+| `render` | 按编码、尺寸和字幕设置渲染视频 | 部分 | 支持高度、帧率、画质和烧录或可开关的原文字幕。 |
+| `check-video` | 检查成片并生成质检报告 | 部分 | 可单独质检、将警告视为失败，查看当前报告和日志。 |
+| `status` | 检查产物、过期阶段和下一步 | 部分 | 项目状态、进度、检查和继续制作 |
+| `suggest-cuts` | 生成只读裁剪建议 | 部分 | 用对话或制作工具生成剪辑建议，核对时间范围和原因。 |
+| `evidence` | 导出镜头、建议切点或已渲染切点的证据帧 | 部分 | 可生成建议切点的前后对比视频，逐帧证据包仍用 CLI。 |
+| `edit` | 改旁白、声音、入点、保留或删除片段及应用裁剪建议 | 部分 | 支持分段微调、手动切分、选择并确认应用建议。 |
+| `import` | 导入脚本、字幕、音轨、裁剪或时间线 | 部分 | 支持上传多种编辑素材和预览变更 |
+| `undo` | 撤销编辑或导入，支持先预览 | 部分 | 提供撤销按钮 |
+| `voices` | 列出和试听内置音色，可保存试听音频 | 部分 | 支持音色选择和项目内试听 |
+| `voice-profile list` | 列出本机音色档案 | 部分 | 可在音色库和项目配音时查看档案。 |
+| `voice-profile create` | 用授权录音克隆或用文字设计音色 | 部分 | 可用授权录音建档或通过文字设计音色，支持语速和音调。 |
+| `voice-profile show` | 查看音色档案详情 | 部分 | 查看基本属性、设计描述并试听本机参考录音。 |
+| `voice-profile delete` | 确认后删除档案和参考录音 | 部分 | 手动输入名称确认，服务端复核目标，AI 无删除权限。 |
+| `export` | 导出剪辑工程交接包及媒体文件 | 部分 | 微调中的工程导出 |
+| `licenses` | 汇总背景音乐授权元数据 | 部分 | 生成、查看并下载项目的配乐授权清单。 |
+| `prepare-post` | 草拟发布标题、描述和封面帧 | 部分 | 本机生成标题、简介和封面，可修改后下载，不会对外发布。 |
+| `studio` | 启动本地工作台，可指定项目和浏览器 | 启动 | 启动后可用图形界面 |
+| `doctor` | 检查本地工具、模型和语音环境 | 部分 | 「环境」展示必需项、可选项和修复提示，可重查。临时参数覆盖仍用 CLI |
+| `config path` | 显示配置文件路径 | 可用 | 全局设置显示当前配置文件位置。 |
+| `config list` | 列出有效配置 | 可用 | 浏览本机设置，查看当前值和来源。 |
+| `config get` | 查看单项配置 | 可用 | 按名称或设置键搜索并查看生效值。 |
+| `config set` | 写入单项配置 | 部分 | 对话或手动填写，集中核对后保存。路径、服务地址与环境变量在面板只读。 |
+| `config unset` | 移除配置项 | 部分 | 移除可编辑项的文件覆盖，恢复默认。 |
+| `config init` | 创建初始配置 | 部分 | 缺少配置时创建初始文件，保留已有文件。 |
+| `config edit` | 用外部编辑器打开配置 | 部分 | 批量编辑设置草稿，macOS 可用文本编辑器打开绑定文件。 |
+| `cache info` | 查看缓存位置与用量 | 部分 | 按画面与配音显示可识别共享缓存的路径、数量和大小。 |
+| `cache clean` | 预览或确认清理缓存 | 部分 | 预览后确认清理，保留其他文件，目录内容变动时重新核对。 |
+| `inspect list` | 列出注册能力和命令路径 | 部分 | 按命令、编号、说明或标签搜索所有公开能力。 |
+| `inspect describe` | 查看能力元数据及参数定义 | 部分 | 查看能力说明、输入输出定义和示例。 |
+| `inspect validate` | 预检输入参数 | 可用 | 编辑示例 JSON 并运行公开能力预检，查看检查项和错误。 |
 
-1. **服务端是唯一入口。** CLI 与面板共享同一套 `Pipeline` / `JobRunner` 调用层，不各写一套逻辑。
-2. **磁盘即真相。** 任务状态来自 `manifest.json` 与 `events.jsonl`，不是内存里的对象。进程重启后扫描 `output/` 重建任务列表。
-3. **单 worker 串行队列。** MLX/Ollama 吃满内存，任务级并发只会 OOM。并发只发生在任务内部（`vision_workers`）。
-4. **本地引擎可替换。** MLX 是 arm64 上的一种加速后端；其他平台需要可兼容的本地后端。
-5. **制作留在桌面节点。** 未来的局域网审片须显式开启，只增加客户端连接，不改变推理或渲染位置。
-6. **阶段级动作必须一一对应。** `reachreel voiceover <workdir>` ≡ `POST /api/jobs/{id}/stages {"stages":["tts"]}`。
+### 1.4 按任务组织界面
 
----
+**目标是覆盖上表全部命令的用户任务。** 左侧决定做什么，顶部决定怎样操作。默认「AI 创作」突出预览、对话和当前需要确认的一步。「专业工作台」展开素材、微调与时间轴，保留同一份 AI 建议。状态和确认操作跟随当前任务显示，避免在底部重复放置第二组按钮。
 
-## 3. 总体架构
+**现有切换规则**
 
-```mermaid
-flowchart TB
-    subgraph clients["客户端（可多开/多端）"]
-        CLI["reachreel CLI<br/>直接调用库，不经 HTTP"]
-        WEB["浏览器面板<br/>Svelte/React 静态页"]
-        TAU["Tauri 桌面壳（v2）<br/>同一个前端资产"]
-        API["外部 HTTP 客户端<br/>脚本 / CI / Webhook（v3）"]
-    end
+- 「单片」和「批量」分别保留选片、创作要求、语言、音色和审稿设置。「项目」按文件名、项目编号或状态搜索。「音色」「环境」按需打开，关闭后回到当前任务。
+- 从打开的项目暂时切到导入页，再点「返回项目」，恢复播放位置、手动草稿和对话。切换到别的项目或提交新单片时，先处理未保存的编辑。未提交的草稿、文件引用和勾选只在当前页面保留。刷新后根据工作目录恢复已导入项目和历史批次。
 
-    subgraph server["本地服务 reachreel studio"]
-        FAST["FastAPI<br/>127.0.0.1 + token"]
-        SSE["SSE 事件流<br/>/api/jobs/{id}/events"]
-        JOBS["JobRunner<br/>SQLite 队列，单 worker"]
-    end
+**后续交互与验收**
 
-    subgraph core["核心库（现状）"]
-        PIPE["Pipeline<br/>probe→vlm→script→tts→subtitles→mix→render→qa"]
-        ENG["engines/<br/>VisionLLM / TextLLM / TTS / ASR"]
-        QA["qa.py 质量闸门"]
-    end
+| 用户任务 | 主要操作与完成条件 |
+|---|---|
+| 从目录挑片（基础已实现） | 用户授权目录后先建立索引。以缩略图、质量、主题、重复组呈现候选。说“去重后挑三条海边视频”，可手动替换候选，再选「分别制作 3 条」或「拼成 1 条」。执行前预览顺序、切点和输出数量。 |
+| 制作和修订 | 在项目中选择任意可执行阶段。显示所需输入、过期产物、预计重做范围和高级参数。支持预览与应用剪辑建议、查看证据帧、导入、撤销、取消和失败重试。 |
+| 配音和交付 | 音色可试听、设计、克隆、查看和确认删除。交付区汇集质检、工程包、音乐授权、封面和发布文案。明确区分生成本地草稿与对外发布。 |
+| 设置与维护 | 区分项目覆盖和本机默认值。提供配置初始化、查改与还原、打开配置、环境复查、缓存用量和清理预览。高级工具可查公开能力、参数和输入校验。桌面壳负责服务启停及打开指定项目。 |
 
-    subgraph disk["磁盘（真相）"]
-        WD["output/{job_id}/<br/>manifest.json · events.jsonl<br/>scenes.json · script.json · video_narrated.mp4"]
-    end
+AI 与手动控件共享操作预览。先确定作用范围（当前片段、项目、勾选项或整批），再展示变更、输出位置和数量。指代不清先追问。切换项目、变更选片或源版本变化后，旧预览失效，重新计算后才能确认。批量写入、覆盖、删除和清理必须显式确认。按项目或批次隔离对话。取消后保留已完成结果，重试只处理失败项。
 
-    WEB --> FAST
-    TAU --> FAST
-    API --> FAST
-    FAST --> JOBS
-    JOBS --> PIPE
-    PIPE --> ENG
-    PIPE --> QA
-    PIPE <--> WD
-    JOBS --> SSE
-    SSE --> WEB
-    CLI --> PIPE
-    JOBS -.恢复时扫描.-> WD
-```
+服务端按固定路由校验允许的动作、受管资源 ID 和类型化参数。模型不得提供任意命令、能力 ID 或路径。继续复用注册能力、应用服务和隔离队列。每项功能都要核对 CLI 的输入、默认值、预览、输出及错误恢复，验证两种布局。新增或移除命令时，自动测试将公开命令路径与两种语言的对照表逐项比较。该测试只检查清单，实际可用性仍需操作验证。
 
-**关键点**：CLI 不走 HTTP（离线、脚本、CI 都要能用），但和 `JobRunner` 调用同一个 `Pipeline`。
-两者唯一的差别是「谁负责排队」——CLI 自己就是队列。
+### 1.5 从文字或图片生成视频（规划）
 
-### 3.1 进程模型
+用户没有原片时，可从创作要求或参考图开始。先审分镜、时长和画幅，确认后试生成一个镜头，再决定生成剩余镜头。支持单镜重试与替换，生成素材可同实拍素材一起选片、合剪，或直接输出无旁白视频。需要解说时，把确认的素材从 `probe` 接入现有制作与质检流程。
 
-```text
-reachreel studio            # 一个 uvicorn 进程；默认只绑定 127.0.0.1
-  └── worker thread/coroutine
-        └── subprocess: python -m reachreel __run_job <job_id>
-              └── Pipeline（MLX / Ollama / FFmpeg）
-```
+由 `engines/` 提供可选生成适配器，`pipeline/` 管理镜头任务，通过显式注册的 `FeaturePlugin` 和隔离工作进程执行。对话只提出方案。生成前说明本机资源、预计耗时及可用性，远程服务还要列明将发送的数据与费用，取得授权后再提交。记录素材来源与使用权、参考输入标识、模型版本、提示词版本、参数和随机种子，用影响结果的输入生成缓存键。产物另存，不覆盖原片，不写入密钥。未配置生成模型时，原有本机工作流照常可用。
 
-**长任务必须跑在子进程里。** 原因：
+## 2. 职责划分
 
-- MLX/Ollama 可能出现内存尖峰或直接崩，不能拖死 UI 服务；
-- 「取消」= `SIGTERM` 到子进程树，干净利落；
-- 子进程的标准输出就是事件源，天然结构化、天然可重连。
+第一阶段复用已有 HTML、CSS 和 JavaScript。项目浏览功能扩大时评估逐步迁移到 React + TypeScript + Vite。CLI 继续直接调用能力。未来 Tauri 桌面壳复用同一界面，管理进程、系统选片、通知与安装。
 
-### 3.2 目录模型
+## 3. 执行流程
 
-```text
-output/
-  20251122_1430_snow_ski/      <- job_id（= workdir 名，已在 Pipeline 中生成）
-    manifest.json              真相关于「这条任务」的一切
-    events.jsonl               追加写的事件日志（SSE 可回放）
-    scenes.json  vlm_cache.json
-    script.json  timeline.json
-    tts/*.wav    narration.wav
-    subtitles.srt  subtitles.ass
-    bgm_loop.wav  mix.wav
-    video_narrated.mp4    qa.json    review.md
-```
+`浏览器 → 本机 HTTP 鉴权 → production 插件 → JobRunner → python -m reachreel.capabilities.worker → 阶段插件 → Pipeline`
 
-`job_id` 直接复用 `Pipeline.__init__` 现有的 `f"{video.stem}_{stamp}"` 规则，**不引入第二套 ID 体系**。
+每个 Studio 服务使用单个串行队列。推理、合成与渲染运行在可取消的进程组中。浏览器通过 SSE 获取事件，完成后重新读取任务详情。关闭标签页不影响服务，停止服务会停止子进程。
 
----
+## 4. 项目生命周期
 
-## 4. Job 模型
+### 4.1 存储
 
-### 4.1 字段
+工作目录是唯一依据。Studio 在指定工作区下创建私有目录，将原片副本写入 `source/`，探测成功后写入标准 `manifest.json`。不另建任务数据库。保留副本供后续编辑与重试。
 
-```python
-@dataclass
-class Job:
-    id: str                 # == workdir 名
-    workdir: Path
-    video_path: Path
-    title: str              # 默认 video.stem，可改
-    status: str             # queued|running|paused|done|failed|canceled
-    stage: str | None       # 当前阶段（STAGE_ORDER 中的一项）
-    stages: list[str]       # 本次计划执行的阶段（来自 --only / 审校重跑）
-    params: dict            # 请求参数快照（brief/style/voice/height/burn...）
-    pause_after: list[str]  # 例如 ["script"]：跑到该阶段后暂停等人工审校
-    created_at / started_at / finished_at
-    exit_code: int | None
-    error: str | None       # 失败原因（人话，不是 traceback）
-    qa_status: str | None   # pass|warn|fail
-    output_path: Path | None
-    elapsed_seconds: float
-```
+### 4.2 恢复
 
-### 4.2 状态机
-
-```mermaid
-stateDiagram-v2
-    [*] --> queued
-    queued --> running: worker 取到任务
-    queued --> canceled: 用户取消
-    running --> running: 阶段推进（stage 变化，状态不变）
-    running --> paused: 到达 pause_after
-    paused --> running: 用户确认/改文案后重跑
-    running --> done: 全部阶段成功（QA 通过或仅 warn）
-    running --> failed: 阶段异常 / QA fail(strict)
-    running --> canceled: 用户取消（SIGTERM 子进程）
-    failed --> running: 重试（resume，复用缓存）
-    done --> running: 局部重跑
-    canceled --> running: 重试
-```
-
-**恢复规则（重要）**：服务启动时执行
-
-```text
-对 output/*/ 每个 workdir：
-  有 manifest.json + 有 events.jsonl 结束标记  -> 按 manifest 推出 done/failed
-  有 manifest.json 但无结束标记                -> 标记 interrupted，附「可继续」动作
-  无 manifest.json（只有中间产物）              -> 标记 queued（可从缓存继续）
-```
-
-不要依赖「内存里有没有这个任务」判断，只依赖磁盘。
+导入任务在 Runner 接收入队后出现在 Studio。如果准备或入队失败，Studio 会清理本次新建的目录。排队和运行状态来自本地 Runner，阶段完成情况取自产物，最近执行结果取自 `events.jsonl`。项目列表只在 QA 报告仍有效时显示检查失败。先审稿会在写稿后结束本轮运行，用户确认后按待处理阶段继续。取消或中断保留已完成的阶段，重启 Studio 不会自动重跑。
 
 ### 4.3 阶段与产物（沿用现有定义）
 
 | 阶段 | 标签 | 产物 | 可否单独重跑 |
 |---|---|---|---|
-| `probe` | 读取视频 | `scenes.json` | ✅ |
-| `vlm` | 镜头检测 + 画面分析 | `vlm_cache.json` | ✅ |
+| `probe` | 读取视频 | `manifest.json` | ✅ |
+| `profile` | 全片分析 | `profile.json` | 由 `analyze` 执行 |
+| `vlm` | 镜头检测 + 画面分析 | `scenes.json`, `vlm_cache.json` | ✅ |
 | `script` | 写旁白 | `script.json` | ✅ |
 | `tts` | 配音 + 时间轴 | `timeline.json`, `narration.wav` | ✅ |
 | `subtitles` | 字幕 | `subtitles.srt`, `.ass` | ✅ |
@@ -210,19 +146,23 @@ stateDiagram-v2
 | `render` | 渲染成片 | `<source_stem>_narrated.mp4` | ✅ |
 | `qa` | 质量检查 | `qa.json` | ✅ |
 
-别名沿用 `STAGE_ALIASES`（`analyze→vlm`、`voiceover→tts`、`subtitle→subtitles`、`check-video→qa`、`scenes→probe`）。
+别名沿用 `STAGE_ALIASES`（`analyze→profile + vlm`、`voiceover→tts`、`subtitle→subtitles`、`check-video→qa`）。
 
 ---
 
 ## 5. 事件协议
 
-### 5.1 传输
+### 5.1 Studio 事件传输
 
-- 落盘：`{workdir}/events.jsonl`，一行一个 JSON，追加写，`seq` 单调递增。
-- 推送：`GET /api/jobs/{id}/events?since=<seq>`，`text/event-stream`，先回放 `seq > since` 的历史，再实时推送。
-- 客户端断线重连只需带 `since`，**不会丢日志、不会重复渲染进度条**。
+Studio 将带序号的事件写入 `{workdir}/events.jsonl`。SSE 接口 `GET /api/jobs/{id}/events?since=<seq>` 取 `since` 与 `Last-Event-ID` 中较大的有效游标，先回放此后的事件，再实时推送。每次重跑都有新的 `run_id`。客户端按 `seq` 去重，只显示当前运行与阶段的计数。中间进度可能合并，最终结果以 `stage_end` 和 `job_end` 为准。将任务详情的 `event_stream_id` 作为 `generation` 传入。收到没有序号的 `resync` 时重新加载任务和游标。使用 `active_run_id` 区分交错的运行。客户端原样传回日志标识。服务端通过已读尾部的定长范围采样识别截断后又迅速增长的日志。
 
-### 5.2 事件类型
+本地 Runner 空闲时，排队和启动事件带有 `active_run_id=null`。其他进程写入同一文件时，本地界面不会显示取消按钮。任务详情与心跳携带 `active_stage`，阶段开始事件无法写入时也能恢复显示。自动刷新更新未修改字段并保留草稿。保存成功后忽略此前发起的读取请求。播放器比较文件元数据生成的 `final_revision`，识别同一 URL 下的新成片。新任务加载成功前保留当前编辑器和事件流。拖动时间线上的其他片段时，草稿仍属于原片段。保存响应乱序时重读任务，并保留稍后发起的终态刷新。
+
+当前事件类型和 worker 协议见[能力运行时](CAPABILITY_RUNTIME.md#execution-governance)。Runner 发布阶段起止事件。worker 通过 `core/progress.py` 收集计数并经独立管道上报。编码百分比来自 FFmpeg 进度文件。
+
+### 5.2 桌面端扩展设想
+
+以下示例展示未来客户端可能新增的字段和事件。接入当前 Studio 时请遵循第 5.1 节。
 
 ```jsonc
 // 任务开始
@@ -254,76 +194,53 @@ stateDiagram-v2
 {"seq":21,"t":...,"type":"job_end","status":"failed","exit_code":1,"error":{"code":"llm_unreachable","params":{"url":"http://localhost:11434"},"message":"Cannot reach Ollama","hint":"Run `ollama serve`"}}
 ```
 
-### 5.3 实现方式（最小改动）
-
-`util.setup_logging()` 增加一个 `sink` 参数：
-
-```python
-def setup_logging(verbose: bool = False, sink: Callable[[dict], None] | None = None) -> None: ...
-```
-
-`pipeline._run_stages` 里在阶段边界发 `stage_start/stage_end`；各阶段在「每完成一个单位」处发 `progress`（VLM 每镜头、TTS 每段、渲染每秒）。
-**不改业务逻辑，只加埋点**；没传 `sink` 时行为与今天完全一致。
-
-`render` 阶段需要真实的 FFmpeg 进度：给 `-nostats -progress pipe:1` 并解析 `out_time_ms`（`render.py` 现有命令上加两个参数 + 一个回调）。
-
 ---
 
-## 6. HTTP API 契约
+## 6. 本机 HTTP 契约
 
-所有接口需带 `X-ReachReel-Token`（见 §10）。默认仅监听 `127.0.0.1`。
+采用同源请求和会话令牌。`GET /api/health` 公开，写操作携带 `X-ReachReel-Token`。浏览器以 `POST /api/jobs?filename=Trip.mp4&language=en&review=1` 发送已知长度的单个原始文件（1 字节至 8 GiB）。仅编码文件名。可选语言为 `zh`、`en`，省略则沿用配置。审稿默认 `0`。拒绝任意路径、JSON 选项和能力标识。分块写入项目并清理未完成的导入。成功返回 202，包含 `job_id`、`stages` 和 `events_url`。
 
-| 方法 | 路径 | 对应 CLI | 说明 |
-|---|---|---|---|
-| GET | `/api/health` | — | 版本、平台、是否忙、队列长度（免 token，仅本机） |
-| GET | `/api/doctor` | `doctor --json` | 引擎/依赖/模型可用性矩阵，面板渲染成检查清单 |
-| GET | `/api/engines` | — | 已注册引擎及 `available`（灰显不可用项） |
-| POST | `/api/jobs` | `make` | 新建任务并入队。body: `{video, brief, preset, settings, only, pause_after}` |
-| GET | `/api/jobs` | — | 列表，支持 `?status=&limit=` |
-| GET | `/api/jobs/{id}` | — | 详情：manifest 摘要 + 阶段状态 + QA |
-| GET | `/api/jobs/{id}/events` | `make --emit-events` | SSE，支持 `?since=` |
-| POST | `/api/jobs/{id}/cancel` | — | `SIGTERM` 子进程树 |
-| POST | `/api/jobs/{id}/retry` | `make <workdir>` | 从缓存继续，保留已知阶段 |
-| POST | `/api/jobs/{id}/stages` | `script/tts/subtitle/mix/render/qa` | `{stages:[...], force:false}`，**局部重跑的唯一入口** |
-| GET/PUT | `/api/jobs/{id}/script` | 手改 `script.json` | 审校页读写；PUT 后建议自动触发 `tts→…→qa` |
-| GET | `/api/jobs/{id}/preview/{name}` | — | 回放白名单产物。请求 `final.mp4` 时返回当前成片 |
-| POST | `/api/jobs/{id}/reveal` | — | 在访达/资源管理器里显示（`open -R` / `explorer /select,` / `xdg-open`） |
-| GET/PUT | `/api/settings` | `config.toml` | 面板设置；密钥单独走 Keychain，不回显明文 |
+音色档案使用固定接口 `GET /api/voice-profiles` 和 `POST /api/voice-profiles`。浏览器将获授权的录音解码为单声道 24 kHz、16 位 PCM，服务端只接受 5–18 秒的样本及受限参数。服务端用临时 WAV 调用创建能力，不允许覆盖。导入视频时 `X-ReachReel-Voice` 只接受档案名称。继续制作时从受信配置的数据目录解析档案。
 
-**约定**：
-- 任何写操作返回 `{job, events_url}`，前端据此订阅，不做乐观更新。
-- 错误统一 `{"error": {"code": "...", "params": {...}, "message": "当前语言渲染结果", "hint": "下一步怎么办"}}`；`code` 是已本地化契约，面板自行翻译。
-- 语言：服务端输出与客户端展示语言解耦，详见 [LOCALIZATION.md](LOCALIZATION.md)。
-- `/api/jobs` 的 `settings` 是**覆盖项**，与 CLI 参数同义（复用 `cli._overrides` 的字段表，避免两套参数名）。
+## 7. 审阅与继续
 
----
+通过 `GET /api/jobs`、`GET /api/jobs/{id}` 和第 5 节事件获取状态。用 `PATCH /api/jobs/{id}/segments/{seg_id}` 修改单段，向 `POST /api/jobs/{id}/stages` 发送 `{"stages":"pending"}` 从磁盘状态继续。任务还支持 `cancel` 和 `reveal` 两种 `POST` 操作。通过 `GET /api/jobs/{id}/preview/final.mp4` 播放当前成片。
 
-## 7. 局部重跑（审校循环）
+首次进入空工作区时，「选一段视频，先看旁白」勾选审稿再选文件。可以收起引导。顶部「新手指南」随时可打开，覆盖单片、批量、素材库和环境检查。
 
-这是产品的核心闭环，实现上完全依赖已有能力：
+任务中心在打开时每四秒刷新项目列表。当前阶段耗时、排队位置与取消状态取自串行工作进程，项目卡片从事件文件末尾最多读取 64 KiB，显示任务结果、执行阶段和停止范围。模型返回 `tasks` 只会打开筛选后的列表。用户可取消指定运行，或勾选异常项目并核对名称和停点。逐项向 `/stages` 提交 `stages=resume`、`run_id`、`revision`。服务端检查运行记录和项目版本，依磁盘进度排队，首个阶段启动前再次确认版本。只分析仍停在选片前，审稿仍停在配音前。可以改用段落对齐。缺失原片、无可靠记录、独立工具或已完成的项目不自动重试。任务中心不重放命令、文件路径或模型提供的参数。
 
-```text
-用户在审校页改第 7 段旁白
-  → PUT /api/jobs/{id}/script
-  → POST /api/jobs/{id}/stages {"stages":["tts","render","qa"]}
-      （服务端自动补齐依赖：tts 之后必须 subtitles、mix，然后才能 render）
-  → SSE 推 stage_start(tts) ... artifact(video_narrated.mp4) ... qa
-  → 面板只刷新第 7 段的时间与试听，不整页重载
-```
+### 7.1 对话调整
 
-**依赖补齐规则**（服务端做，别指望用户懂）：
+导入请求用百分号编码的 `X-ReachReel-Brief` 传递最多 500 字的创作要求，映射到 `video_context`，沿用项目的 `brief` 设置。项目空闲时即可对话，包括只完成分析、尚未写稿的项目。当前标签页为最多 12 个离开的项目保留各自最近 24 条消息，每次发送最近六条上下文记录。切换项目不恢复未保存的建议。清空当前对话不会删除其他项目的消息。刷新后仅恢复磁盘项目。
 
-| 用户请求 | 实际执行 |
-|---|---|
-| `script` | `script`（不动下游，让用户先看稿） |
-| `tts` | `tts → subtitles → mix → render`（+qa） |
-| `subtitles` | `subtitles → mix?（否）→ render` |
-| `render` | `render`（+qa） |
-| 任意 + `force=false` | 复用现有缓存，只重做受影响段 |
+追问时附带 `draft`。服务端复核原值、字段范围、可改旁白编号和设置的 `expected`，用核对后的草稿构建本轮输入，再将修改与保存值比较。追问可累积同类修改，模型失败或回答问题时保留建议。当前项目保留最多五版未保存的历史建议供回退。放弃建议会清除它的模型上下文。
 
-TTS 已按文本增量合成（`tts/*.wav` 以文本哈希命名），所以「只改一句」时只有那一段重新推理。
+「让 AI 改这段」将选中旁白的编号写入输入框，发送前用户可补充修改要求。切换面板保留手动草稿和对话。用户应用建议时，若相同字段仍有手动草稿，先引导用户保存并重新请求。
 
----
+只读建议能力从磁盘读取已启用且未替换录音的旁白和可编辑设置。它只向受信配置中的本机回环 Ollama 写稿模型发送文本与数值。服务端校验结构化结果，接受旁白编号和改写文本、有范围限制的字幕、音频与输出数值，或一个预定义的待确认操作。预览列出实际差异及预计重跑阶段。模型无权选择文件路径、能力或启动任务。
+
+用户确认后，旁白修改在锁内比对原文，生成一份撤销快照并原子写入。参数修改复用带 `_expected` 的设置接口。若发生冲突则重新读取项目并请求新建议。选择生成视频后，现有串行工作进程按磁盘状态继续制作。
+
+根据 `narration_status` 区分缺少画面证据和主动留白。在项目和任务中心标出未生成旁白，可选择重新写稿或继续制作无旁白版本。重写沿用 `script` 工具和原有证据检查。
+
+### 7.2 分阶段制作与交付
+
+两种布局中的「制作工具」和项目对话打开同一个确认窗口。调整数值或改写单句时先比较差异。执行任务时，模型可提出一个动作并预填创作要求、语速、音色档案名、字幕对齐方式、刷新分析或严格质检。用户核对后，`POST /api/jobs/{id}/tools` 验证项目版本和受限参数，工作进程启动前再次核对版本。常规工具每次排队一个操作。YouTube 字幕分离在确认后排入一组固定步骤，可选重新对齐原文、按目标语言逐个翻译、以 `selectable` 渲染并质检。后端只接受最多八个目标语言标签，使用同一串行队列。失败时停止后续步骤，已完成且原文匹配的 SRT 仍可下载。无上传操作。画面分析包含源视频检查和整体分析，写稿可按需更新分析。继续制作仍按待更新阶段运行。
+
+剪辑建议保存在 `manifest.json` 的 `studio_cut_preview`。对比或应用时提交建议编号和版本。服务端核对原片、镜头分析、剪辑与旁白，并重新计算选中建议。应用使用原有编辑与撤销机制。对比视频、封面和授权清单只从受管目录读取。发布准备生成本机草稿，下载前修改的标题和简介仅影响下载文本。
+
+文字设计通过 `POST /api/voice-profiles/design` 加入隔离队列，按任务编号查询或取消。音色详情只提供常用属性和参考音频。手动删除需重新输入档案名，服务端核对目标版本并将授权限定到这一次删除。模型没有删除操作。
+
+### 7.3 设置、计划与能力检查
+
+空工作区和两种项目布局均提供「设置与工具」。本机模型可选择设置、模型、缓存、计划或能力检查面板，并预填一个设置草稿。系统对话只发送请求、面板、当前键名及允许建议的键名。项目对话沿用 7.1 节的上下文。模型无法保存、清理、下载或执行待校验命令。
+
+- 配置文件由服务启动参数或平台默认位置决定。编辑沿用 CLI 的字段类型与枚举，显示配置来源。一次保存核对原文件版本，验证候选文件后原子替换。文件路径、模型服务地址和环境覆盖只读。macOS 可显式请求文本编辑器打开当前文件。已在队列中或正在制作时禁止在面板保存或清理。
+- 本机 Ollama 列出已安装模型与大小。用户单独确认后，串行工作进程可请求本机 Ollama 联网下载指定模型。安装与设为默认分开。语音与识别模型可配置标识，不通过 Ollama 管理其权重。
+- 共享缓存仅处理受信目录下符合命名规则的 `vlm/*.json` 与 `tts/*.wav`。清理确认绑定预览版本，排除链接和无关文件。保留项目目录内缓存。
+- 新素材逐个临时接收，验证视频头后调用 `reel.job.plan`。已有项目按受管 ID 解析。展示执行与跳过步骤、模型、缓存与输出参数。素材库合剪使用原有分组预览。
+- 能力检查从同一注册表提取公开描述、参数与示例，按命令名映射到 `executor.validate`。不提供任意模块执行或路径选择。字幕翻译使用固定阶段和目标语言标签，仅展示源字幕仍匹配的译文。
 
 ## 8. 本地引擎抽象
 
@@ -358,55 +275,19 @@ TTS 已按文本增量合成（`tts/*.wav` 以文本哈希命名），所以「�
 
 ### 8.6 doctor 输出
 
-```bash
-reachreel doctor --json
-```
-
-```json
-{"platform":{"os":"macos","arch":"arm64","py":"3.12.7"},
- "engines":{
-   "vlm":{"provider":"ollama","location":"local","ok":true,"detail":"qwen3-vl:8b-instruct 已就绪"},
-   "llm":{"provider":"ollama","location":"local","ok":true,"detail":"..."},
-   "tts":{"provider":"kokoro-mlx","location":"local","ok":true,"detail":"..."},
-   "asr":{"provider":"mlx-whisper","location":"local","ok":true,"detail":"..."}},
- "deps":{"ffmpeg":{"ok":true,"path":"/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg","libass":true},
-         "fonts":{"ok":true,"path":".../NotoSansSC-Subset.otf"}},
- "notes":["内存 16 GB：建议 vision_workers = 1"]}
-```
+当前「环境」通过 `/api/doctor` 获取 `ok`、`checks` 和 `paths`。界面按本次请求的语言显示诊断结果。即使 `ok=false` 也要展示检查明细，优先列出未满足的必需项。命令行可用 `reachreel doctor --format json` 查看。按引擎分组是后续展示方案。
 
 ---
 
-## 9. 跨平台必需修复（P0，先于面板）
+## 9. 跨平台验证
 
-面板之前必须先修完这 6 条，否则 Windows/Linux 连跑都跑不起来。
+验证子进程 UTF-8 输出、长路径和非 ASCII 文件名、随包 FFmpeg 和 FFprobe、字幕字体一致性、各平台推理依赖和进程组取消。用户配置与媒体独立于应用资源。分发前在每个支持的平台完整制作一条视频。
 
-| # | 位置 | 问题 | 修法 |
-|---|---|---|---|
-| 1 | `util.py:42` | `subprocess.run(text=True)` 用系统编码解码，Windows 上 FFmpeg 输出中文路径会 `UnicodeDecodeError` | 加 `encoding="utf-8", errors="replace"` |
-| 2 | `config.py:53` | `subtitle_font = "PingFang SC"` 仅 macOS；缺失时 libass 静默回退 → 字宽变化 → QA「字幕超框」误报 | 随包分发子集化思源黑体/Noto Sans SC，`subtitles` 滤镜加 `fontsdir=`，`FontName` 固定 |
-| 3 | `pyproject.toml` | MLX 依赖在 Windows/x86 上安装直接失败 | 拆 extras：`accel-mlx` / `cpu` / `gui`；`misaki[zh]` 留在主依赖 |
-| 4 | 依赖树 | `torch` 装了 580 MB 但代码零 import；Windows CUDA 版更夸张 | 构建时剔除，或 `--no-deps` 精确安装 |
-| 5 | 全局 | 路径依赖 CWD（`output/`、`inputs/bgm/`），`.app`/`.exe` 里必然失败 | 设置放 `platformdirs` 配置目录；素材放可见的 `data_root`，默认 `~/reach-workspace/reachreel` |
-| 6 | `util.py:94` | FFmpeg 探测硬编码 Homebrew 路径 | 增加「应用自带 `<resources>/bin/ffmpeg`」并优先；Windows 用 BtbN GPL 静态包，Linux 用 johnvansickle static |
+## 10. 本机访问
 
-其他平台细节：Windows 长路径（workdir 用短 ID，不展开中文名）、`vision_workers` 默认值按平台（Windows 显存回收慢，默认 1）、`say` 引擎标为 macOS-only。
+默认仅监听回环地址，预览仅限允许的产物，托管原片必须位于任务目录内。本期不提供局域网访问。
 
----
-
-## 10. 安全模型
-
-面板是本机工具，不是公网服务。硬性约束：
-
-1. **默认绑定 `127.0.0.1`**，端口随机或 8760 起。
-2. **启动时生成一次性 token**，写入 `~/.reachreel/token`（权限 0600），前端由 `studio --open` 通过 URL fragment 注入；所有 `/api/*` 校验 `X-ReachReel-Token`（`/api/health` 除外）。
-3. **不做 CORS**，静态资源与 API 同源；校验 `Origin`/`Host` 头，拒绝跨站请求（`Sec-Fetch-Site` 检查）。
-4. `/preview/{name}` 只提供工作目录内的白名单产物。固定的 `final.mp4` 预览路径通过任务清单找到当前成片。
-5. **远程访问的规划。** 要求用户主动开启并设置密码，并在设置页提示仅在局域网使用。文档中应说明需关闭端口映射。
-6. `POST /api/jobs` 的 `video` 只接受本机存在的路径；上传走单独的临时目录，不写入 `output/`。
-
----
-
-## 11. 打包与分发
+## 11. 桌面分发规划
 
 | 层 | 选型 |
 |---|---|
@@ -425,94 +306,8 @@ reachreel doctor --json
 
 ---
 
-## 12. v1 范围
+## 12. 落地与验收
 
-### 做
-
-| 页面 | 内容 |
-|---|---|
-| 新建 | 拖视频 / 粘贴路径 / 监视 `inbox/`；`brief`、预设（旅行/城市/产品/竖屏）、`dry-run` 预览将执行哪些阶段与复用情况 |
-| 队列 | 卡片列表：缩略图、时长、状态、阶段进度、ETA、磁盘占用；排序、暂停、取消、重试 |
-| 详情 | 阶段时间线（完成/复用/重跑）、实时日志、QA 报告（红黄绿，可跳到对应时间点） |
-| 审校 | 逐段旁白编辑、单段试听、单段重跑（→ `tts→render→qa`）、字幕行预览 |
-
-技术栈：后端 FastAPI + SQLite + SSE；前端 Svelte 或 React + Vite + Tailwind，纯静态托管（不要 Next.js/SSR）。
-估算：后端 800–1200 行，前端 1500–2500 行，**约 2 周**（事件与阶段命令已存在，写的是「搬运 + 展示」）。
-
-### 不做
-
-时间线编辑、多轨音频、转场特效、账号体系、App Store、Windows GPU、多机分布式、Gradio/Streamlit 式单页表单。
-
-**不要用 Gradio/Streamlit**：起得快，但会锁死在「单页表单」里，审校循环、队列、断线重连都做不了。
-
----
-
-## 13. 演进路线
-
-```text
-v1（约 2 周）  本地 Web 面板：单机、单队列、4 页面、审校循环；CLI 不变
-              验收：两条真实素材在浏览器里从头跑到成片，改一句只重跑 40 秒
-
-v2（约 1 个月）Tauri 壳（同一前端：双击即用、拖拽、通知、菜单栏常驻）
-              + 预设模板 + 批量（拖一个文件夹 = N 个 job）+ 引擎矩阵图形化
-              + P0 跨平台修复完成，Windows/Linux 能出片
-
-v3（约 3 个月）渲染节点模式：Mac mini 常驻，局域网多人访问；
-              项目经理审稿 + 剪辑只收成片；对外 HTTP API / Webhook
-```
-
-未来的局域网审片界面只扩展操作入口，计算和项目存储仍保留在桌面节点。
-
----
-
-## 14. 待决策
-
-| 事项 | 建议 | 状态 |
-|---|---|---|
-| Windows GPU（CUDA）是否进第一版 | 先验证本地 CPU 路径 | 待定 |
-| 面板功能是否 100% 对齐 CLI | 对齐（走同一 JSONL 协议） | 建议通过 |
-| 跨平台定义 | 「三平台体验一致」设计、「Win/Linux 能出片」验收 | 建议通过 |
-| v1 是否先手写一个极简 HTML 验证事件流 | 是，最多浪费两天，避免两周返工 | 建议通过 |
-
----
-
-## 15. 落地顺序
-
-**P0 · 正确性（不改架构，约 1 周）**
-1. `util.run` 编码
-2. `platformdirs` 路径
-3. 拆 extras、剔 `torch`
-4. 内置子集化字体 + `fontsdir`
-5. FFmpeg 探测加「自带优先」
-6. `doctor --json`
-7. 测试：非 ASCII 文件名、竖屏、路径含空格
-
-**P1 · 服务化（约 2 周）**
-8. `src/reachreel/events.py`：`EventSink` + `events.jsonl` + `pipeline._run_stages` 埋点
-9. `src/reachreel/jobs.py`：SQLite 任务表、单 worker 队列、启动扫描恢复
-10. `src/reachreel/server/app.py`：REST + SSE + token
-11. `src/reachreel/cli/main.py` 加 `studio`、`make --emit-events`
-12. 前端四页（先手写 200 行 HTML 验证，再上框架）
-
-**P2 · 本地引擎**
-13. 复用共享适配器接口，保留 MLX 作为现有默认实现
-14. 验证本地模型预设的 provider 选择和缓存标识
-15. `faster-whisper` ASR（收益最大：Win/Linux 立即可用）
-16. `kokoro-onnx` TTS
-
-**P3 · 打包（约 1 周）**
-17. Tauri 壳、平台构建脚本、签名公证；先验证发布安装包，再增加更新通道
-
----
-
-## 16. v1 验收标准
-
-- [ ] `reachreel studio --open` 一条命令打开面板，浏览器里能看到已有 `output/` 任务
-- [ ] 浏览器里新建任务 → 跑完 → 队列状态、ETA、日志、QA 全可见
-- [ ] 关掉浏览器 10 分钟再打开，进度与日志不丢（SSE 回放）
-- [ ] `Ctrl-C` / 取消 → 子进程被清理，不留孤儿 FFmpeg/Ollama 请求
-- [ ] 审校页改一段旁白 → 只重跑 `tts→render→qa`，耗时 < 1 分钟
-- [ ] 服务重启后，`interrupted` 任务可一键继续（复用缓存）
-- [ ] 所有 CLI 命令行为与今天完全一致（无 GUI 依赖、无 HTTP 依赖）
-- [ ] 面板为使用模型的阶段显示模型名称
-- [ ] 未装 Ollama / 缺模型 / 缺 FFmpeg 时，面板给出可点击的修复指引，而不是栈回溯
+1. **P0 Studio。** 验证空工作区、同名文件、无效视频、传输中断、单片完整制作、审稿、取消、重连、续跑与播放。保留 CLI 和现有编辑行为。
+2. **P0 首次使用。** 引导修复缺失的模型和依赖，根据[路线图目标](ROADMAP.md)开展新手测试。
+3. **P1 桌面。** 先验证签名的 macOS 安装包及进程生命周期，再扩大平台支持。后续扩展目录选片、预设和模型管理。不做多轨剪辑或远程托管。

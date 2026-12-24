@@ -6,25 +6,52 @@
 
 ### Added
 
+- Studio prepares separate YouTube SRTs, renders a selectable original track and runs QA in one confirmed job. Rewrite or import a script if no narration was generated.
+
+- Studio adds first-video guidance and a task center. Refine unsaved previews, revisit chats by project in one tab, inspect the queue and confirm recovery of selected stopped jobs.
+
+- Use Studio chat or manual tools to review global settings, select models, confirm Ollama downloads, inspect shared caches, preview execution plans and validate public command inputs. Export translated captions from project tools.
+
 - Export translated SRT files with `reachreel translate-subtitles` while keeping the original cue timings.
+
+- Ask Studio to run a single stage, adjust caption, audio and output settings, design and manage voices, compare and confirm cut suggestions, run QA or prepare local music credits and publishing drafts. Both desktop layouts share manual review controls.
+
+- Scan footage in Studio Library, group similar takes and select clips by chat or hand. Review the order before producing separate videos, joining continuous takes or making one compilation.
+- Switch between Single and Batch in Studio with separate import drafts on the current page. Search projects, open voice profiles and recheck local dependencies from the left rail.
+- Create a video in Studio from a single local file. Review narration before voiceover if desired, follow progress, continue interrupted work and play or save the finished MP4.
+- Describe the video at import and chat with a local model in Studio. Preview narration, subtitle and volume changes before saving or regenerating the MP4.
+- Preview sources and results on desktop, switch layouts, scan folders and queue selected videos in Studio. Create profiles from authorized recordings, select a narrator and fine-tune individual lines.
+- Analyze a folder of videos in Studio and pause before writing. Search summaries, produce selected projects and reopen imported batches.
 
 ### Changed
 
+- Studio opens in AI Create by default. Switch to Pro workspace for media, fine-tuning and the timeline. Both modes keep chat, progress and video actions together on the right and preserve drafts when switching.
 - Show full grouped command paths such as `voice-profile create` in `inspect list` and accept quoted paths in `inspect describe` and `inspect validate`. Remove unsupported root help hints and correct manual join options in examples.
+
 - Require confirmation to delete a local voice profile. Use `--yes` for scripts. Ambient auto-approval cannot authorize deletion.
-- Share business exit codes across the CLI and worker and correlate results by run ID.
+- Share business exit codes across the CLI and Studio worker. Correlate Studio operations and stage events by run ID, with optional diagnostics.
+- Show stage counts for the current Studio run and resume the event stream after a disconnect. Legacy workers still stream logs.
 
 ### Fixed
 
 - Name the target language in the translation prompts and reject detected language mismatches before replacing an exported SRT.
+- Keep Studio audio previews, file selections and export results with the correct project. Encode media links for names containing URL punctuation and allow sign-in when browser storage is blocked.
 - Keep the voice library and standalone video checks usable after a saved narrator is removed. Avoid repeating analysis for a storage path change and preserve damaged job manifests on join retries.
 - Keep imported subtitles and narration on resume, preserve the actual mix target when rendering alone and recheck the video when QA thresholds change.
-- Serialize job settings and standalone QA writes with the pipeline. Preserve zero margins, disabled options and mix loudness, and reject invalid settings.
-- Protect voice profile deletion and job metadata reads from symlink redirects.
+- Keep Studio drafts on the correct job and segment during drags, failed navigation and delayed saves. Recover after an event log is truncated and refilled. Preserve a voice profile that replaces the confirmed folder before removal.
+- Serialize Studio settings and standalone QA writes with the pipeline. Preserve zero margins, disabled options and mix loudness, and reject invalid settings without partial updates.
+- Replan explicit batch and Studio changes before reuse. Recover source metadata for the first check and preview. Hide inconsistent QA reports and rerun failed or strict warning checks when requested.
+- Preserve Studio drafts across saves, reject conflicting field updates and restore counters after a missed stage start. Stop voice profile deletion if the confirmed directory changes and preserve the business result if trace output is interrupted.
+- Honor cancellation before a worker starts, between stages and during shutdown. Protect job discovery, export and profile deletion from symlink redirects.
+- Reuse the event sequence during a run, recover incomplete log tails and serialize concurrent Studio writers. Keep slow clients and worker output bursts from blocking the next run.
 - Reject stale job writes and invalid quality settings. Keep the video reference when saving settings before the first manifest and preserve QA reports when job metadata is corrupt.
+- Wait for worker shutdown, combine pending analysis stages and recover Studio progress after concurrent event writes or journal replacement.
 - Require explicit consent for streamed voice profile deletion. Align approval exits, redact unknown capability names and report interrupted executions as exit 130.
-- Restore per-job settings on batch resume and replan explicit changes before reuse.
+- Restore per-job settings on batch resume. Show configured fields in Studio, keep drafts on reconnect and reload replaced previews.
 - Recover missing video references in partial jobs and repeat QA when the report and job summary disagree.
+- Allow cancellation and shutdown while another writer holds the event log. Isolate progress by run, align validation and cancellation exits, and preserve business results when output is interrupted.
+- Remove unfinished Studio imports when the runner rejects them and show QA failures in the project list only while the report is current.
+- Create private Studio event logs and reject job metadata symlinks that point outside their work directory.
 
 ## [0.11.0] - 2026-12-22
 
