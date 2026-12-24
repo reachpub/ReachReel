@@ -6,6 +6,8 @@
 
 ### Added
 
+- Studio shares a resizable sidebar between AI and Tasks. Collapse, maximize or restore sections while keeping the preview and drafts. Filter batch results in chat and confirm selections manually.
+
 - Studio follows scene keyframes during visual analysis, can pause and resume following, and recovers progress after a silent event stream.
 
 - Studio prepares separate YouTube SRTs, renders a selectable original track and runs QA in one confirmed job. Rewrite or import a script if no narration was generated.
@@ -35,6 +37,8 @@
 - Show stage counts for the current Studio run and resume the event stream after a disconnect. Legacy workers still stream logs.
 
 ### Fixed
+
+- Studio displays voice cloning and voice detail errors in their respective forms.
 
 - Name the target language in the translation prompts and reject detected language mismatches before replacing an exported SRT.
 - Keep Studio audio previews, file selections and export results with the correct project. Encode media links for names containing URL punctuation and allow sign-in when browser storage is blocked.

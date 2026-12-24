@@ -216,6 +216,64 @@ class StudioClientProgressTest(unittest.TestCase):
         completed = run(["node", "-e", script, STATIC_DIR / "app.js"], check=False, timeout=10)
         self.assertEqual(completed.returncode, 0, completed.stderr)
 
+    def test_task_rail_resizes_restores_and_refreshes_while_collapsed(self) -> None:
+        self.client(r"""
+const path = require("node:path");
+window.innerWidth = 1280;
+const prefs = new Map();
+global.localStorage = {getItem:key=>prefs.get(key) ?? null, setItem:(key,value)=>prefs.set(key,value)};
+const setup = el => Object.assign(el, {
+  setAttribute(k,v){this[k]=v;}, getAttribute(k){return this[k];}, contains(){return false;},
+  append(){}, replaceChildren(){}, value:"", hidden:false,
+});
+document.createElement=()=>setup(node());
+for (const id of ["rail-grip","rail-split","assistant-heading","tasks-open","task-panel","task-search",
+                  "task-filter","task-rows","batch-search"]) setup(get(id));
+for (const id of ["guided","right-rail"]) get(id).style.setProperty=()=>{};
+get("task-panel").hidden=true;
+const dir=path.dirname(process.argv[1]);
+require(path.join(dir,"rail.js"));
+require(path.join(dir,"tasks.js"));
+let poll;
+global.setTimeout=(f,ms)=>{if ([4000,20000].includes(ms)) poll=f; return 1;};
+const original=global.fetch;
+let failed=false;
+global.fetch=async(url,options)=>{
+  if(url!=="/api/jobs")return original(url,options);
+  if(failed)throw Error("offline");
+  return {ok:true,json:async()=>({jobs:[{id:"queued",runtime_state:"queued"}]})};
+};
+""", r"""
+  const rail=get("right-rail"), split=get("rail-split"), grip=get("rail-grip");
+  const press=(target,key)=>target.onkeydown({key,preventDefault(){}});
+  get("chat-input").value="draft";
+  assert.equal(rail.dataset.mode,"ai");
+  get("tasks-open").onclick();
+  assert.equal(rail.dataset.mode,"split");
+  press(split,"ArrowUp");
+  assert.equal(split["aria-valuenow"],"44");
+  get("task-size").onclick();
+  assert.equal(rail.dataset.mode,"tasks");
+  assert.equal(get("assistant-heading")["aria-expanded"],"false");
+  get("task-size").onclick();
+  assert.equal(split["aria-valuenow"],"44");
+  press(grip,"ArrowLeft");
+  assert.equal(prefs.get("reachreel.rail.width"),"400");
+  press(split,"End");
+  assert.equal(get("task-panel").hidden,true);
+  assert.equal(get("chat-input").value,"draft");
+  await new Promise(setImmediate);
+  failed=true;
+  await poll();
+  assert.match(get("task-summary").textContent,/rail_offline/);
+  failed=false;
+  await poll();
+  assert.doesNotMatch(get("task-summary").textContent,/rail_offline/);
+  assert.match(get("task-summary").textContent,/1/);
+  assert.equal(get("task-panel").hidden,true);
+  assert.equal(JSON.parse(prefs.get("reachreel.rail.split")).ratio,44);
+""")
+
     def test_live_scene_preview_and_silent_stream_resync_preserve_manual_choice(self) -> None:
         self.client(r'''
 let now = 100000;

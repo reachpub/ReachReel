@@ -83,7 +83,7 @@ jobs:
                   config_docs=true ;;
               esac
               case "$file" in
-                src/*|tests/*|scripts/*|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
+                src/*|tests/*|scripts/*|docs/*/DESKTOP_ARCHITECTURE.md|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
                   tests=true ;;
               esac
               case "$file" in

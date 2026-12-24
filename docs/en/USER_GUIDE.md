@@ -1509,7 +1509,11 @@ Chat requires local Ollama and the writing model. Before saving, try “Four pix
 
 In an empty workspace choose **Choose a video and review narration first**. Add a brief, generate narration and approve it when ready. Reopen **Quick start** at any time.
 
-1. Ask the project assistant “Show failed jobs” or open **Tasks**. Search by filename to see the current step, elapsed time and queue position. Choose **Open** to inspect a project. Select analyzed footage or approve a draft before continuing.
+**Resize the sidebar.** Select Tasks to check the queue alongside the preview. Click a heading to collapse or expand it. Use the icon at its right to maximize or restore. Drag the left edge for width or the horizontal divider for height. Double-click a divider to reset it, or focus it and use the arrow keys. The browser remembers your layout.
+
+**Select from batch results.** Ask “Select two videos with Niagara in the filename.” Check the count, choose **Select matches**, adjust the selection and confirm production. Only analyzed projects match by filename, current relative path or scene summary. Use Library for quality filters, duplicate detection or compilation.
+
+1. Ask the project assistant “Show failed jobs” or open **Tasks** in the right sidebar. Search by filename to see the current step, elapsed time and queue position. Choose **Open** to inspect a project. Select analyzed footage or approve a draft before continuing.
 2. Read the details of a failure. For model issues choose **Check setup**. If speech recognition fails, **Use segment timing** aligns captions with narration segments.
 3. Select stopped jobs and choose **Resume selected**. Check filenames and stopping points before confirming. Analysis-only jobs still stop before writing. Review jobs pause before voiceover. An error on one item leaves others queued. For a standalone tool, reopen its project and check the options before retrying.
 

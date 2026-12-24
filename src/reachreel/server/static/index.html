@@ -68,10 +68,6 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
         <span data-i18n="nav_projects"></span>
       </button>
-      <button id="tasks-open" type="button" aria-haspopup="dialog">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 6h11m-11 6h11m-11 6h11M3 5l2 2 3-4M3 12l2 2 3-4M3 19l2 2 3-4"/></svg>
-        <span data-i18n="tasks_nav"></span>
-      </button>
       <button id="voice-hub" type="button" aria-haspopup="dialog">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
         <span data-i18n="nav_voices"></span>
@@ -146,29 +142,6 @@
           <div id="cat-order"></div>
           <div id="cat-groups"></div>
         </section>
-      </section>
-      <section class="panel cat-assistant">
-        <h2 data-i18n="chat_title"></h2>
-        <div id="cat-dialogue" aria-live="polite"></div>
-        <button id="cat-example" class="suggestion" data-i18n="cat_example"></button>
-        <form id="cat-form">
-          <textarea id="cat-input" rows="3" maxlength="1000" required></textarea>
-          <button class="btn primary" id="cat-send" data-i18n="chat_send"></button>
-        </form>
-        <label><span data-i18n="cat_method"></span><select id="cat-mode" class="select">
-          <option value="separate" data-i18n="cat_separate"></option>
-          <option value="auto" data-i18n="cat_auto"></option>
-          <option value="join" data-i18n="cat_join"></option>
-        </select></label>
-        <details id="cat-direction">
-          <summary data-i18n="cat_brief"></summary>
-          <textarea id="cat-brief" rows="2" maxlength="500"></textarea>
-          <select id="cat-voice" class="select"></select>
-        </details>
-        <label><input id="cat-review" type="checkbox"><span data-i18n="review_first"></span></label>
-        <strong id="cat-total" role="status"></strong>
-        <button class="btn primary" id="cat-produce" disabled data-i18n="cat_confirm"></button>
-        <button class="btn danger" id="cat-stop" hidden data-i18n="cat_cancel"></button>
       </section>
       <dialog class="utility-dialog panel" id="cat-player">
         <video id="cat-video" controls playsinline></video>
@@ -593,133 +566,199 @@
         </div>
       </section>
 
-      <section id="assistant-pane" class="panel" aria-labelledby="assistant-heading">
+    </div>
+    <div id="rail-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="right-rail"></div>
+    <aside id="right-rail">
+      <section class="panel" id="ai-dock">
         <div class="panel-heading">
-          <h2 id="assistant-heading"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 1Q19 5 15 6Q19 7 19 11Q20 7 23 6Q20 5 19 1Z"/></svg><span data-i18n="chat_title"></span></h2>
+          <button type="button" id="assistant-heading" aria-expanded="true" aria-controls="assistant-pane catalog-ai"><span class="fold" aria-hidden="true">›</span><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 1Q19 5 15 6Q19 7 19 11Q20 7 23 6Q20 5 19 1Z"/></svg><span data-i18n="chat_title"></span></button>
           <button id="chat-clear" type="button" class="btn ghost" data-i18n="chat_clear"></button>
+          <button type="button" id="ai-size" class="rail-size"></button>
         </div>
-        <section id="import-pane" class="controls-pane" aria-labelledby="setup-heading">
-          <div id="guide-welcome" hidden>
-            <div class="panel-heading">
-              <strong data-i18n="guide_first"></strong>
-              <button class="btn ghost compact" id="guide-dismiss" data-i18n="guide_hide"></button>
+        <section id="assistant-pane" class="panel" aria-labelledby="assistant-heading">
+          <section id="import-pane" class="controls-pane" aria-labelledby="setup-heading">
+            <div id="import-scroll">
+              <div id="guide-welcome" hidden>
+                <div class="panel-heading">
+                  <strong data-i18n="guide_first"></strong>
+                  <button class="btn ghost compact" id="guide-dismiss" data-i18n="guide_hide"></button>
+                </div>
+                <button class="btn" id="guide-pick" data-i18n="guide_pick"></button>
+                <p data-i18n="guide_follow"></p>
+              </div>
+              <div class="welcome" id="brief-welcome">
+                <h2 id="setup-heading" data-i18n="brief_label"></h2>
+                <p data-i18n="brief_tip"></p>
+                <div id="brief-prompts">
+                  <button class="suggestion" data-i18n="brief_travel"></button>
+                  <button class="suggestion" data-i18n="brief_story"></button>
+                  <button class="suggestion" data-i18n="brief_simple"></button>
+                </div>
+              </div>
+              <div id="start-status">
+                <div class="status-copy">
+                  <h2 id="import-status" role="status"></h2>
+                  <p id="batch-guidance" hidden></p>
+                  <p id="batch-tip" data-i18n="batch_tip" hidden></p>
+                  <p id="copy-note" data-i18n="local_copy"></p>
+                  <p id="import-error" role="alert" hidden></p>
+                </div>
+                <div id="batch-progress" hidden>
+                  <span id="batch-status" role="status"></span>
+                  <button id="stop-batch" type="button" class="btn" data-i18n="stop_batch"></button>
+                </div>
+              </div>
+              <div id="batch-next" hidden>
+                <p data-i18n="analyzed_tip"></p>
+                <button id="produce-analyzed" class="btn primary" disabled></button>
+              </div>
+              <fieldset id="brief-options">
+                  <details id="creation-options">
+                    <summary data-i18n="voice_options"></summary>
+                    <div class="guide-options">
+                      <label><span data-i18n="content_lang"></span>
+                        <select id="video-lang" class="select">
+                          <option value="" data-i18n="use_default"></option>
+                          <option value="zh" data-i18n="zh_option"></option>
+                          <option value="en" data-i18n="en_option"></option>
+                        </select>
+                      </label>
+                    </div>
+                    <div class="profile-row">
+                      <label><span data-i18n="narrator"></span>
+                        <select id="voice-profile" class="select"><option value="" data-i18n="default_voice"></option></select>
+                      </label>
+                      <button type="button" id="clone-btn" class="btn" data-i18n="clone_voice"></button>
+                    </div>
+                    <p id="profiles-error" hidden data-i18n="profiles_error"></p>
+                  </details>
+                  <label class="review-choice"><input id="review-first" type="checkbox" /><span data-i18n="review_first"></span></label>
+              </fieldset>
             </div>
-            <button class="btn" id="guide-pick" data-i18n="guide_pick"></button>
-            <p data-i18n="guide_follow"></p>
-          </div>
-          <div class="welcome" id="brief-welcome">
-            <h2 id="setup-heading" data-i18n="brief_label"></h2>
-            <p data-i18n="brief_tip"></p>
-            <div id="brief-prompts">
-              <button class="suggestion" data-i18n="brief_travel"></button>
-              <button class="suggestion" data-i18n="brief_story"></button>
-              <button class="suggestion" data-i18n="brief_simple"></button>
-            </div>
-          </div>
-          <div id="start-status">
+            <form id="batch-chat" hidden>
+              <p id="batch-answer" role="status"></p>
+              <div class="composer">
+                <textarea rows="2" required maxlength="1000" id="batch-input"></textarea>
+                <button class="btn primary" id="batch-send" data-i18n="chat_send"></button>
+              </div>
+            </form>
+            <form id="import-form">
+              <fieldset id="import-fields">
+                <textarea id="video-brief" maxlength="500" rows="2" aria-labelledby="setup-heading"></textarea>
+                <button type="button" id="analyze-btn" class="btn" hidden disabled></button>
+                <button id="generate-btn" class="btn primary" disabled data-i18n="make_video"></button>
+              </fieldset>
+            </form>
+          </section>
+          <div id="project-pane">
             <div class="status-copy">
-              <h2 id="import-status" role="status"></h2>
-              <p id="batch-guidance" hidden></p>
-              <p id="batch-tip" data-i18n="batch_tip" hidden></p>
-              <p id="copy-note" data-i18n="local_copy"></p>
-              <p id="import-error" role="alert" hidden></p>
+                <h2 id="project-title" aria-live="polite"></h2>
+                <p id="project-note"></p>
+                <progress id="project-progress" hidden></progress>
+                <div id="project-step" role="status"></div>
+                <p id="output-path" hidden></p>
+                <details id="project-details" hidden>
+                  <summary data-i18n="details"></summary>
+                  <pre id="project-error"></pre>
+                </details>
             </div>
-            <div id="batch-progress" hidden>
-              <span id="batch-status" role="status"></span>
-              <button id="stop-batch" type="button" class="btn" data-i18n="stop_batch"></button>
+            <div class="guide-actions">
+              <button class="btn" id="import-empty" data-i18n="task_import" hidden></button>
+              <button class="btn" id="rewrite-empty" data-i18n="task_rewrite" hidden></button>
+              <button class="btn" id="recover-task" data-i18n="task_recover" hidden></button>
+              <button id="cancel-btn" class="btn danger hidden" data-i18n="btn_cancel">Cancel</button>
+              <button class="btn" id="report-btn" data-i18n="check_report" hidden></button>
+              <button class="btn" id="locate-btn" data-i18n="show_output" hidden></button>
+              <a class="btn primary" id="download-video" data-i18n="save_copy" hidden></a>
+              <button class="btn primary" id="continue-btn" data-i18n="continue_job" hidden></button>
             </div>
           </div>
-          <div id="batch-next" hidden>
-            <p data-i18n="analyzed_tip"></p>
-            <button id="produce-analyzed" class="btn primary" disabled></button>
-          </div>
-          <form id="import-form">
-            <fieldset id="import-fields">
-              <details id="creation-options">
-                <summary data-i18n="voice_options"></summary>
-                <div class="guide-options">
-                  <label><span data-i18n="content_lang"></span>
-                    <select id="video-lang" class="select">
-                      <option value="" data-i18n="use_default"></option>
-                      <option value="zh" data-i18n="zh_option"></option>
-                      <option value="en" data-i18n="en_option"></option>
-                    </select>
-                  </label>
-                </div>
-                <div class="profile-row">
-                  <label><span data-i18n="narrator"></span>
-                    <select id="voice-profile" class="select"><option value="" data-i18n="default_voice"></option></select>
-                  </label>
-                  <button type="button" id="clone-btn" class="btn" data-i18n="clone_voice"></button>
-                </div>
-                <p id="profiles-error" hidden data-i18n="profiles_error"></p>
-              </details>
-              <label class="review-choice"><input id="review-first" type="checkbox" /><span data-i18n="review_first"></span></label>
-              <textarea id="video-brief" maxlength="500" rows="4" aria-labelledby="setup-heading"></textarea>
-              <button type="button" id="analyze-btn" class="btn" hidden disabled></button>
-              <button id="generate-btn" class="btn primary" disabled data-i18n="make_video"></button>
-            </fieldset>
-          </form>
-        </section>
-        <div id="project-pane">
-          <div class="status-copy">
-              <h2 id="project-title" aria-live="polite"></h2>
-              <p id="project-note"></p>
-              <progress id="project-progress" hidden></progress>
-              <div id="project-step" role="status"></div>
-              <p id="output-path" hidden></p>
-              <details id="project-details" hidden>
-                <summary data-i18n="details"></summary>
-                <pre id="project-error"></pre>
-              </details>
-          </div>
-          <div class="guide-actions">
-            <button class="btn" id="import-empty" data-i18n="task_import" hidden></button>
-            <button class="btn" id="rewrite-empty" data-i18n="task_rewrite" hidden></button>
-            <button class="btn" id="recover-task" data-i18n="task_recover" hidden></button>
-            <button id="cancel-btn" class="btn danger hidden" data-i18n="btn_cancel">Cancel</button>
-            <button class="btn" id="report-btn" data-i18n="check_report" hidden></button>
-            <button class="btn" id="locate-btn" data-i18n="show_output" hidden></button>
-            <a class="btn primary" id="download-video" data-i18n="save_copy" hidden></a>
-            <button class="btn primary" id="continue-btn" data-i18n="continue_job" hidden></button>
-          </div>
-        </div>
-        <p id="chat-pending" data-i18n="chat_pending" hidden></p>
-        <section id="chat-panel" hidden>
+          <section id="chat-panel" hidden>
 
-          <div id="chat-scroll">
-            <p id="saved-brief" hidden></p>
-            <p id="chat-hint" data-i18n="chat_hint"></p>
-            <div id="chat-history" role="log" aria-live="polite"></div>
-            <div id="chat-proposal" hidden>
-              <div class="panel-heading">
-                <strong id="chat-version"></strong>
-                <button class="btn ghost compact" id="chat-back" data-i18n="draft_back" hidden></button>
+            <div id="chat-scroll">
+              <p id="chat-pending" data-i18n="chat_pending" hidden></p>
+              <p id="saved-brief" hidden></p>
+              <p id="chat-hint" data-i18n="chat_hint"></p>
+              <div id="chat-history" role="log" aria-live="polite"></div>
+              <div id="chat-proposal" hidden>
+                <div class="panel-heading">
+                  <strong id="chat-version"></strong>
+                  <button class="btn ghost compact" id="chat-back" data-i18n="draft_back" hidden></button>
+                </div>
+                <div id="chat-diff"></div>
+                <p id="chat-stages"></p>
+                <div class="guide-actions">
+                  <button class="btn ghost" id="chat-discard" data-i18n="chat_discard"></button>
+                  <button class="btn" id="chat-save" data-i18n="chat_apply"></button>
+                  <button class="btn primary" id="chat-render" data-i18n="chat_render"></button>
+                </div>
               </div>
-              <div id="chat-diff"></div>
-              <p id="chat-stages"></p>
-              <div class="guide-actions">
-                <button class="btn ghost" id="chat-discard" data-i18n="chat_discard"></button>
-                <button class="btn" id="chat-save" data-i18n="chat_apply"></button>
-                <button class="btn primary" id="chat-render" data-i18n="chat_render"></button>
+              <div id="chat-prompts">
+                <button class="btn" data-i18n="chat_shorter"></button>
+                <button class="btn" data-i18n="chat_larger"></button>
+                <button class="btn" data-i18n="chat_quiet"></button>
+                <button class="btn" data-i18n="tool_prompt_cuts"></button>
+                <button class="btn" data-i18n="tool_prompt_post"></button>
               </div>
             </div>
-            <div id="chat-prompts">
-              <button class="btn" data-i18n="chat_shorter"></button>
-              <button class="btn" data-i18n="chat_larger"></button>
-              <button class="btn" data-i18n="chat_quiet"></button>
-              <button class="btn" data-i18n="tool_prompt_cuts"></button>
-              <button class="btn" data-i18n="tool_prompt_post"></button>
-            </div>
+            <form id="chat-form">
+              <textarea rows="2" required maxlength="1000" id="chat-input"></textarea>
+              <button class="btn primary" id="chat-send" data-i18n="chat_send"></button>
+            </form>
+            <div id="chat-info" role="status"></div>
+          </section>
+        </section>
+        <section class="panel cat-assistant" id="catalog-ai">
+          <div id="catalog-scroll">
+            <div id="cat-dialogue" aria-live="polite"></div>
+            <button id="cat-example" class="suggestion" data-i18n="cat_example"></button>
+            <label><span data-i18n="cat_method"></span><select id="cat-mode" class="select">
+              <option value="separate" data-i18n="cat_separate"></option>
+              <option value="auto" data-i18n="cat_auto"></option>
+              <option value="join" data-i18n="cat_join"></option>
+            </select></label>
+            <details id="cat-direction">
+              <summary data-i18n="cat_brief"></summary>
+              <textarea id="cat-brief" rows="2" maxlength="500"></textarea>
+              <select id="cat-voice" class="select"></select>
+            </details>
+            <label><input id="cat-review" type="checkbox"><span data-i18n="review_first"></span></label>
+            <strong id="cat-total" role="status"></strong>
+            <button class="btn primary" id="cat-produce" disabled data-i18n="cat_confirm"></button>
+            <button class="btn danger" id="cat-stop" hidden data-i18n="cat_cancel"></button>
           </div>
-          <form id="chat-form">
-            <textarea rows="2" required maxlength="1000" id="chat-input"></textarea>
-            <button class="btn primary" id="chat-send" data-i18n="chat_send"></button>
+          <form id="cat-form">
+            <textarea id="cat-input" rows="3" maxlength="1000" required></textarea>
+            <button class="btn primary" id="cat-send" data-i18n="chat_send"></button>
           </form>
-          <div id="chat-info" role="status"></div>
         </section>
       </section>
-    </div>
+      <div id="rail-split" role="separator" tabindex="0" aria-orientation="horizontal" aria-controls="ai-dock task-dock"></div>
+      <section class="panel" id="task-dock">
+        <div class="panel-heading">
+          <button type="button" id="tasks-open" aria-controls="task-panel" aria-expanded="false">
+            <span class="fold" aria-hidden="true">›</span><strong data-i18n="tasks_nav"></strong>
+            <span id="task-summary" role="status"></span>
+          </button>
+          <button type="button" id="task-size" class="rail-size"></button>
+        </div>
+        <div id="task-panel" hidden>
+          <div id="task-filter"></div>
+          <div class="task-bar">
+            <input type="search" id="task-search" />
+            <button class="btn" id="task-refresh" data-i18n="refresh_projects"></button>
+            <button class="btn" id="task-check" data-i18n="task_check"></button>
+          </div>
+          <div id="task-rows"></div>
+          <div id="task-actions" class="task-bar">
+            <label><input type="checkbox" id="task-all" /><span data-i18n="task_select"></span></label>
+            <label id="task-timing" hidden><input type="checkbox" id="task-segments" /><span data-i18n="task_segments"></span></label>
+            <button class="btn primary" id="task-retry" disabled></button>
+          </div>
+          <p id="task-status" role="status"></p>
+        </div>
+      </section>
+    </aside>
   </main>
   <button hidden id="reveal-btn" class="btn ghost" data-i18n="btn_reveal">Reveal</button>
   <dialog id="start-guide" class="guide-card utility-dialog" aria-labelledby="guide-title">
@@ -738,25 +777,6 @@
       <button class="btn" id="guide-library" data-i18n="cat_nav"></button>
       <button class="btn" id="guide-check" data-i18n="task_check"></button>
     </div>
-  </dialog>
-  <dialog id="tasks-dialog" class="guide-card utility-dialog" aria-labelledby="tasks-title">
-    <div class="panel-heading">
-      <h2 id="tasks-title" data-i18n="tool_tasks"></h2>
-      <button class="btn" id="tasks-close" data-i18n="dialog_close"></button>
-    </div>
-    <div id="task-filter"></div>
-    <div class="task-bar">
-      <input type="search" id="task-search" />
-      <button class="btn" id="task-refresh" data-i18n="refresh_projects"></button>
-      <button class="btn" id="task-check" data-i18n="task_check"></button>
-    </div>
-    <div id="task-rows"></div>
-    <div class="task-bar">
-      <label><input type="checkbox" id="task-all" /><span data-i18n="task_select"></span></label>
-      <label id="task-timing" hidden><input type="checkbox" id="task-segments" /><span data-i18n="task_segments"></span></label>
-      <button class="btn primary" id="task-retry" disabled></button>
-    </div>
-    <p id="task-status" role="status"></p>
   </dialog>
   <dialog id="doctor-dialog" class="guide-card utility-dialog" aria-labelledby="doctor-title">
     <div class="panel-heading">
@@ -863,7 +883,7 @@
       <label><span data-i18n="voice_delete_help"></span><input type="text" autocomplete="off" id="voice-confirm"></label>
       <button id="voice-delete" class="btn danger" disabled data-i18n="voice_delete"></button>
     </details>
-    <p id="voice-error" role="alert"></p>
+    <p id="voice-details-error" role="alert"></p>
   </dialog>
   <dialog id="profiles-dialog" class="guide-card utility-dialog" aria-labelledby="profiles-title">
     <div class="panel-heading">
@@ -908,6 +928,7 @@
   <script src="/static/catalog.js"></script>
   <script src="/static/system.js"></script>
   <script src="/static/tools.js"></script>
+  <script src="/static/rail.js"></script>
   <script src="/static/tasks.js"></script>
   <script src="/static/app.js"></script>
 </body>

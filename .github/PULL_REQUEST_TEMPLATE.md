@@ -7,6 +7,7 @@
 - [ ] New feature plugin (`capabilities/features/<name>/`)
 - [ ] Engine / strategy provider (`engines/` or `media/`)
 - [ ] Pipeline / runtime refactor
+- [ ] Studio interface or workflow
 - [ ] Bug fix
 - [ ] Documentation / tooling
 
@@ -28,3 +29,13 @@
 - [ ] New capability schemas use `extra="forbid"`, avoid reserved Kit CLI names and `*_file` output paths, and lazy-import heavy ML/media modules
 - [ ] Bilingual docs (`docs/en/` & `docs/zh-CN/`), locales (`en.toml` & `zh-CN.toml`), and changelogs (`CHANGELOG.md` & `CHANGELOG.zh-CN.md`) updated in sync where applicable
 - [ ] No secrets, credentials, or repo-relative data paths introduced
+
+## Studio UI review (when applicable)
+
+<!-- Follow docs/en/DESKTOP_ARCHITECTURE.md §1.6. Record actual evidence or explain omissions. -->
+
+- Primary region, target scope and return path
+- AI and manual paths, preview, confirmation and stale proposal handling
+- Queue, failure recovery and retained work
+- Any new navigation or blocking surface, rationale, dismissal and focus restoration
+- Layout test results and browser evidence for both modes, languages and relevant window sizes

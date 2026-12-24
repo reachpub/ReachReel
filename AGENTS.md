@@ -125,6 +125,12 @@ See `docs/en/CAPABILITY_RUNTIME.md` for the full specification. AI harnesses and
 - **Local data is not repo data.** BGM, work directories, and renders live in `data_root` (`~/reach-workspace/reachreel`), outside the checkout. Resolve every path through `core/paths.py`; never add a repository-relative default such as `output/` or `inputs/`.
 - **No timeline editor.** Do not add multi-track editing, transitions, or a full NLE. Keep the product focused on the handoff between existing tools and publishing.
 
+## Studio layout and interactions
+
+- Before changing Studio UI, read [Desktop architecture §1.6](docs/en/DESKTOP_ARCHITECTURE.md#studio-ui-rules). Use that section for placement, feedback, confirmation and acceptance decisions.
+- Identify a primary region, target scope, AI and manual entry points, write boundary and recovery path. Reuse the shared sidebar and existing actions. Document exceptions in both translations and the PR.
+- Run `.venv/bin/python -m unittest tests.unit.test_studio_layout tests.unit.test_studio_progress tests.unit.test_studio_creation` and record browser evidence for affected flows. Static checks cannot establish usability.
+
 ## Code rules
 
 - Python 3.11+, `from __future__ import annotations`.

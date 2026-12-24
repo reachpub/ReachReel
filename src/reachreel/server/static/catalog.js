@@ -1,5 +1,5 @@
 /* Library drafts stay in this page. The saved index and projects live on disk. */
-window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNavigation, openProject, refresh}) {
+window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNavigation, openProject, refresh, scanStatus}) {
   const el = name => $("cat-" + name);
   const fields = ["theme","preset","quality","orientation","speech","no_people","dedup","limit","mode","basic","review","brief"];
   const filters = fields.slice(0, 8);
@@ -51,6 +51,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     el("produce").disabled = true;
   }
   function render() {
+    scanStatus?.(uploading ? "importing" : working && scanPending ? "cat_scanning" : "");
     const blocked = busy || working;
     const dirty = revision && lastFilters !== filterKey();
     el("name").textContent = name ? name + " · " + text("cat_count",items.length || files.length) : tr("cat_add");
@@ -62,7 +63,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
     el("pick").classList.toggle("primary", Boolean(dirty));
     el("clear").disabled = blocked || !selected.length;
     el("send").textContent = tr("chat_send");
-    el("input").disabled = blocked;
+    el("input").disabled = busy;
     el("produce").disabled = Boolean(blocked || !receipt || !selected.length || dirty);
     el("send").disabled = blocked;
     el("stop").hidden = !working && !uploading;
@@ -259,6 +260,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
       jobs = result.jobs;
       showJobs();
       const scanning = active(result.scan.status);
+      scanPending = scanning || scanPending;
       working = scanning || jobs.some(job => active(job.status));
       if (scanning) notice(tr("cat_scanning"));
       if (!scanning && result.indexed && !revision) {

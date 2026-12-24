@@ -338,7 +338,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
   $("voice-details-close").onclick = () => view.close();
   view.onclose = () => { audio.pause(); audio.removeAttribute("src"); };
   async function details(name) {
-    const url = voices + encodeURIComponent(name), input = $("voice-confirm"), error = $("voice-error");
+    const url = voices + encodeURIComponent(name), input = $("voice-confirm"), error = $("voice-details-error");
     $("voice-details-title").textContent = name;
     $("voice-data").textContent = input.value = error.textContent = "";
     $("voice-danger").open = false;

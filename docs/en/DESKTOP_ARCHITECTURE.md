@@ -23,6 +23,14 @@ Switch modes in place. Keep the current project, event stream, selected line, ch
 
 During import or in AI Create, the layout selector positions the open media browser beside or below the monitor. Auto stacks these for landscape footage in narrower windows. Preview local files with object URLs and release them on replacement. Use authenticated project media URLs after import.
 
+#### Right sidebar and tasks
+
+Single, Batch, Library and Pro share the same sidebar. Initially ReachReel AI uses the available height above a task summary. Select Tasks to split the sidebar. Collapse a section by selecting its heading. Maximizing one section leaves the other heading accessible. Restore returns to the last split. Opening Tasks preserves playback, drafts, filters and the current project. Only Open navigates to a project.
+
+Drag the left edge for width or the horizontal divider for height. Store the preferred width in pixels, clamped to the window, and store the split as a ratio. Persist only layout preferences. Fall back to page-local state when storage is unavailable. The sections scroll independently. While production runs, users can draft a request and send it once editing is available.
+
+Batch results reuse `reel.internal.catalog_chat` for keywords and counts. Match analyzed jobs by filename, relative path or scene summary. Confirm selection, adjust manually and confirm production separately. Use Library for advanced filters, deduplication and compilation. Ignore late replies after switching batches. Model output cannot queue a run directly.
+
 ### 1.2 Folders and batches
 
 The browser enumerates only the folder the user selects. Relative paths distinguish files within this tab. Each selected source becomes an independent project in the serial worker queue. Users can produce immediately or run the profile and scene analysis behind `analyze` for each video and stop before writing. Results show status, thumbnail, duration, scene count and summaries of the first few scenes. Search matches names, current relative paths and summaries locally. Changing the filter clears production selections.
@@ -113,6 +121,55 @@ Fixed server routes validate allowed actions, managed resource IDs and typed inp
 Creators without footage can start from a brief or reference image. Review the storyboard, duration and aspect ratio, approve one sample shot, then decide whether to generate the rest. Retry and replace individual shots. Select and join generated and filmed assets together or produce a video without narration. For narrated work, feed approved footage through the existing pipeline from `probe` through QA.
 
 Use an optional adapter in `engines/`, shot management in `pipeline/`, an explicitly registered `FeaturePlugin` and isolated workers. Chat proposes the plan. Show local requirements, availability and time estimates before generation. Disclose outgoing data and fees and obtain consent before using a remote provider. Track provenance, rights, reference identities, model and prompt versions, parameters and seed. Key caches by all result-changing inputs. Save new assets separately, preserve originals and keep credentials out of artifacts. Existing local workflows remain available without a generation provider.
+
+<a id="studio-ui-rules"></a>
+
+### 1.6 Layout and interaction rules
+
+Apply this section to every new or redesigned Studio feature. Section 1.1 describes shipped behavior and §1.3 tracks coverage. Migrate existing dialogs as listed below. Changes to the workspace layout must update both translations of this section, relevant tests and acceptance evidence together.
+
+#### Choose a location
+
+Identify the user action and its target first. Give each action one primary home. AI, keyboard shortcuts and menus can reach the same action and must share parameters, previews, validation and confirmation.
+
+| Region | Contents | Boundary |
+|---|---|---|
+| Top bar | Current project, return, AI Create or Pro mode, global actions | Keep individual stage actions inside the project |
+| Left navigation | Workspace switching | Justify a new destination with an independent object, complete workflow and return path. A new command alone is insufficient |
+| Left panel | Folders, media, projects, filters and adjustments to the selected object | Project edits affect only that project. Defaults belong in Settings |
+| Center | Import, player, keyframes, batch results, media comparison and output inspection | Global task changes must preserve content, project and focus |
+| Below content | Shot-specific storyboard, narration, captions and lightweight timeline | Collapse when empty. Do not duplicate global status or production actions here |
+| Upper right | ReachReel AI, current target, conversation, proposed changes and confirmation | Show beginners one clear next step. Keep the same draft in Pro |
+| Lower right | Global task summary, queue, progress, exceptions, cancellation and recovery | Refresh while collapsed. Only explicit project navigation changes the creative target |
+
+**Example.** A Japanese caption export belongs in project delivery. Choose the language in caption settings, inspect captions in the center, propose the same plan in AI, monitor export in Tasks and download the result from delivery. For future image-to-video work, preview one shot per §1.5, confirm the set and reuse Tasks.
+
+#### Actions and feedback
+
+| Situation | Required behavior |
+|---|---|
+| Inspect, search, audition or expand | Respond in place. Preserve project data and playback in other projects. Do not start production |
+| Reversible edits | Show a draft or diff with apply and undo or discard. Highlight one primary action per decision |
+| Batch operations | Show selection count, scope, output count and destination. Distinguish separate outputs from compilation. Empty selection never means all. Allow changes before confirmation |
+| Consequential actions | Explicitly confirm overwrite, deletion, cleanup, loss of unsaved edits, external transmission, charges and large runs. Show affected objects, recoverability and cost. Prefer inline confirmation. Block only if proceeding safely requires a decision first |
+| Waiting and execution | Show queue state, stage and real counts. Omit percentages for unknown totals. Prevent duplicate submissions while keeping unrelated actions available. Show reconnection and reconcile by project, run and revision |
+| Failure, interruption and completion | Keep errors at the action site with cause, retained work and next step. Retry only eligible failures. Success notices may be transient. Keep results reachable in their home. Distinguish rendered, QA passed and published |
+
+Both AI and manual actions must identify the segment, current project, selection or entire batch. Clarify ambiguity. Reject stale confirmations and late replies when source, selection or revision changes. Enter sends chat, Shift+Enter inserts a newline and input method composition must finish before sending. Background completion must preserve focus, input and collapsed sections.
+
+#### Sizing and accessibility
+
+- Design for desktop windows. Portrait footage changes preview fitting only. Collapse secondary explanations, wrap toolbars and scroll sections independently to keep primary actions and input accessible.
+- Default sidebar width is 30% of the window, capped at 460 px. Drag from 312 px to 46% of window width, capped at 660 px. AI starts maximized. The first split is 54 to 46. Resizing the split affects only sidebar height allocation. Maximizing retains the other heading. Restore the last ratio and double-click either divider to reset it.
+- Reuse existing buttons, form controls, status colors and spacing. Give icon buttons localized names and hints. Pair status colors with text. Show keyboard focus, support arrow keys on dividers and return focus to the trigger after closing a menu or dialog. Associate errors with their inputs and keep DOM IDs unique.
+
+#### Exceptions and acceptance
+
+Allow `auth-modal` when authentication blocks access. P1 moves `cat-player`, `project-tools`, `design-dialog`, `voice-details`, `profiles-dialog` and `voice-dialog` into preview, project or voice workspaces. P2 moves `start-guide`, `doctor-dialog` and `system-dialog` into inline onboarding and Settings. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
+
+Record ownership, AI and manual paths, confirmation conditions, recovery and results in the PR. Cover English and Chinese, AI and Pro, and applicable single and batch paths. Check long filenames, empty lists, running, failed and completed states at 1100×700 and 1440×900. During playback expand, resize, maximize and restore. Verify playhead, drafts, selection and keyboard focus. Explain omissions.
+
+`tests/unit/test_studio_layout.py` checks static structure, duplicate IDs, sidebar controls and modal exceptions. `test_studio_progress.py` and `test_studio_creation.py` cover split and batch behavior. Verify dynamic dialogs, browser confirmations, visual occlusion and actual playback continuity in a browser.
 
 ## 2. Boundaries
 
@@ -210,7 +267,7 @@ Use `GET /api/jobs`, `GET /api/jobs/{id}` and §5 events. Edit one line with `PA
 
 In an empty workspace the first-video shortcut enables narration review before opening the file picker. It can be dismissed. Quick start remains available for single videos, batches, the library and setup checks.
 
-While open, Tasks refreshes the project list every four seconds. Elapsed stage time, queue position and cancellation state come from the serial runner. Cards read at most the last 64 KiB of the journal for outcome, stage and stopping point. The model's `tasks` action only opens a filtered list. Users may cancel a specific run or confirm selected stopped projects by name and stopping point. Submit `stages=resume`, `run_id` and `revision` to each project's `/stages`. Check the run and revision, plan from disk and check the revision again before the first stage starts. Preserve analysis-only and narration review stops. Segment timing is optional. Missing sources, ambiguous records, standalone tools and finished projects are excluded from automatic retry. Tasks never replays commands, paths or model-provided arguments.
+Tasks refreshes the project list every four seconds while expanded, active or reconnecting, and every twenty seconds when collapsed and idle. Batch results share these snapshots. Current project events still arrive over SSE. Elapsed stage time, queue position and cancellation state come from the serial runner. Cards read at most the last 64 KiB of the journal for outcome, stage and stopping point. The model's `tasks` action only opens a filtered list. Users may cancel a specific run or confirm selected stopped projects by name and stopping point. Submit `stages=resume`, `run_id` and `revision` to each project's `/stages`. Check the run and revision, plan from disk and check the revision again before the first stage starts. Preserve analysis-only and narration review stops. Segment timing is optional. Missing sources, ambiguous records, standalone tools and finished projects are excluded from automatic retry. Tasks never replays commands, paths or model-provided arguments.
 
 ### 7.1 Conversational editing
 

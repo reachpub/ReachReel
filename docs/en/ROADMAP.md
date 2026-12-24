@@ -70,6 +70,14 @@ Of 42 commands, one starts Studio and the other 41 have corresponding UI actions
 5. **Phase five adds follow-up edits, onboarding and recovery.** Refine previews before saving and return to each project's chat in the same tab. Tasks shows queued, paused and stopped work. Confirm several resumptions while preserving selection and narration review. YouTube captions exports separate SRTs. Visual analysis took about 17 min 50 s for a 17 s pendulum clip and 29 min 11 s for an 18.43 s welding clip. The pendulum required an imported script and the welding narration repeated a point. Improve draft recovery, writing and analysis time. Next, measure follow-up accuracy, queue responsiveness and interruption recovery across more footage and observe first-time creators working independently.
 6. **Explore creation without footage.** Evaluate optional text or image to video providers. Approve a sample shot before generating the set, then reuse joining, narration and QA. Generation is unavailable today. Training our own video model remains out of scope.
 
+**Workspace layout**
+
+Apply the [layout and interaction rules](DESKTOP_ARCHITECTURE.md#studio-ui-rules) to new features. Review new destinations, modal exceptions and acceptance evidence with the code.
+
+- **P0 implemented.** Single, Batch, Library and Pro share a right sidebar. Resize, collapse, maximize and restore AI and Tasks. Task summaries refresh when collapsed. Expanding Tasks preserves the preview. Select batch candidates by keyword and count in chat, then confirm production.
+- **P1.** Move stage controls, captions, mixing and QA into project adjustments. Refine library selection, compilation and the voice workspace.
+- **P2.** Consolidate global settings, models, cache and diagnostics. Improve inline onboarding and notifications while keeping confirmation for consequential actions.
+
 ### P0-1 Rotation/portrait metadata (done)
 
 - `probe_video` records `coded_width`/`coded_height` plus the swapped display `width`/`height`; `manifest.json` carries both.

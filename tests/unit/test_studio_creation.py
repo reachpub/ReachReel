@@ -323,6 +323,11 @@ global.fetch = async (path, opts) => {
                scene_summary:jobs.length ? "River" : "Forest"});
     return {ok:true,json:async()=>({ok:true,job_id:id})};
   }
+  if (path === "/api/catalogs/chat") {
+    assert.equal(JSON.parse(opts.body).message, "Select one river clip");
+    return {ok:true,json:async()=>({action:"pick",controls:{theme:"river",limit:1,mode:"separate",
+      dedup:false,quality:"all",orientation:"any",speech:"any",preset:"all"}})};
+  }
   if (path.endsWith("/stages")) {
     assert.equal(JSON.parse(opts.body).stages,"after_analysis");
     revived.push(path);
@@ -340,6 +345,18 @@ global.fetch = async (path, opts) => {
   assert.equal(jobs.length,2);
   assert.equal(jobs[0].batch_id,jobs[1].batch_id);
   assert.equal(get("batch-results").hidden,false);
+  assert.equal(get("batch-chat").hidden,false);
+  let apply;
+  get("batch-answer").append=(_,button)=>{apply=button;};
+  get("batch-input").value="Select one river clip";
+  await get("batch-chat").submit({preventDefault(){}});
+  assert.equal(get("produce-analyzed").disabled,true);
+  assert.equal(revived.length,0);
+  apply.remove=()=>{};
+  apply.onclick();
+  assert.equal(get("batch-search").value,"river");
+  assert.equal(get("produce-analyzed").disabled,false);
+  assert.equal(revived.length,0);
   get("batch-search").value="river";
   get("batch-search").input();
   get("select-analyzed").change({target:{checked:true}});

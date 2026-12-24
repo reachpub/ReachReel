@@ -208,6 +208,8 @@
     if ($("seg-voice").options?.length) $("seg-voice").options[0].textContent = tr("segment_default");
     $("chat-input").placeholder = tr("chat_example");
     $("chat-input").ariaLabel = tr("chat_title");
+    $("batch-input").ariaLabel = $("batch-input").placeholder = tr("batch_ai_hint");
+    taskCenter?.update();
     $("lang-btn").textContent = state.lang === "zh-CN" ? "EN" : "中文";
   }
 
@@ -339,6 +341,7 @@
         renderImport();
       }
       renderJobSelector(jobsRes.pinned_job);
+      taskCenter?.start();
       if (state.jobs.length > 0) {
         const preferred =
           jobsRes.pinned_job && state.jobs.some((j) => j.id === jobsRes.pinned_job)
@@ -671,6 +674,7 @@
     }
 
     renderLibrary();
+    taskCenter?.update();
     renderScript();
     renderStatusPills();
     renderPlayer();
@@ -1374,7 +1378,10 @@
           showToast(tr(ev.status === "done" ? "job_finished" : ev.status));
         }
       }
-      if (ev.type === "job_start" || ev.type === "job_queued") renderLibrary();
+      if (["job_start","job_queued","job_end"].includes(ev.type)) {
+        renderLibrary();
+        taskCenter?.refresh();
+      }
       if (ev.type !== "log") renderStatusPills();
       if (ev.type === "job_start" || ev.type === "job_queued") projectTools?.update(true);
     };
@@ -1453,7 +1460,8 @@
   let batchId = "";
   let showResults = false;
   let stopping = false;
-  let batchTimer;
+  let batchThinking = false;
+  let batchHistory = [];
   let localPreview = null;
   let monitorKey = "";
 
@@ -1657,6 +1665,7 @@
     $("batch-pane").hidden = !batchMode;
     $("desk").dataset.results = "false";
     $("batch-views").hidden = $("batch-next").hidden = $("analyze-btn").hidden = $("batch-results").hidden = true;
+    $("batch-chat").hidden = true;
     $("brief-welcome").hidden = $("import-form").hidden = false;
     $("batch-guidance").hidden = true;
     $("batch-tip").hidden = !batchMode;
@@ -1682,7 +1691,7 @@
     $("choose-label").textContent = tr(file ? "replace" : "choose");
     $("generate-btn").textContent = tr(importing ? "importing" : $("review-first").checked ? "make_script" : "make_video");
     $("generate-btn").disabled = !file || importing;
-    $("import-fields").disabled = importing;
+    $("brief-options").disabled = $("import-fields").disabled = importing;
     $("change-file").disabled = $("drop-video").disabled = importing;
     $("job-select").disabled = importing;
     if (batchMode && $("studio").dataset.view === "start") renderBatch();
@@ -1730,7 +1739,8 @@
       throw new Error(I18N[state.lang][key] || result.error?.message || tr("interrupted"));
     }
     if (preview) return result;
-    state.jobs.unshift({id: result.job_id, video: {path: file.name}});
+    state.jobs.unshift({id: result.job_id, runtime_state:"queued", video: {path: file.name}});
+    taskCenter?.update();
     renderJobSelector();
     return result.job_id;
   }
@@ -1778,6 +1788,7 @@
       importing = false;
       renderImport();
       if (batchMode) refreshQueue();
+      else taskCenter?.refresh();
     }
   }
 
@@ -1786,6 +1797,7 @@
     if (importing || !state.importOptions) return;
     const {extensions, max_bytes} = state.importOptions;
     $("batch-search").value = "";
+    resetBatchChat();
     batchId = crypto.randomUUID().replaceAll("-", "");
     showResults = false;
     batch = Array.from(files).filter(file => {
@@ -1890,12 +1902,14 @@
     $("batch-preview").setAttribute?.("aria-pressed", String(!report));
     $("batch-report").setAttribute?.("aria-pressed", String(report));
     $("brief-welcome").hidden = $("import-form").hidden = !!finishedImport;
+    $("batch-chat").hidden = !finishedImport;
+    $("batch-send").disabled = importing || batchThinking;
     $("batch-count").hidden = finishedImport;
     $("batch-tip").hidden = !!finishedImport;
     $("batch-next").hidden = true;
     if (!report) return;
     $("project-video").pause?.();
-    const matches = jobs.filter(matchesBatchSearch);
+    const matches = jobs.filter(item => matchesBatchSearch(item));
     const analyzed = matches.filter(item => item.status === "analyzed");
     const picked = analyzed.filter(item => item.produce);
     const active = jobs.filter(item => ["queued", "working"].includes(item.status)).length;
@@ -1964,8 +1978,7 @@
     list.scrollTop = scroll;
   }
 
-  function matchesBatchSearch(item) {
-    const query = ($("batch-search").value || "").trim().toLowerCase();
+  function matchesBatchSearch(item, query = ($("batch-search").value || "").trim().toLowerCase()) {
     return !query || [item.name, item.file?.webkitRelativePath, item.card?.scene_summary]
       .some(text => text?.toLowerCase().includes(query));
   }
@@ -2000,37 +2013,97 @@
     }
   }
 
-  async function refreshQueue() {
-    clearTimeout(batchTimer);
+  function syncBatch(jobs) {
     if (importing || !batchMode || $("studio").dataset.view !== "start" || !batch.some(i => i.id)) return;
-    const current = batch;
-    let active = false;
+    const cards = new Map(jobs.map(card => [card.id, card]));
+    let changed = false;
+    for (const item of batch) {
+      const card = cards.get(item.id);
+      if (!card) continue;
+      const status = jobStatus(card);
+      if (item.status !== status || !item.card || item.card.scene_summary !== card.scene_summary) changed = true;
+      item.card = card;
+      item.status = status;
+      if (item.status !== "analyzed") item.produce = false;
+    }
+    if (changed) renderBatch();
+  }
+
+  async function refreshQueue() {
+    if (importing || !batchMode || !batch.some(i => i.id)) return;
+    if (taskCenter) return taskCenter.refresh();
+    const {jobs} = await api("/api/jobs");
+    state.jobs = jobs;
+    syncBatch(jobs);
+  }
+
+  function resetBatchChat() {
+    batchHistory = [];
+    batchThinking = false;
+    $("batch-input").value = $("batch-answer").textContent = "";
+  }
+
+  async function askBatch(event) {
+    event.preventDefault();
+    const input = $("batch-input"), message = input.value.trim(), reply = $("batch-answer");
+    if (importing || batchThinking || !message) return;
+    const current = batch, history = batchHistory;
+    batchThinking = $("batch-send").disabled = true;
+    reply.textContent = tr("chat_thinking");
     try {
-      const {jobs} = await api("/api/jobs");
-      if (batch !== current || importing || !batchMode || $("studio").dataset.view !== "start") return;
-      state.jobs = jobs;
-      renderJobSelector();
-      const cards = new Map(jobs.map(card => [card.id, card]));
-      for (const item of batch) {
-        const card = cards.get(item.id);
-        if (!card) continue;
-        item.card = card;
-        if (card.runtime_state !== "idle") {
-          active = true;
-          item.status = card.runtime_state === "queued" ? "queued" : "working";
-        } else {
-          item.status = jobStatus(card);
+      // Interpret only the keyword and count. The model never starts production.
+      const result = await api("/api/catalogs/chat", {method:"POST", body:{
+        message, history:history.slice(-6), indexed:true, selected:Math.min(500, batch.filter(item => item.produce).length), ui_language:state.lang,
+        controls:{theme:$("batch-search").value.slice(0,150), dedup:false},
+      }});
+      if (current !== batch || history !== batchHistory) return;
+      if (input.value.trim() === message) input.value = "";
+      const c = result.controls;
+      if (result.action === "ask") reply.textContent = result.reply;
+      else if (result.action === "scan" || c.mode !== "separate" || c.dedup || c.no_people ||
+               c.orientation !== "any" || c.quality !== "all" || c.speech !== "any" || c.preset !== "all") {
+        reply.textContent = tr("batch_ai_catalog");
+      } else {
+        const theme = c.theme.toLowerCase();
+        const matches = batch.filter(item => item.status === "analyzed" && matchesBatchSearch(item, theme));
+        const picks = new Set(matches.slice(0, c.limit || matches.length));
+        reply.textContent = tr("batch_ai_result") + " · " + (c.theme || tr("tasks_all")) + " · " + picks.size;
+        if (picks.size) {
+          const apply = document.createElement("button");
+          apply.type = "button";
+          apply.className = "btn compact";
+          apply.textContent = tr("batch_ai_apply");
+          apply.onclick = () => {
+            if (current !== batch || importing || batchThinking) return;
+            $("batch-search").value = c.theme;
+            for (const item of batch) item.produce = picks.has(item) && item.status === "analyzed";
+            showResults = true;
+            renderBatch();
+            apply.remove();
+          };
+          reply.append(" ", apply);
         }
       }
-      renderBatch();
+      history.splice(0, Math.max(0, history.length - 4));
+      history.push(message, reply.textContent);
     } catch (error) {
-      showToast(error.message);
-      active = true;
+      if (current === batch) reply.textContent = error.message;
+    } finally {
+      if (current === batch) {
+        batchThinking = false;
+        $("batch-send").disabled = importing;
+      }
     }
-    if (active && current === batch) batchTimer = setTimeout(refreshQueue, 4000);
   }
 
   function bindBatch() {
+    $("batch-chat").addEventListener("submit", askBatch);
+    $("batch-input").addEventListener("keydown", event => {
+      if (!event.isComposing && event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        $("batch-chat").requestSubmit();
+      }
+    });
     $("quick-batch").addEventListener("click", () => switchImport(true));
     $("analyze-btn").addEventListener("click", event => createProject(event, true));
     $("batch-preview").addEventListener("click", () => { showResults = false; renderImport(); });
@@ -2048,6 +2121,7 @@
       const id = event.target.value;
       if (!id || id === batchId || importing) return;
       $("batch-search").value = "";
+      resetBatchChat();
       batchId = id;
       batch = state.jobs.filter(card => card.batch_id === id).map(card => ({
         id: card.id, name: card.video?.path?.split("/").pop() || card.id, card, status: jobStatus(card),
@@ -2635,13 +2709,15 @@
     });
     const catalog = window.bindStudioCatalog?.({
       $, state, tr, api, authedUrl, renderNavigation, openProject,
+      scanStatus: key => taskCenter?.scanStatus(key),
       async refresh() {
         state.jobs = (await api("/api/jobs")).jobs;
         renderJobSelector();
+        taskCenter?.update();
       },
     });
     taskCenter = window.bindStudioTasks?.({
-      $, tr, state, api, jobStatus, loadJob, renderJobSelector, openProject, formatTime,
+      $, tr, state, api, jobStatus, loadJob, syncBatch, openProject, formatTime,
       busy: () => importing, dirty: () => chat.busy || !!chat.plan || !!$("chat-input").value.trim()
         || savedForms.segment !== formValues(segmentFields) || savedForms.cues !== JSON.stringify(state.cuesDraft)
         || [...baseline].some(([key, value]) => fieldValue(key) !== value.display),
