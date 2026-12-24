@@ -7,8 +7,8 @@ from typing import Any, Protocol
 
 from apcore_kit.core import ErrorCodeRegistry, Registry
 
-# Optional custom exit code (e.g. QA summary.exit_code); None implies 0.
-HumanRenderer = Callable[[dict[str, Any]], int | None]
+# Renderers may print directly, return text, or override the business exit code.
+HumanRenderer = Callable[[dict[str, Any]], int | str | None]
 
 
 @dataclass

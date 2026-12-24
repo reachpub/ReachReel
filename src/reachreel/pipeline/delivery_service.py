@@ -27,13 +27,13 @@ def prepare_post_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
             if v is not None
         },
     }
-    workdir, video, settings, _ = resolve_workdir_context(
+    workdir, video, settings, manifest = resolve_workdir_context(
         inputs["workdir"],
         config_path=inputs.get("config_path"),
         overrides=overrides,
         require_source=True,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, create_dir=False)
     with contextlib.redirect_stdout(sys.stderr):
         report = pipeline.export_publishing_package()
     return {"ok": True, **report}
@@ -45,13 +45,13 @@ def export_edit_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     video_format = inputs.get("video_format") or "mp4"
     narration_mode = "segments" if inputs.get("split_narration") else "track"
     dest = Path(inputs["output_dir"]).expanduser() if inputs.get("output_dir") else None
-    workdir, video, settings, _ = resolve_workdir_context(
+    workdir, video, settings, manifest = resolve_workdir_context(
         inputs["workdir"],
         config_path=inputs.get("config_path"),
         overrides=overrides,
         require_source=True,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, create_dir=False)
     with contextlib.redirect_stdout(sys.stderr):
         out = pipeline.export_edit(
             destination=dest,
@@ -71,12 +71,12 @@ def export_edit_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
 def export_evidence_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     """Export visual evidence frames and index for scenes, proposed cuts, or rendered cuts."""
     mode = inputs.get("mode") or "scene"
-    workdir, video, settings, _ = resolve_workdir_context(
+    workdir, video, settings, manifest = resolve_workdir_context(
         inputs["workdir"],
         config_path=inputs.get("config_path"),
         require_source=True,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, create_dir=False)
     with contextlib.redirect_stdout(sys.stderr):
         if mode == "cut":
             if not inputs.get("cut_suggestions_path") or not inputs.get("cut_id"):

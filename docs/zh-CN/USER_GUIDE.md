@@ -23,7 +23,7 @@
 
 ### 不适合的场景
 
-- 需要逐字卡拉 OK 字幕、双语字幕、字幕翻译；
+- 需要逐字卡拉 OK 字幕或画面内同时显示双语字幕。
 - 需要 HDR / 10-bit / 4K 高码率母版；
 - 需要竖屏智能重构图（把横屏人物自动裁成 9:16）；
 - 需要多机位、转场、花字、片头片尾模板；
@@ -561,10 +561,11 @@ reachreel evidence output/analysis --scene 1 --format json
 
 ```bash
 reachreel inspect list --format json
-reachreel inspect describe reel.editing.edit --format json
+reachreel inspect describe reel.job.edit --format json
+reachreel inspect describe "voice-profile create" --format json
 ```
 
-第一条命令列出所有已注册的能力与元数据。第二条命令返回单个能力的输入/输出 JSON Schema、注解和示例（可用 `reachreel inspect validate <capability_id>` 在执行前校验输入参数）。
+第一条命令列出公开能力及完整命令名。后两条命令分别用能力 ID 和带引号的分组命令名查询输入输出结构、注解和标签。可用 `reachreel inspect validate <capability_id> --input request.json` 在执行前校验输入。
 
 先生成旁白脚本，再保存裁剪预览，使脚本版本进入采纳校验。从 `cut_suggestions` 选择 ID 后可试采纳或正式采纳。`suggest-cuts` 与 `edit --preview-only` 均不改动工作目录，正式采纳才会保存裁剪。没有选中的 ID 时直接执行 `make`。检查进程退出码与 QA 的 `summary.exit_code`。
 
@@ -631,6 +632,10 @@ reachreel doctor --format json
 退出码 0 表示必需项都通过。可用 `--voice-engine`（如 `indextts`、`qwen3`）检查指定配音引擎的依赖。
 
 ### 7.4a `reachreel voice-profile`
+
+**删除档案前**，用 `reachreel voice-profile show my-host` 核对名称。删除会移除整个已保存的档案目录，包括其中的参考音频。请核对终端在 stderr 显示的目录，默认不删除。如果确认期间目录发生变化，删除会停止。要先检查请求，可运行 `reachreel voice-profile delete my-host --dry-run`。如有其他档案正在保存或删除，请等待其完成。若提示文件夹已保留，请先核对提示路径和原路径中的档案再重试。
+
+在脚本中、单独重定向标准输出或标准错误时，以及使用机器可读输出（含 `--stream` 和 `--strict-stream`）时，必须在本次命令中显式同意，例如 `reachreel voice-profile delete my-host --yes --format json`。`APCORE_CLI_AUTO_APPROVE=1` 不能自动批准删除。提示默认等待 60 秒，`--approval-timeout` 以秒为单位，优先于 `APCORE_CLI_APPROVAL_TIMEOUT`。拒绝或超时都会保留档案。
 
 管理保存在 `data_root/voices/<name>/` 的本地可复用音色档案（克隆或文字设计）。
 
@@ -739,7 +744,7 @@ reachreel check-video output/my-job --config config.toml
 - BGM 文件是否存在；
 - 硬字幕/软字幕模式是否匹配。
 
-`check-video` 使用任务保存的阈值。如需覆盖，在配置文件的 `[qa]` 表中设置阈值，再用 `--config FILE` 指定该文件。报告会记录本次使用的阈值。[配置参考](CONFIGURATION.md#10-qa-thresholds)
+`check-video` 使用任务保存的阈值。如需覆盖，在配置文件的 `[qa]` 表中设置阈值，再用 `--config FILE` 指定该文件。未指定的阈值沿用任务保存的值。即使原音色档案已删除，也可以独立检查成片。报告会记录本次使用的阈值。[配置参考](CONFIGURATION.md#10-qa-thresholds)
 
 退出码：
 
@@ -747,7 +752,7 @@ reachreel check-video output/my-job --config config.toml
 - `1`：有 `fail` 项；
 - `--fail-on-warning`：有警告也返回 `1`。
 
-完整报告保存在任务目录的 `qa.json` 里。`make` 默认会检查成片，可用 `--skip-video-check` 跳过本次检查。在 `edit` 和 `import` 中，这些检查参数随 `--update-video` 生效。
+完整报告保存在任务目录的 `qa.json` 里。`make` 默认会检查成片，可用 `--skip-video-check` 跳过本次检查。在 `edit` 和 `import` 中，这些检查参数随 `--update-video` 生效。如果只修改了检查阈值，请使用新配置重新运行 `make`。它会复查现有成片，无需重新渲染。
 
 QA 会校验成片与记录的输入是否一致。更新旁白、字幕或混音后，请按提示补跑对应阶段，再渲染成片并执行 QA。
 
@@ -944,12 +949,12 @@ reachreel run "$HOME/Movies/videos" --auto-join
 
 `--auto-join` 会把拍摄时间接近、素材索引显示主体一致的两三条入选镜头合剪。依据不足的素材各自出片。合剪沿用每条素材入选的范围。工作区已有这批素材的扫描结果时，预览会显示分组、顺序、原片范围和预计时长。尚未扫描时，预览显示将要执行的步骤。
 
-想自己选素材，就按成片顺序重复填写 `--join-clip FILE[:START-END]`。文件路径相对于素材文件夹。只保留文件中的一段时，在冒号后填写起止时间，支持秒数、`MM:SS` 或 `HH:MM:SS`。下面的命令保留街角镜头的全段，再接上缆车转弯镜头的第 2.5 至第 9 秒。用 `reachreel batch-plan` 可以先预览。
+想自己选素材，就按成片顺序重复填写 `--join-clips FILE[:START-END]`。文件路径相对于素材文件夹。只保留文件中的一段时，在冒号后填写起止时间，支持秒数、`MM:SS` 或 `HH:MM:SS`。下面的命令保留街角镜头的全段，再接上缆车转弯镜头的第 2.5 至第 9 秒。用 `reachreel batch-plan` 可以先预览。
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4" \
-  --join-clip "cable car turn.mp4:2.5-9"
+  --join-clips "street corner.mp4" \
+  --join-clips "cable car turn.mp4:2.5-9"
 ```
 
 每个配旁白的合剪组分析一次，写一份旁白，输出一条成片。打开打印出的 `batch.html` 就能播放并查看风格建议。合剪任务的 `manifest.json` 记录各原片、保留范围及拼接后的对应时间。可以用 `reachreel make <workdir>` 继续合剪任务，也可以在该任务上使用现有的裁剪命令。
@@ -960,11 +965,11 @@ reachreel run "$HOME/Movies/videos" \
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4" --join-clip "cable car turn.mp4" \
+  --join-clips "street corner.mp4" --join-clips "cable car turn.mp4" \
   --join-audio-fade 0.1 --preview-joins
 ```
 
-用 `--edit-only` 直接出保留原声的 MP4，跳过旁白、配音、字幕和配乐。手动指定片段时只需要原片和 FFmpeg。用 `--join-audio-fade SECONDS` 让接点两边的原声短暂交叠，范围为 0–1 秒，默认 0，画面剪点仍在选定帧上。预览建议调整静音边缘时，修改对应 `--join-clip` 的起止时间。
+用 `--edit-only` 直接出保留原声的 MP4，跳过旁白、配音、字幕和配乐。手动指定片段时只需要原片和 FFmpeg。用 `--join-audio-fade SECONDS` 让接点两边的原声短暂交叠，范围为 0–1 秒，默认 0，画面剪点仍在选定帧上。预览建议调整静音边缘时，修改对应 `--join-clips` 的起止时间。
 
 手动合剪时，用 `--join-details` JSON 明确采用一段特写。接点从 1 编号，`x` 和 `y` 是成片画布上 0–1 的中心位置，`zoom` 大于 1 且最多 3，`duration` 最多 3 秒，从后段保留区间的开头算起。
 
@@ -1368,7 +1373,7 @@ reachreel evidence output/my-job --mode rendered_cuts --format json
 
 ### 10.8 导回字幕、音频或剪辑时间线
 
-`reachreel import` 默认把外部改好的文件保存到任务。想把导入结果用到成片里，加上 `--update-video`。下面的命令会导回修好的 SRT 字幕并更新成片。
+`reachreel import` 默认把外部改好的文件保存到任务。想把导入结果用到成片里，加上 `--update-video`。下面的命令会导回修好的 SRT 字幕并更新成片。更改 `--subtitle-preset` 会保留导入的 SRT 文本。导入整段旁白也会完成当前文稿待执行的配音步骤。
 
 ```bash
 reachreel import output/my-job --subtitles-path edited.srt --update-video

@@ -369,7 +369,7 @@ qa
 }
 ```
 
-`settings_snapshot` 保存当前任务设置，供下次命令使用。从清单版本 2 起，`render_settings` 记录最近一次成功渲染的设置，供 QA 使用，仅在渲染成功时更新。旧版清单保存的设置仍可用于续跑。
+`settings_snapshot` 保存当前任务设置，供下次命令使用。从清单版本 2 起，`render_settings` 记录最近一次成功渲染的设置，供 QA 使用，仅在渲染成功时更新。旧版清单保存的设置仍可用于续跑。可选字段 `mix_loudness` 记录最近一次完成混音所用的目标响度（LUFS）。旧任务若有待执行的混音，则优先从上次渲染恢复该值，否则沿用已存设置。渲染时将该值写入 `render_settings.loudness`。
 
 `artifact_inputs` 记录阶段输入指纹，成功渲染时也会记录已发布的成片和硬字幕侧文件。媒体身份使用采样指纹和修改时间。TTS 的镜头指纹只涵盖切点与时长，修改画面描述本身不会使旁白时间轴失效。独立 QA 和流水线通过 `StageInputs` 共用检查逻辑。旧工作目录在对应阶段重跑前会利用已有指纹与修改时间判断。
 
@@ -997,7 +997,7 @@ reachreel make /tmp/vf_test.mp4 \
 - `tests/integration/test_scenes.py`：可选的、只依赖 FFmpeg 的 fixture——三色片段在 2s / 4s 有已知切点，用于断言 `detect_scenes`（切点边界、`min_len` 合并、`max_len` 切分）；另有无音轨 / 单声道 / 5.1 片段断言 `probe_video` 的声道数，以及 90° / 180° / 270° 片段断言编码尺寸与显示尺寸。
 - `tests/integration/test_timeline.py`：可选的旁白加速 fixture——生成的 WAV 总长超过片长，`place_segments` 必须调用 `atempo`、改写 `audio_path` 并缩短时长；不需要加速时必须原样保留文件。
 - `tests/integration/test_smoke.py::OnlyReuseTest`：可选的 `make --only` 复用 smoke，对比 `scenes.json` / `narration.wav` / `subtitles.srt` 的哈希，证明前面的阶段没有被重跑。
-- CI 在 `ubuntu-latest` 上用 Python 3.11 和 3.12 运行 Ruff、单元测试和 `uv build`（仅 3.12）。独立的 `media-integration` 任务在 `macos-15`（Python 3.12）上安装 `ffmpeg-full`，并运行无需模型的续跑、镜头、时间轴和剪辑导出集成测试。本地设置 `REACHREEL_INTEGRATION=1` 可运行完整集成测试，包括 macOS `say` 冒烟测试。
+- CI 按变更路径选择检查。代码和测试变更会在 `ubuntu-latest` 上用 Python 3.11 和 3.12 运行 Ruff、单元测试和 `uv build`（仅 3.12）。`media-integration` 任务在 `macos-15`（Python 3.12）上安装 `ffmpeg-full`，检查续跑、镜头、时间轴、剪辑导出、素材库交接。仅修改 Studio 静态资源时跳过媒体任务。本地设置 `REACHREEL_INTEGRATION=1` 可运行完整集成测试，包括 macOS `say` 冒烟测试。
 - 目前没有 golden output。
 
 建议补充：

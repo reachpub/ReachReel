@@ -181,6 +181,129 @@ class ResumeTest(unittest.TestCase):
         self.cli("render", self.job, "--subtitle-mode", "selectable")
         return self._recorded_output()
 
+    def test_imported_subtitles_survive_deferred_options_and_layout_changes(self) -> None:
+        self._render_job()
+        self.cli("make", self.job, "--only", "probe", "--subtitle-chars-per-line", "32")
+        edited = self.job.parent / "edited.srt"
+        edited.write_text("1\n00:00:00,100 --> 00:00:02,000\nManual words\n\n", encoding="utf-8")
+        for options in ((), ("--subtitle-preset", "douyin")):
+            with self.subTest(options=options):
+                self.cli("import", self.job, "--subtitles-path", edited)
+                path = self.job / "subtitles.srt"
+                before = path.read_bytes()
+                self.assertIn(b"Manual words", before)
+                summary = json.loads(self.cli("make", self.job, *options, "--skip-video-check", "--format", "json"))
+                self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(summary["stages_executed"], ["render"])
+
+    def test_imported_voice_fulfils_pending_tts(self) -> None:
+        self._render_job()
+        manifest = self.job / "manifest.json"
+        atomic_write_json(manifest, {**read_json(manifest), "pending_settings_stages": ["tts", "mix", "render", "qa"]})
+        self.cli("import", self.job, "--narration-audio-path", self.revised_voice)
+        audio = self.job / "narration.wav"
+        before = sha1_file(audio)
+        self.assertNotIn("tts", read_json(manifest)["pending_settings_stages"])
+        summary = json.loads(self.cli("make", self.job, "--skip-video-check", "--format", "json"))
+        self.assertNotIn("tts", summary["stages_executed"])
+        self.assertEqual(sha1_file(audio), before)
+
+    def test_render_only_preserves_mix_loudness_until_remix(self) -> None:
+        self._render_job()
+        manifest = self.job / "manifest.json"
+        before = sha1_file(self.job / "mix.wav")
+        actual = read_json(manifest)["render_settings"]["loudness"]
+        self.cli("make", self.job, "--only", "render", "--loudness", "-18")
+        saved = read_json(manifest)
+        self.assertEqual(sha1_file(self.job / "mix.wav"), before)
+        self.assertEqual(saved["settings_snapshot"]["loudness"], -18)
+        self.assertIn("mix", saved["pending_settings_stages"])
+        self.assertEqual(saved["render_settings"]["loudness"], actual)
+        self.cli("make", self.job, "--skip-video-check")
+        self.assertEqual(read_json(manifest)["render_settings"]["loudness"], -18)
+        self.assertNotEqual(sha1_file(self.job / "mix.wav"), before)
+
+        from reachreel.pipeline.edit_service import update_settings
+
+        update_settings(self.job, {"loudness": -17})
+        self.assertEqual(read_json(manifest)["render_settings"]["loudness"], -18)
+        self.cli("make", self.job, "--skip-video-check")
+        self.assertEqual(read_json(manifest)["render_settings"]["loudness"], -17)
+
+    def test_threshold_change_rechecks_only_qa_once(self) -> None:
+        self._render_job()
+        self.cli("check-video", self.job)
+        path = self.job / "manifest.json"
+        saved = read_json(path)
+        saved["settings_snapshot"]["data_root"] = str(self.job.parent / "previous-root")
+        atomic_write_json(path, saved)
+        cfg = self.job.parent / "check.toml"
+        cfg.write_text("[qa]\nduration_fail_seconds = 0.125\n", encoding="utf-8")
+        for expected in (["qa"], []):
+            result = self.cli("make", self.job, "--config-path", cfg, "--format", "json")
+            summary = json.loads(result)
+            self.assertEqual(summary["stages_executed"], expected)
+            self.assertIsNone(summary["next_stage"])
+            self.assertEqual(read_json(self.job / "qa.json")["thresholds"]["duration_fail_seconds"], 0.125)
+
+    def test_first_check_uses_recovered_source_duration(self) -> None:
+        from reachreel.pipeline.qa import check_video
+
+        self._render_job()
+        path = self.job / "manifest.json"
+        data = read_json(path)
+        del data["video"]
+        atomic_write_json(path, data)
+        scenes = read_json(self.job / "scenes.json")
+        scenes["video"]["duration"] += 8
+        atomic_write_json(self.job / "scenes.json", scenes)
+        # Keep the analysis revision consistent with the reconstructed job.
+        inputs = StageInputs(self.job, self.source)
+        for stage, captured in data["artifact_inputs"].items():
+            if "scenes.json" in captured:
+                captured["scenes.json"] = inputs.capture(stage)["scenes.json"]
+        atomic_write_json(path, data)
+        for _ in range(2):
+            report = check_video(self.job)
+            self.assertIn(("duration_match", "fail"), [(c.id, c.status) for c in report.checks])
+            self.assertEqual(report.exit_code(), 1)
+        self.assertEqual(read_json(path)["video"], scenes["video"])
+
+    def test_resume_keeps_artifacts_and_keys_when_diagnostics_change(self) -> None:
+        from reachreel.capabilities import create_runtime
+        from reachreel.capabilities.outcomes import ExecutionObserver, execution_run
+        from reachreel.core.progress import use_progress_sink
+
+        movie = self._render_job()
+        self.cli("check-video", self.job)
+        manifest = self.job / "manifest.json"
+        before = manifest.read_bytes()
+        artifacts = [movie, self.job / "qa.json", self.job / "script.json",
+                     self.job / "subtitles.srt", self.job / "mix.wav", self.job / "timeline.json"]
+        digests = [sha1_file(path) for path in artifacts]
+
+        def keys():
+            inputs = StageInputs(self.job, self.source)
+            return {stage: inputs.capture(stage) for stage in ("vlm", "script", "tts", "subtitles", "mix", "render")}
+
+        original = keys()
+        self.synthesize.reset_mock()
+        self.analyze_scene.reset_mock()
+        for observed in (False, True):
+            with self.subTest(observed=observed), contextlib.ExitStack() as stack:
+                runtime = create_runtime(outcome_observers=(ExecutionObserver(),) if observed else ())
+                stack.callback(runtime.close)
+                stack.enter_context(execution_run("worker"))
+                if observed:
+                    stack.enter_context(use_progress_sink(lambda done, total: None))
+                result = runtime.call("reel.job.make", {"source": str(self.job), "skip_video_check": True})
+                self.assertEqual(result["stages_executed"], [])
+                self.assertEqual(manifest.read_bytes(), before)
+                self.assertEqual(keys(), original)
+                self.assertEqual([sha1_file(path) for path in artifacts], digests)
+        self.analyze_scene.assert_not_called()
+        self.synthesize.assert_not_called()
+
     def test_hard_subtitles_fit_inside_narrow_portrait_margins(self) -> None:
         if not ffmpeg_full():
             self.skipTest("FFmpeg with libass is required")

@@ -14,7 +14,7 @@ from typing import Any
 from ..core.cache import video_key
 from ..core.config import Settings, settings_to_dict
 from ..core.progress import count_progress, path_progress, progress
-from ..core.util import LOG, atomic_write_json, media_filename, read_json, sha1_text
+from ..core.util import LOG, atomic_write_json, media_filename, sha1_text
 from ..domain.catalog import CatalogItem, SelectionEntry, continuous_takes
 from ..domain.cuts import parse_timestamp
 from ..i18n import t
@@ -31,8 +31,16 @@ from ..media.assembly import (
 from ..media.scenes import probe_video
 from .batch_review import job_editorial, write_batch_html
 from .catalog import VIDEO_SUFFIXES, CatalogPipeline, SourceRelinker, _relative, selection_clip_id
+from .context import read_job_manifest
+from .job_settings import batch_job_settings, editable_changes
 from .orchestrator import MANIFEST_SCHEMA_VERSION, STAGE_ORDER, Pipeline, workdir_status
-from .stage_inputs import NARRATION_OMITTED, StageInputs, narration_status_text
+from .stage_inputs import (
+    NARRATION_OMITTED,
+    StageInputs,
+    affected_stages,
+    continuation_stages,
+    narration_status_text,
+)
 
 _SCHEMA_VERSION = 1
 
@@ -126,9 +134,11 @@ class BatchPipeline:
         self, source: Path, settings: Settings, *, source_root: Path | None = None,
         keep_clips: str | None = None, auto_join: bool = False,
         join_clips: list[list[str]] | None = None, preview_selection: list[SelectionEntry] | None = None,
+        explicit_fields: set[str] | None = None,
     ) -> None:
         source = source.expanduser()
         self.settings = settings
+        self.explicit_fields = set(explicit_fields or ())
         self.catalog_dir: Path | None = None
         self.selection: list[SelectionEntry] | None = None
         self._sizes: dict[tuple[str, str], int] = {}
@@ -355,9 +365,7 @@ class BatchPipeline:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:
                 raise RuntimeError(t("error.workdir_busy", workdir=item.workdir)) from exc
-            manifest = read_json(manifest_path, {})
-            if not isinstance(manifest, dict):
-                raise TypeError(t("batch.unsafe_output", path=item.workdir))
+            manifest = read_job_manifest(item.workdir) or {}
             recorded_video = manifest.get("video") or {}
             if recorded_video and (not isinstance(recorded_video, dict) or recorded_video.get("path") != str(destination)):
                 raise ValueError(t("batch.unsafe_output", path=item.workdir))
@@ -415,36 +423,37 @@ class BatchPipeline:
                 item.output = str(item.video)
                 item.status = "complete" if prepared else "reused"
                 return
-        status = workdir_status(workdir)
+        manifest = read_job_manifest(workdir) or {}
+        status = workdir_status(workdir, qa_settings=self.settings.qa_values())
         same_source = status["video"]["path"] == str(item.video)
-        pending = list(status["pending_stages"]) if same_source else list(STAGE_ORDER)
-        if not options.qa:
-            pending = [stage for stage in pending if stage != "qa"]
-        elif (qa := status["qa"]) and (
-            qa["status"] == "fail" or (options.qa_strict and qa["status"] == "warn")
-        ) and "qa" not in pending:
-            pending.append("qa")
+        settings = batch_job_settings(self.settings, manifest, self.explicit_fields) if same_source else self.settings
+        changes = editable_changes(manifest, {k: getattr(settings, k) for k in self.explicit_fields}) if same_source else set()
+        pending = continuation_stages(
+            status, changes if same_source else STAGE_ORDER, qa=options.qa, strict=options.qa_strict,
+        )
 
         if pending:
-            pipeline = Pipeline(item.video, self.settings, workdir=workdir, batch_report=report_path)
-            manifest = read_json(pipeline.manifest_path, {})
-            if isinstance(manifest, dict) and (bgm_source := manifest.get("bgm_source")):
+            pipeline = Pipeline(
+                item.video, settings, workdir=workdir, batch_report=report_path, expected_manifest=manifest,
+            )
+            if bgm_source := manifest.get("bgm_source"):
                 pipeline.bgm_source = Path(bgm_source)
             start, end = item.entry.start_sec, item.entry.end_sec
             pipeline.run(
                 asr_engine=options.asr_engine,
                 bgm_file=options.bgm_file,
                 no_bgm=options.no_bgm,
-                burn=self.settings.burn_subtitles,
+                burn=settings.burn_subtitles,
                 qa=options.qa,
                 qa_strict=options.qa_strict,
                 only=pending if same_source else None,
+                invalidate_settings_stages=tuple(affected_stages(changes)),
                 print_qa=False,
                 force_selected=False,
                 initial_keep_range=(start, end) if start is not None and end is not None else None,
             )
             self._check_source(item)
-            status = workdir_status(workdir)
+            status = workdir_status(workdir, qa_settings=self.settings.qa_values())
 
         item.output = status["artifacts"].get("output")
         item.qa = status["qa"] if options.qa else None

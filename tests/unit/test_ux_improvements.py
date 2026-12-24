@@ -277,6 +277,7 @@ class ResumeAndPortabilityTests(unittest.TestCase):
             self.assertEqual(report["resume_command"], f"reachreel make {workdir.resolve()}")
 
     def test_resume_executes_only_pending_stages(self) -> None:
+        self.enterContext(patch("reachreel.core.config.Settings.environment_values", return_value={}))
         with tempfile.TemporaryDirectory() as tmp:
             _, workdir = _seed_post_script_workdir(Path(tmp))
             captured_only: list[list[str]] = []

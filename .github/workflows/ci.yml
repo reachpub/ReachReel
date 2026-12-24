@@ -14,14 +14,96 @@ jobs:
     name: repo conventions
     # Cheap checks on a cheap runner: they fail in seconds, before macOS
     # minutes are spent, and a violation is not reported twice by the matrix.
+    # This job also classifies changed files so downstream jobs only run when
+    # relevant inputs changed.
     runs-on: ubuntu-latest
+    outputs:
+      changelog: ${{ steps.filter.outputs.changelog }}
+      apdev: ${{ steps.filter.outputs.apdev }}
+      config_docs: ${{ steps.filter.outputs.config_docs }}
+      tests: ${{ steps.filter.outputs.tests }}
+      media: ${{ steps.filter.outputs.media }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # Commit-message checks need the history this push or PR adds.
+          # Commit-message checks and diff classification need full history.
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@v5
+      - name: Classify changed files
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          changelog=false
+          apdev=false
+          config_docs=false
+          tests=false
+          media=false
+
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            DIFF_RANGE="origin/$BASE_REF...HEAD"
+          elif [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            DIFF_RANGE=""
+          else
+            DIFF_RANGE="$BEFORE_SHA..$HEAD_SHA"
+          fi
+
+          if [ -z "$DIFF_RANGE" ]; then
+            echo "Cannot determine diff range; running all checks."
+            changelog=true
+            apdev=true
+            config_docs=true
+            tests=true
+            media=true
+          else
+            echo "Classifying changed files in $DIFF_RANGE"
+            changed_files="$(git diff --name-only --no-renames "$DIFF_RANGE")"
+            if [ -z "$changed_files" ]; then
+              echo "No changed files detected."
+            else
+              printf '%s\n' "$changed_files"
+            fi
+            while IFS= read -r file; do
+              [ -z "$file" ] && continue
+              case "$file" in
+                CHANGELOG.md|CHANGELOG.zh-CN.md|scripts/check_changelog.py|.github/workflows/ci.yml)
+                  changelog=true ;;
+              esac
+              case "$file" in
+                src/reachreel/*.py|scripts/apdev_charset.json|.github/workflows/ci.yml)
+                  apdev=true ;;
+              esac
+              case "$file" in
+                src/reachreel/core/config.py|config.example.toml|docs/en/CONFIGURATION.md|docs/zh-CN/CONFIGURATION.md|scripts/check_config_docs.py|.github/workflows/ci.yml)
+                  config_docs=true ;;
+              esac
+              case "$file" in
+                src/*|tests/*|scripts/*|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
+                  tests=true ;;
+              esac
+              case "$file" in
+                src/reachreel/server/static/*) ;;
+                tests/integration/test_catalog_handoff.py)
+                  media=true ;;
+                src/reachreel/*|tests/integration/test_resume.py|tests/integration/test_scenes.py|tests/integration/test_timeline.py|tests/integration/test_export.py|tests/fixtures/*|pyproject.toml|uv.lock|requirements.txt|.github/workflows/ci.yml)
+                  media=true ;;
+              esac
+            done <<< "$changed_files"
+          fi
+
+          {
+            echo "changelog=$changelog"
+            echo "apdev=$apdev"
+            echo "config_docs=$config_docs"
+            echo "tests=$tests"
+            echo "media=$media"
+          } >> "$GITHUB_OUTPUT"
+          echo "Outputs: changelog=$changelog apdev=$apdev config_docs=$config_docs tests=$tests media=$media"
 
       - name: Commit messages
         # Conventional Commits in English, as declared in AGENTS.md.
@@ -40,14 +122,20 @@ jobs:
           python3 scripts/check_commit_messages.py --range "$RANGE"
 
       - name: Changelog parity
+        if: steps.filter.outputs.changelog == 'true'
         # Structure only; per-section bullet counts are a --strict release check.
         run: python3 scripts/check_changelog.py
 
+      - uses: astral-sh/setup-uv@v5
+        if: steps.filter.outputs.apdev == 'true'
+
       - name: Install apdev
+        if: steps.filter.outputs.apdev == 'true'
         # Shared APCore tooling: source charset and circular-import checks.
         run: uv tool install 'apdev==0.2.5'
 
       - name: Python sources are English
+        if: steps.filter.outputs.apdev == 'true'
         # scripts/apdev_charset.json allows CJK punctuation (parsing data) but
         # keeps Chinese ideographs illegal outside locales/ and prompts/.
         run: >-
@@ -55,14 +143,18 @@ jobs:
           $(find src/reachreel -name '*.py')
 
       - name: No circular imports
+        if: steps.filter.outputs.apdev == 'true'
         run: apdev check-imports
 
       - name: Configuration surface
+        if: steps.filter.outputs.config_docs == 'true'
         # Settings <-> config.example.toml <-> both CONFIGURATION.md files.
-        run: python3 scripts/check_config_docs.py
+        run: python3 scripts/check_config_docs.py --strict
 
   test:
     name: lint + unit tests (Python ${{ matrix.python-version }})
+    needs: checks
+    if: needs.checks.outputs.tests == 'true'
     # Run lint, unit tests, and packaging on ubuntu-latest so they are not
     # blocked by macOS arm64 runner capacity constraints.
     runs-on: ubuntu-latest
@@ -106,6 +198,8 @@ jobs:
 
   media-integration:
     name: media integration tests (macOS, Python 3.12)
+    needs: checks
+    if: needs.checks.outputs.media == 'true'
     # macOS 14 images are retired; macos-15 is the current arm64 (Apple silicon)
     # label, which matches the `say`/ffmpeg-full runtime this project targets.
     runs-on: macos-15
@@ -148,3 +242,4 @@ jobs:
           .venv/bin/python -m unittest -v
           tests.integration.test_resume tests.integration.test_scenes
           tests.integration.test_timeline tests.integration.test_export
+          tests.integration.test_catalog_handoff

@@ -128,7 +128,7 @@ def _seed_workdir(root: Path) -> tuple[Path, Path]:
     atomic_write_json(workdir / "manifest.json", manifest)
     atomic_write_json(
         workdir / "qa.json",
-        {"summary": {"pass": 1, "warn": 0, "fail": 0}, "checks": []},
+        {"summary": {"pass": 1, "warn": 0, "fail": 0}, "checks": [{"id": str(i), "status": "pass", "message": "ok"} for i in range(1)]},
     )
     return video, workdir
 

@@ -17,16 +17,12 @@ from .schemas import (
 
 
 def _data_root_from_inputs(inputs: dict[str, Any]) -> str:
-    from reachreel.pipeline.context import ContextError, load_settings
+    from reachreel.pipeline.context import ContextError, voice_library_data_root
 
     try:
-        settings, _ = load_settings(
-            config_path=inputs.get("config_path"),
-            use_installed=True,
-        )
+        return voice_library_data_root(inputs.get("config_path"))
     except ContextError as exc:
         raise make_module_error(exc.code, str(exc), suggestion=exc.suggestion) from exc
-    return settings.data_root
 
 
 class VoiceProfileListModule:
@@ -197,13 +193,16 @@ class VoiceProfileDeleteModule:
     input_schema = VoiceProfileDeleteInput
     output_schema = VoiceProfileOutput
     native_inputs = True
-    description = "Delete a saved local voice profile directory from data_root/voices."
+    description = (
+        "Delete the saved profile and its reference audio after confirmation. "
+        "Use --dry-run to check the request or --yes to confirm in a script."
+    )
     annotations = ModuleAnnotations(
         readonly=False,
-        destructive=False,
+        destructive=True,
         idempotent=True,
         open_world=False,
-        requires_approval=False,
+        requires_approval=True,
     )
     tags: ClassVar[list[str]] = ["plugin:voice_profiles", "local", "tts"]
     metadata: ClassVar[dict[str, Any]] = {
@@ -222,7 +221,7 @@ class VoiceProfileDeleteModule:
 
         data_root = _data_root_from_inputs(inputs)
         try:
-            deleted = delete_profile(inputs["name"], data_root)
+            deleted = delete_profile(inputs["name"], data_root, confirmed=context.data.get("reachreel.delete_target"))
         except ValueError as exc:
             raise make_module_error("REEL_INVALID_ARGUMENT", str(exc)) from exc
         if not deleted:

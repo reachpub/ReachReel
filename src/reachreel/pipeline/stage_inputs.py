@@ -45,6 +45,19 @@ def affected_stages(changed: Iterable[str]) -> list[str]:
     return [stage for stage in STAGE_ORDER if stage in pending or stage in downstream]
 
 
+def continuation_stages(
+    status: dict[str, Any], changes: Iterable[str] = (), *, qa: bool = True, strict: bool = False,
+) -> list[str]:
+    """Plan a continuation from disk, explicit changes and the requested QA policy."""
+    pending = affected_stages(set(status["pending_stages"]).union(changes))
+    if not qa:
+        return [stage for stage in pending if stage != "qa"]
+    verdict = (status.get("qa") or {}).get("status")
+    if "qa" not in pending and (verdict == "fail" or (strict and verdict == "warn")):
+        pending.append("qa")
+    return pending
+
+
 def stage_name(stage: str) -> str:
     """Return the stage name shown in human-readable CLI output."""
     return STAGE_COMMANDS.get(stage, stage)

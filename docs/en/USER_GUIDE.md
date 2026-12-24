@@ -23,7 +23,7 @@ Everything runs locally; no cloud API is required. The first run needs to downlo
 
 ### What it is not for
 
-- Word-by-word karaoke subtitles, bilingual subtitles, or subtitle translation;
+- Word-by-word karaoke subtitles or simultaneous bilingual captions on the picture.
 - HDR / 10-bit / high-bitrate 4K masters;
 - Smart vertical reframing (automatically cropping a landscape subject to 9:16);
 - Multiple camera angles, transitions, animated text, or intro/outro templates;
@@ -558,10 +558,11 @@ Good for:
 
 ```bash
 reachreel inspect list --format json
-reachreel inspect describe reel.editing.edit --format json
+reachreel inspect describe reel.job.edit --format json
+reachreel inspect describe "voice-profile create" --format json
 ```
 
-The first command lists all registered CLI capabilities and metadata. The second command returns the JSON Schema for inputs and outputs, annotations, and examples of a single capability (use `reachreel inspect validate <capability_id>` to validate an input payload before running it).
+The first command lists public capabilities and their full command paths. The next two look up input and output schemas, annotations and tags by ID or quoted group command. Use `reachreel inspect validate <capability_id> --input request.json` to validate a request before execution.
 
 Generate the script before saving a cut preview so its revision is part of the selection check. Use IDs from `cut_suggestions` to preview or accept a selection. The `suggest-cuts` and `edit --preview-only` steps leave the work directory untouched. Accepting a selection saves it. With no selected IDs, continue directly to `make`. Check the process exit code and the QA result at `summary.exit_code`.
 
@@ -628,6 +629,10 @@ Checks:
 Exit code 0 means all required items passed. Pass `--voice-engine` (for example `indextts` or `qwen3`) to validate dependencies for a specific TTS engine.
 
 ### 7.4a `reachreel voice-profile`
+
+**Before deleting a profile**, run `reachreel voice-profile show my-host` to check its name. Deletion removes the entire saved profile directory, including its reference audio. Check the directory displayed on stderr. The default is no. If the directory changes during confirmation, deletion stops. To check the request without deleting, run `reachreel voice-profile delete my-host --dry-run`. If another profile change is in progress, wait for it to finish. If a folder was preserved at a reported path, check both folders before trying again.
+
+Scripts, redirection of either stdout or stderr, and machine-readable formats including `--stream` and `--strict-stream` require explicit consent on that command, for example `reachreel voice-profile delete my-host --yes --format json`. `APCORE_CLI_AUTO_APPROVE=1` cannot approve a deletion. The prompt times out after 60 seconds by default. Set `--approval-timeout` in seconds to override `APCORE_CLI_APPROVAL_TIMEOUT`. A refusal or timeout leaves the profile intact.
 
 Manage reusable local voice profiles stored under `data_root/voices/<name>/` (created from reference audio or text design).
 
@@ -736,7 +741,7 @@ Checks:
 - whether the BGM file exists;
 - whether the hard/soft subtitle mode matches.
 
-`check-video` uses the job's saved thresholds. To override them, set values in the `[qa]` table of a file and pass it with `--config FILE`. The report records the thresholds used. [Configuration reference](CONFIGURATION.md#10-qa-thresholds)
+`check-video` uses the job's saved thresholds. To override them, set values in the `[qa]` table of a file and pass it with `--config FILE`. Unspecified thresholds keep their saved values. You can check the finished video even if its voice profile has been deleted. The report records the thresholds used. [Configuration reference](CONFIGURATION.md#10-qa-thresholds)
 
 Exit codes:
 
@@ -744,7 +749,7 @@ Exit codes:
 - `1`: at least one `fail` item;
 - `--fail-on-warning`: returns `1` even when there are only warnings.
 
-Look for the full report in `qa.json` inside the job folder. `make` checks the video by default. Add `--skip-video-check` to skip the check for this run. For `edit` and `import`, these options apply when you use `--update-video`.
+Look for the full report in `qa.json` inside the job folder. `make` checks the video by default. Add `--skip-video-check` to skip the check for this run. For `edit` and `import`, these options apply when you use `--update-video`. When only the check thresholds change, rerun `make` with the updated configuration. It rechecks the existing video without rendering it again.
 
 QA checks that the existing movie matches its recorded inputs. After refreshing the narration, subtitles, or mix, follow the reported stage commands and render again before requesting a new QA result.
 
@@ -941,12 +946,12 @@ reachreel run "$HOME/Movies/videos" --auto-join
 
 `--auto-join` groups two or three selected takes when their recording times are close and their catalog descriptions point to the same subject. Clips with insufficient evidence get their own videos. Joining uses each selected source range. If the folder has a saved scan, the preview displays the group, order, source ranges and expected duration. Without a saved scan, it shows the steps that will run.
 
-To choose the clips yourself, repeat `--join-clip FILE[:START-END]` in the order you want. Use paths relative to the footage folder. Add both a start and an end to keep only part of a file. Times accept seconds or `MM:SS` / `HH:MM:SS`. The following command keeps all of the street-corner clip and seconds 2.5 to 9 of the cable-car clip. Use `reachreel batch-plan` to preview that edit.
+To choose the clips yourself, repeat `--join-clips FILE[:START-END]` in the order you want. Use paths relative to the footage folder. Add both a start and an end to keep only part of a file. Times accept seconds or `MM:SS` / `HH:MM:SS`. The following command keeps all of the street-corner clip and seconds 2.5 to 9 of the cable-car clip. Use `reachreel batch-plan` to preview that edit.
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4" \
-  --join-clip "cable car turn.mp4:2.5-9"
+  --join-clips "street corner.mp4" \
+  --join-clips "cable car turn.mp4:2.5-9"
 ```
 
 Each narrated group gets one analysis, one script, and one finished video. Open the printed `batch.html` for playback and editorial suggestions. In a joined job, `manifest.json` records the original files, their kept ranges, and where each range appears in the joined video. You can continue a joined job with `reachreel make <workdir>` or use the [existing editing controls](#edit-job) on that job.
@@ -957,17 +962,17 @@ Add `--preview-joins` to save playable excerpts of the picture and original soun
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4" --join-clip "cable car turn.mp4" \
+  --join-clips "street corner.mp4" --join-clips "cable car turn.mp4" \
   --join-audio-fade 0.1 --preview-joins
 ```
 
-Use `--edit-only` to save the edited MP4 with original sound. This skips script, voiceover, subtitles, and music. Manual joining with this option needs only the original files and FFmpeg. Use `--join-audio-fade SECONDS` to overlap original sound on both sides of a join. The range is 0 to 1 second and the default is 0. Picture cuts stay at their selected frame. If the preview suggests changing a silent edge, pass the new bounds with `--join-clip`.
+Use `--edit-only` to save the edited MP4 with original sound. This skips script, voiceover, subtitles, and music. Manual joining with this option needs only the original files and FFmpeg. Use `--join-audio-fade SECONDS` to overlap original sound on both sides of a join. The range is 0 to 1 second and the default is 0. Picture cuts stay at their selected frame. If the preview suggests changing a silent edge, pass the new bounds with `--join-clips`.
 
 Apply a detail shot explicitly with `--join-details` JSON on a manual join. Join numbering starts at 1. `x` and `y` are the focus point in the output canvas from 0 to 1. `zoom` must be above 1 and at most 3, and `duration` up to 3 seconds at the start of the next retained clip.
 
 ```bash
 reachreel run "$HOME/Movies/videos" \
-  --join-clip "street corner.mp4:1.1-10.8" --join-clip "cable car turn.mp4:0.2-9.033" \
+  --join-clips "street corner.mp4:1.1-10.8" --join-clips "cable car turn.mp4:0.2-9.033" \
   --edit-only --join-audio-fade 0.1 \
   --join-details '[{"join":1,"x":0.74,"y":0.71,"zoom":1.714,"seconds":0.933}]'
 ```
@@ -1365,7 +1370,7 @@ Use `reachreel make output/my-job --subtitle-size 52 --background-music-volume 0
 
 ### 10.8 Import subtitles, audio, or an editing timeline
 
-`reachreel import` saves files edited elsewhere to a job. Add `--update-video` to use the imported changes in the finished video. Here is how to import a corrected SRT file and update the video.
+`reachreel import` saves files edited elsewhere to a job. Add `--update-video` to use the imported changes in the finished video. Here is how to import a corrected SRT file and update the video. Changing `--subtitle-preset` keeps the imported SRT text. A full narration import also satisfies any pending voiceover for the current script.
 
 ```bash
 reachreel import output/my-job --subtitles-path edited.srt --update-video

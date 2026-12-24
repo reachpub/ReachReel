@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from apcore_kit.core import InMemoryApprovalHandler
+
 from reachreel.capabilities import create_runtime
 from reachreel.core.config import (
     DEFAULT_INDEXTTS_MODEL,
@@ -183,7 +185,10 @@ class VoiceProfileServiceTest(unittest.TestCase):
 
 class VoiceProfileCapabilityTest(unittest.TestCase):
     def test_runtime_list_and_create_and_delete(self) -> None:
-        runtime = create_runtime(include_internal=True)
+        runtime = create_runtime(
+            include_internal=True,
+            approval_handler=InMemoryApprovalHandler(default_decision="approved"),
+        )
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 cfg = Path(tmp) / "config.toml"

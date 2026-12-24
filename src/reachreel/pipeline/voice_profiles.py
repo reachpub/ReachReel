@@ -1,12 +1,19 @@
 """Local voice profile management for cloning, designed hosts, and built-in presets."""
 from __future__ import annotations
 
+import fcntl
 import json
 import logging
+import os
 import re
+import secrets
 import shutil
+import stat
 import wave
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -20,6 +27,7 @@ from ..core.config import (
 )
 from ..core.paths import data_root as default_data_root
 from ..core.util import atomic_write_json, ffmpeg_bin, run
+from ..i18n import t
 from ..media.audio import reference_master_filter
 
 LOG = logging.getLogger("reachreel.pipeline.voice_profiles")
@@ -173,15 +181,112 @@ def load_profile(name: str, data_root: str | Path | None = None) -> dict[str, An
     return data
 
 
-def delete_profile(name: str, data_root: str | Path | None = None) -> bool:
-    """Delete a named voice profile directory. Returns False if it did not exist."""
-    directory = profile_dir(name, data_root)
-    if not directory.exists():
+ProfileTarget = tuple[Path, int, int, int]
+
+
+def deletion_target(name: str, data_root: str | Path | None = None) -> ProfileTarget:
+    """Identify both the configured location and the directory shown for confirmation."""
+    # Keep the final component unresolved so rmtree also rejects a swapped symlink.
+    root = voices_root(data_root)
+    directory = root / validate_profile_name(name)
+    if root.is_symlink() or directory.is_symlink():
+        raise ValueError(t("voice_profile.delete_symlink"))
+    try:
+        info = directory.lstat()
+    except FileNotFoundError:
+        return directory, 0, 0, 0
+    return directory, info.st_dev, info.st_ino, info.st_ctime_ns
+
+
+@contextmanager
+def _profile_lock(root: Path) -> Iterator[int]:
+    """Pin the voices directory and serialize profile creation, replacement and removal."""
+    if root.is_symlink():
+        raise ValueError(t("voice_profile.delete_symlink"))
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(t("voice_profile.busy")) from exc
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _restore_profile(fd: int, root: Path, isolated: str, entry: str) -> None:
+    """Restore surviving files without overwriting a newly occupied profile name."""
+    try:
+        info = os.stat(isolated, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    try:
+        if stat.S_ISDIR(info.st_mode):
+            # Reserve an empty destination atomically. A concurrent creator must back off.
+            os.mkdir(entry, mode=0o700, dir_fd=fd)
+            os.rename(isolated, entry, src_dir_fd=fd, dst_dir_fd=fd)
+        else:
+            os.link(isolated, entry, src_dir_fd=fd, dst_dir_fd=fd, follow_symlinks=False)
+            os.unlink(isolated, dir_fd=fd)
+    except OSError as exc:
+        raise ValueError(t("voice_profile.retained", path=root / isolated)) from exc
+
+
+def delete_profile(
+    name: str, data_root: str | Path | None = None, *, confirmed: ProfileTarget | None = None,
+) -> bool:
+    """Isolate the entry and verify its identity again before recursive removal."""
+    root = voices_root(data_root)
+    entry = validate_profile_name(name)
+    if not root.exists() and not root.is_symlink():
+        if confirmed and (confirmed[0] != root / entry or confirmed[2]):
+            raise ValueError(t("voice_profile.target_changed"))
         return False
-    shutil.rmtree(directory)
+    with _profile_lock(root) as fd:
+        target = deletion_target(entry, data_root)
+        if confirmed is not None and target != confirmed:
+            raise ValueError(t("voice_profile.target_changed"))
+        if not target[2]:
+            return False
+        staging = ".delete-" + secrets.token_hex(12)
+        isolated = staging + "/profile"
+        os.mkdir(staging, mode=0o700, dir_fd=fd)
+        try:
+            try:
+                os.rename(entry, isolated, src_dir_fd=fd, dst_dir_fd=fd)
+            except FileNotFoundError as exc:
+                raise ValueError(t("voice_profile.target_changed")) from exc
+            try:
+                info = os.stat(isolated, dir_fd=fd, follow_symlinks=False)
+                # Renaming changes ctime. Only device and inode survive the move.
+                if (info.st_dev, info.st_ino) != target[1:3] or not stat.S_ISDIR(info.st_mode):
+                    raise ValueError(t("voice_profile.target_changed"))
+                shutil.rmtree(isolated, dir_fd=fd)
+            except (OSError, ValueError, KeyboardInterrupt):
+                _restore_profile(fd, root, isolated, entry)
+                raise
+        finally:
+            # An unexpected entry must survive even when restoration failed.
+            with suppress(OSError):
+                os.rmdir(staging, dir_fd=fd)
     return True
 
 
+def _serialize_creation(create: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+    @wraps(create)
+    def locked(name: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        entry = validate_profile_name(name)
+        root = voices_root(kwargs.get("data_root"))
+        root.mkdir(parents=True, exist_ok=True)
+        with _profile_lock(root):
+            if (root / entry).is_symlink():
+                raise ValueError(t("voice_profile.delete_symlink"))
+            return create(name, *args, **kwargs)
+
+    return locked
+
+
+@_serialize_creation
 def create_profile_from_audio(
     name: str,
     audio_path: str | Path,
@@ -272,6 +377,7 @@ def create_profile_from_audio(
     return record
 
 
+@_serialize_creation
 def create_profile_from_design(
     name: str,
     description: str,

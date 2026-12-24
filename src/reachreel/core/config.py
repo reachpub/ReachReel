@@ -194,11 +194,15 @@ class Settings:
         inherited: dict[str, Any] | None = None,
     ) -> Settings:
         """Load defaults, saved job settings, explicit config, environment, and CLI in order."""
+        return cls.from_config_values(cls.config_values(path), overrides, inherited=inherited)
+
+    @classmethod
+    def config_values(cls, path: Path | None) -> dict[str, Any]:
+        """Resolve table aliases once for both precedence and explicit field ownership."""
         data: dict[str, Any] = {}
         if path and path.exists():
             with path.open("rb") as fh:
                 data = tomllib.load(fh)
-        settings = cls()
         valid = {f.name for f in fields(cls) if f.init}
         configured: dict[str, Any] = {}
         tts_aliases = {
@@ -240,6 +244,16 @@ class Settings:
                         configured[attr] = sub_value
             elif key in valid and value is not None:
                 configured[key] = value
+        return configured
+
+    @classmethod
+    def from_config_values(
+        cls, configured: dict[str, Any], overrides: dict[str, Any] | None = None,
+        *, inherited: dict[str, Any] | None = None,
+    ) -> Settings:
+        """Apply a parsed configuration without reopening the file."""
+        settings = cls()
+        valid = {f.name for f in fields(cls) if f.init}
         settings.workspace_configured = "workspace" in configured
         for key, value in (inherited or {}).items():
             if key == "ollama_url":
@@ -545,8 +559,8 @@ STYLE_BUNDLE_DEFAULTS: dict[str, dict[str, Any]] = {
 QUALITY_PRESETS = {"high": 18, "balanced": 23, "small": 28}
 
 
-def normalize_quality(value: str | None) -> str:
-    """Normalize a video quality level; unknown or empty values mean ``high``."""
+def normalize_quality(value: str | None, *, strict: bool = False) -> str:
+    """Normalize a video quality level; unknown values default to ``high`` unless strict."""
     level = str(value or "").strip().lower()
     aliases = {
         "best": "high", "hd": "high", "original": "high",
@@ -554,6 +568,8 @@ def normalize_quality(value: str | None) -> str:
         "low": "small", "compact": "small", "tiny": "small",
     }
     level = aliases.get(level, level)
+    if strict and level not in QUALITY_PRESETS:
+        raise ValueError("Unknown video quality")
     return level if level in QUALITY_PRESETS else "high"
 
 
@@ -748,10 +764,10 @@ def parse_setting_value(name: str, raw: str) -> Any:
     text = raw.strip()
     choices = _enum_choices().get(field_name)
     if choices is not None:
-        value = text.lower()
-        if value not in choices:
-            raise ValueError(", ".join(choices))
-        return value
+        for option in choices:
+            if option.lower() == text.lower():
+                return option
+        raise ValueError(", ".join(choices))
     if isinstance(default, bool):
         lowered = text.lower()
         if lowered in {"true", "yes", "on", "1"}:

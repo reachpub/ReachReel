@@ -3337,10 +3337,10 @@ def _measure_piece_separation(
 ) -> ActionBoundary | None:
     frames = []
     try:
-        for time, jpeg in sorted(dict(sample_frames(scene, requested)).items()):
-            box = _box_at(positions, time) or focus
+        for timestamp, jpeg in sorted(dict(sample_frames(scene, requested)).items()):
+            box = _box_at(positions, timestamp) or focus
             if box is not None and (frame := decoder(jpeg)) is not None:
-                frames.append((time, frame, box))
+                frames.append((timestamp, frame, box))
     except (OSError, RuntimeError) as exc:
         LOG.warning("Slice separation samples could not be decoded for scene %d: %s", scene.id, exc)
         return None
@@ -4596,9 +4596,9 @@ def _review_frame_return(
     if candidates:
         earliest = candidates[0]
         fallback = next((row for row in candidates if row[0] - earliest[0] >= .079), candidates[-1])
-        for time, box in dict.fromkeys((earliest, fallback)):
-            if time != arrival["verified_at"] and (earlier := review(time, box)):
-                proof.update(verified_at=time, verified_box=box, identity_anchor_at=arrival["verified_at"], evidence=earlier)
+        for timestamp, box in dict.fromkeys((earliest, fallback)):
+            if timestamp != arrival["verified_at"] and (earlier := review(timestamp, box)):
+                proof.update(verified_at=timestamp, verified_box=box, identity_anchor_at=arrival["verified_at"], evidence=earlier)
                 break
     return proof
 

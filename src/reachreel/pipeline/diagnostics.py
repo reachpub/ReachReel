@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import shlex
 from contextlib import suppress
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,8 @@ from ..domain.cuts import load_cuts
 from ..domain.models import NarrationSegment
 from ..domain.models import load_narration_segments as _load_segments
 from ..i18n import t
+from .context import job_video, validate_job_paths
+from .job_settings import editable_changes
 from .stage_inputs import (
     STAGE_COMMANDS,
     STAGE_ORDER,
@@ -33,6 +36,10 @@ from .stage_inputs import (
     script_narration_status,
     stage_label,
     stage_name,
+)
+
+STATUS_ARTIFACT_FILES = (
+    "profile.json", "script.json", "timeline.json", "qa.json", "cuts.json", "subtitles.srt",
 )
 
 
@@ -51,18 +58,72 @@ def _timeline_is_ready(data: Any, segments: list[NarrationSegment], *, narration
     return narration_omitted and is_empty_timeline(data)
 
 
-def workdir_status(workdir: Path) -> dict[str, Any]:
+def _qa_summary(value: Any) -> dict[str, Any] | None:
+    """Accept both historical nested summaries and direct manifest snapshots."""
+    if not isinstance(value, dict):
+        return None
+    summary = value.get("summary", value)
+    if not isinstance(summary, dict) or any(
+        type(summary.get(key)) is not int or summary[key] < 0 for key in ("pass", "warn", "fail")
+    ):
+        return None
+    status = "fail" if summary["fail"] else "warn" if summary["warn"] else "pass"
+    if value.get("status", status) != status or summary.get("status", status) != status:
+        return None
+    strict = summary.get("strict", False)
+    if type(strict) is not bool:
+        return None
+    expected = int(status == "fail" or (strict and status == "warn"))
+    code = summary.get("exit_code", expected)
+    if type(code) is not int or code != expected:
+        return None
+    return summary
+
+
+def qa_report_summary(report: dict[str, Any]) -> dict[str, Any] | None:
+    """Require the published counters and individual check results to agree."""
+    summary = _qa_summary(report.get("summary"))
+    checks = report.get("checks")
+    if summary is None or summary is not report["summary"] or not isinstance(checks, list) or not checks:
+        return None
+    counts = dict.fromkeys(("pass", "warn", "fail"), 0)
+    for check in checks:
+        if (not isinstance(check, dict) or not isinstance(check.get("id"), str) or not check["id"]
+                or not isinstance(check.get("message"), str) or not isinstance(check.get("details", {}), dict)
+                or not isinstance(check.get("status"), str) or check["status"] not in counts):
+            return None
+        counts[check["status"]] += 1
+    return summary if all(summary[key] == count for key, count in counts.items()) else None
+
+
+def _thresholds_match(report: dict[str, Any], manifest: dict[str, Any], overrides: dict[str, Any]) -> bool:
+    from .qa import QAThresholds
+
+    saved = manifest.get("settings_snapshot")
+    values = {**(saved if isinstance(saved, dict) else {}), **overrides}
+    expected = QAThresholds.from_settings(values)
+    recorded = report.get("thresholds")
+    # Older reports without threshold metadata can only attest to the default policy.
+    if recorded is None or recorded == {}:
+        return expected == QAThresholds()
+    return recorded == asdict(expected)
+
+
+def workdir_status(
+    workdir: Path, *, configured: dict[str, Any] | None = None, qa_settings: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     """Inspect a work directory's stages, artifacts, staleness, and next step."""
     workdir = workdir.expanduser().resolve()
+    validate_job_paths(workdir, *STATUS_ARTIFACT_FILES)
     manifest = _read_dict_json(workdir / "manifest.json")
     scenes_data = _read_dict_json(workdir / "scenes.json")
     profile_data = _read_dict_json(workdir / "profile.json")
     script_data = _read_dict_json(workdir / "script.json")
     timeline_data = _read_dict_json(workdir / "timeline.json")
     qa_data = _read_dict_json(workdir / "qa.json")
+    qa_summary = qa_report_summary(qa_data)
 
-    raw_video = manifest.get("video") or scenes_data.get("video") or {}
-    video_info = raw_video if isinstance(raw_video, dict) else {}
+    video_info = job_video(workdir, manifest, scenes_data)
     video_path_str = str(video_info.get("path") or "")
     video_path = Path(video_path_str) if video_path_str else None
     source_exists = bool(video_path and video_path.is_file())
@@ -105,7 +166,9 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
         and _timeline_is_ready(timeline_data, timeline_segments, narration_omitted=narration_omitted)
     )
 
-    pending_settings = manifest.get("pending_settings_stages") or ()
+    pending = manifest.get("pending_settings_stages")
+    pending_settings = {s for s in pending if isinstance(s, str)} if isinstance(pending, list) else set()
+    pending_settings.update(affected_stages(editable_changes(manifest, configured or {})))
     stage_statuses: dict[str, str] = {}
     stage_entries: list[dict[str, Any]] = []
     for stage in STAGE_ORDER:
@@ -162,7 +225,8 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             exists = artifact_path.is_file()
             if not exists:
                 status = "missing"
-            elif not isinstance(manifest.get("qa"), dict) or stage_statuses.get("render") != "ok":
+            elif (qa_summary is None or _qa_summary(manifest.get("qa")) != qa_summary
+                  or not _thresholds_match(qa_data, manifest, qa_settings or {})):
                 status = "stale"
             else:
                 status = "ok"
@@ -177,9 +241,17 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
             }
         )
 
+    pending_stages = affected_stages(stage for stage in STAGE_ORDER if stage_statuses[stage] != "ok")
+    # Missing upstream artifacts need rebuilding, but do not prove that a saved
+    # script changed. Only propagate known invalidations to existing artifacts.
+    invalidated = affected_stages(stage for stage in STAGE_ORDER if stage_statuses[stage] == "stale")
+    for entry in stage_entries:
+        stage = entry["stage"]
+        if stage in invalidated and entry["status"] == "ok":
+            stage_statuses[stage] = entry["status"] = "stale"
+
     qa_info: dict[str, Any] | None = None
-    qa_summary = qa_data.get("summary")
-    if (workdir / "qa.json").is_file() and isinstance(qa_summary, dict):
+    if qa_summary is not None:
         qa_state = (
             "fail"
             if qa_summary.get("fail", 0) > 0
@@ -208,7 +280,6 @@ def workdir_status(workdir: Path) -> dict[str, Any]:
                 next_command = shlex.join(("reachreel", command, str(workdir)))
             break
 
-    pending_stages = affected_stages(stage for stage in STAGE_ORDER if stage_statuses[stage] != "ok")
     resume_command = (
         shlex.join(("reachreel", "make", str(workdir)))
         if pending_stages and stage_statuses["probe"] == "ok"

@@ -26,6 +26,7 @@ from reachreel.core.util import (
 )
 from reachreel.domain.models import NarrationSegment
 from reachreel.domain.profile import VideoProfile
+from reachreel.pipeline.edit_service import update_settings
 
 
 @unittest.skipUnless(os.environ.get("REACHREEL_INTEGRATION") == "1", "set REACHREEL_INTEGRATION=1")
@@ -145,6 +146,14 @@ class CatalogHandoffTests(unittest.TestCase):
             levels.append(float(re.search(r"mean_volume: ([\d.-]+) dB", measured.stderr).group(1)))
         self.assertGreater(levels[0], -35)
         self.assertLess(levels[1], -70)
+
+        path = Path(item["workdir"]) / "manifest.json"
+        path.write_bytes(b"{")
+        with patch("reachreel.pipeline.batch.assemble_sources") as assemble, redirect_stdout(io.StringIO()) as stdout:
+            self.assertEqual(main(["--no-cache", "run", *common_args]), 1)
+        self.assertEqual(json.loads(stdout.getvalue())["counts"]["failed"], 1)
+        assemble.assert_not_called()
+        self.assertEqual(path.read_bytes(), b"{")
 
     def test_auto_join_cached_preview_finds_three_continuous_takes_and_leaves_other_visits(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
@@ -351,6 +360,7 @@ class CatalogHandoffTests(unittest.TestCase):
             return [NarrationSegment(id=1, scene_ids=[scenes[0].id], text="A colorful pattern.")]
 
         with (
+            patch("reachreel.pipeline.orchestrator.analyze_profile", return_value=None),
             patch("reachreel.pipeline.orchestrator.analyze_scenes", side_effect=analyze) as vision,
             patch("reachreel.pipeline.orchestrator.generate_script", side_effect=narration) as writer,
         ):
@@ -396,13 +406,36 @@ class CatalogHandoffTests(unittest.TestCase):
                 self.assertEqual(manifest["batch_report"], retried["report"])
 
             changed = ranges[0]["workdir"]
+            other = Path(ranges[1]["workdir"]) / "manifest.json"
+            untouched = other.read_bytes()
+            update_settings(Path(changed), {"loudness": -18, "subtitle_margin_v": 0})
+            code, resumed = cli(*args)
+            self.assertEqual(code, 0, resumed)
+            self.assertEqual(resumed["counts"]["reused"], 2)
+            snapshot = json.loads((Path(changed) / "manifest.json").read_bytes())["settings_snapshot"]
+            self.assertEqual(snapshot["loudness"], -18)
+            self.assertEqual(snapshot["subtitle_margin_v"], 0)
+            self.assertEqual(other.read_bytes(), untouched)
+
             code, render = cli(
                 "--ui-language", "en", "render", changed,
                 "--subtitle-mode", "always-on", "--subtitle-size", "120",
                 "--subtitle-margin-left", "0", "--subtitle-margin-right", "0", "--subtitle-margin-bottom", "0",
             )
             self.assertEqual(code, 0, render)
-            code, checked = cli(*args)
+            # A manual render can fail QA. The batch explicitly requests selectable
+            # subtitles, so it must render again before checking the result.
+            code, checked = cli("check-video", changed)
+            self.assertEqual(code, 1, checked)
+            code, corrected = cli(*args)
+            self.assertEqual(code, 0, corrected)
+            self.assertEqual(corrected["counts"]["reused"], 2)
+            saved_job = json.loads((Path(changed) / "manifest.json").read_bytes())
+            self.assertFalse(saved_job["settings"]["burned_subtitles"])
+            # Exercise the batch failure path independently of the subtitle override.
+            with patch("reachreel.pipeline.qa._loudness", return_value={"input_i": "-1", "input_tp": "2"}):
+                update_settings(Path(changed), {"subtitle_margin_v": 1})
+                code, checked = cli(*args)
             self.assertEqual(code, 1, checked)
             [failed] = [row for row in checked["items"] if row["status"] == "failed"]
             self.assertEqual(failed["workdir"], changed)

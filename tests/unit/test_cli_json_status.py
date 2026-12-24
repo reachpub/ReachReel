@@ -5,7 +5,7 @@ import json
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -62,7 +62,7 @@ def _seed_complete_workdir(root: Path) -> tuple[Path, Path]:
             "workdir": str(workdir),
             "output": str(workdir / "final.mp4"),
             "summary": {"pass": 10, "warn": 0, "fail": 0},
-            "checks": [],
+            "checks": [{"id": str(i), "status": "pass", "message": "ok"} for i in range(10)],
         },
     )
 
@@ -211,6 +211,19 @@ class WorkdirStatusTests(unittest.TestCase):
             rc = main(["status", str(missing)])
             self.assertNotEqual(rc, 0)
 
+    def test_status_cli_rejects_redirected_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            workdir = root / "job"
+            workdir.mkdir()
+            outside = root / "script.json"
+            atomic_write_json(outside, {})
+            (workdir / "script.json").symlink_to(outside)
+            errors = io.StringIO()
+            with redirect_stderr(errors):
+                self.assertEqual(main(["status", str(workdir), "--format", "json"]), 2)
+            self.assertEqual(json.loads(errors.getvalue())["code"], "REEL_PATH_ESCAPE")
+
 
 class RunJsonTests(unittest.TestCase):
     def test_check_video_uses_saved_thresholds_until_config_is_passed(self):
@@ -220,6 +233,8 @@ class RunJsonTests(unittest.TestCase):
             manifest_path = workdir / "manifest.json"
             manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
             manifest["settings_snapshot"]["qa_freeze_min_seconds"] = 7.0
+            manifest["settings_snapshot"]["voice_profile"] = "removed-narrator"
+            manifest["settings_snapshot"]["qa_duration_warn_seconds"] = 1.25
             atomic_write_json(manifest_path, manifest)
             (workdir / "final.mp4").unlink()
             config = root / "config.toml"
@@ -228,7 +243,9 @@ class RunJsonTests(unittest.TestCase):
                 for options, threshold in (([], 7.0), (["--config-path", str(config)], 11.0)):
                     with self.subTest(threshold=threshold), redirect_stdout(io.StringIO()) as stdout:
                         self.assertEqual(main(["check-video", str(workdir), "--format", "json", *options]), 1)
-                        self.assertEqual(json.loads(stdout.getvalue())["thresholds"]["freeze_min_seconds"], threshold)
+                        thresholds = json.loads(stdout.getvalue())["thresholds"]
+                        self.assertEqual(thresholds["freeze_min_seconds"], threshold)
+                        self.assertEqual(thresholds["duration_warn_seconds"], 1.25)
 
     def test_make_previews_stale_stages_when_an_environment_setting_changes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -246,6 +263,7 @@ class RunJsonTests(unittest.TestCase):
             self.assertEqual(stages["render"], "run")
 
     def test_make_previews_render_when_completed_job_changes_subtitle_mode(self):
+        self.enterContext(patch("reachreel.core.config.Settings.environment_values", return_value={}))
         with tempfile.TemporaryDirectory() as tmp:
             source, workdir = _seed_complete_workdir(Path(tmp))
             info = VideoInfo(str(source), 12.0, 1080, 1920, 30.0, True)

@@ -18,7 +18,8 @@ from typing import Any
 
 import numpy as np
 
-from ..core.config import Settings, public_ollama_url
+from ..core.config import Settings
+from ..core.progress import checkpoint_progress
 from ..core.util import (
     LOG,
     atomic_write_json,
@@ -43,6 +44,13 @@ from ..i18n import t
 from ..languages import PROFILES, profile_for
 from ..media.scenes import detect_black_intervals, load_scenes, project_source_scenes
 from ..media.subtitles import SUBTITLE_PRESETS
+from .context import (
+    job_video,
+    read_manifest_for_update,
+    resolve_config_path,
+    workdir_write_lock,
+)
+from .job_settings import qa_overrides
 from .narration_timing import disjoint_clause_windows, narration_clause_windows, placement_windows
 from .stage_inputs import RENDER_STAGES, StageInputs, is_empty_timeline, script_omits_narration
 
@@ -979,19 +987,47 @@ def _resolve_workdir_file(
     return candidate
 
 
+def check_video(
+    workdir: Path, *, strict: bool = False, config_path: str | Path | None = None
+) -> QAReport:
+    """Read the effective QA settings and publish both files under one lock."""
+    with workdir_write_lock(workdir):
+        return publish_qa_locked(workdir, strict=strict, config_path=config_path)
+
+
+def publish_qa_locked(
+    workdir: Path, *, strict: bool, settings_override: dict[str, Any] | None = None,
+    config_path: str | Path | None = None,
+) -> QAReport:
+    """Validate the checkpoint before replacing either file. Caller holds the workdir lock."""
+    manifest = read_manifest_for_update(workdir, initialize=(workdir / "scenes.json").is_file())
+    if settings_override is None:
+        resolved = resolve_config_path(config_path, use_installed=False)
+        if resolved is not None:
+            settings_override = qa_overrides(Settings.config_values(resolved))
+    with checkpoint_progress():
+        report = run_qa(workdir, strict=strict, settings_override=settings_override, manifest=manifest or {})
+        if manifest is not None:
+            attach_to_manifest(workdir, report, manifest=manifest)
+    return report
+
+
 def run_qa(
     workdir: Path,
     *,
     strict: bool = False,
     settings_override: dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None = None,
 ) -> QAReport:
     workdir = workdir.resolve()
-    manifest = read_json(workdir / "manifest.json", {}) or {}
+    if manifest is None:
+        manifest = read_json(workdir / "manifest.json", {}) or {}
     render_settings = manifest.get("render_settings", {}) or {}
     pipeline_settings = manifest.get("settings_snapshot", {}) or {}
     settings = {**pipeline_settings, **render_settings, **(settings_override or {})}
     thresholds = QAThresholds.from_settings(settings)
-    source_path = (manifest.get("video") or {}).get("path")
+    video = job_video(workdir, manifest)
+    source_path = video.get("path")
     inputs = StageInputs(workdir, Path(source_path) if source_path else None)
     output = inputs.artifact_path("render", manifest)
     checks: list[Check] = []
@@ -1051,7 +1087,7 @@ def run_qa(
         cuts = load_cuts(workdir / "cuts.json")
     except (ValueError, TypeError):
         cuts = None
-    source_duration = float(manifest.get("video", {}).get("duration") or 0.0)
+    source_duration = float(video.get("duration") or 0.0)
     expected_duration = cuts.edited_duration if cuts is not None else source_duration
     if expected_duration > 0 and out_duration > 0:
         delta = abs(out_duration - expected_duration)
@@ -1120,9 +1156,9 @@ def run_qa(
         no_narration = script_omits_narration(read_json(workdir / "script.json", {}))
     bgm = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
     if (cuts is not None and len(cuts.clips) > 1 and audio_stream and source_path and no_narration and not bgm
-            and manifest.get("video", {}).get("has_audio") and settings.get("ambient_volume", Settings.ambient_volume) > 0):
+            and video.get("has_audio") and settings.get("ambient_volume", Settings.ambient_volume) > 0):
         checks.append(_cut_audio_alignment(Path(source_path), output, cuts))
-    expected_silence = no_narration and manifest.get("video", {}).get("has_audio") is False and not bgm
+    expected_silence = no_narration and video.get("has_audio") is False and not bgm
 
     if audio_stream:
         loud = _loudness(output)
@@ -1263,7 +1299,7 @@ def run_qa(
             (start, out_duration if end == float("inf") else end)
             for start, end in freeze
         ]
-        source_text = str(manifest.get("video", {}).get("path") or "")
+        source_text = str(video.get("path") or "")
         source_video = Path(source_text)
         if source_text and not source_video.is_absolute():
             source_video = workdir / source_video
@@ -1612,17 +1648,12 @@ def _finish(
     return report
 
 
-def attach_to_manifest(workdir: Path, report: QAReport) -> None:
+def attach_to_manifest(workdir: Path, report: QAReport, *, manifest: dict[str, Any] | None = None) -> None:
     """Persist the QA summary into manifest.json for downstream tooling."""
     path = workdir / "manifest.json"
-    if not path.exists():
+    data = manifest if manifest is not None else read_manifest_for_update(workdir)
+    if data is None:
         return
-    data = read_json(path, {}) or {}
-    snapshot = data.get("settings_snapshot")
-    if isinstance(snapshot, dict) and "ollama_url" in snapshot:
-        endpoint = public_ollama_url(snapshot.pop("ollama_url"))
-        if endpoint is not None:
-            snapshot["ollama_url"] = endpoint
     summary = report.summary
     data["qa"] = summary
     if "pending_settings_stages" in data:

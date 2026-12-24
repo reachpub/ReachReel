@@ -108,6 +108,30 @@ class CliRootTest(unittest.TestCase):
         )
         self.assertEqual(val_alias.exit_code, 0, msg=val_alias.output)
 
+    def test_every_public_example_validates_by_its_runnable_command_path(self) -> None:
+        root = self.runner.invoke(self.cli, ["--help"])
+        self.assertEqual(root.exit_code, 0, root.output)
+        for flag in ("--all-options", "--man"):
+            self.assertNotIn(flag, root.output)
+        result = self.runner.invoke(self.cli, ["inspect", "list", "--format", "json"])
+        self.assertEqual(result.exit_code, 0, result.output)
+        commands = json.loads(result.output)
+        self.assertIn("voice-profile create", {row["command"] for row in commands})
+        for row in commands:
+            with self.subTest(command=row["command"]):
+                path = row["command"]
+                help_result = self.runner.invoke(self.cli, [*path.split(), "--help"])
+                self.assertEqual(help_result.exit_code, 0, help_result.output)
+                description = self.runner.invoke(self.cli, ["inspect", "describe", path, "--format", "json"])
+                self.assertEqual(description.exit_code, 0, description.output)
+                self.assertEqual(json.loads(description.output)["id"], row["id"])
+                example = self.runtime.registry.get_definition(row["id"]).examples[0].inputs
+                check = self.runner.invoke(
+                    self.cli, ["inspect", "validate", path, "--input", "-", "--format", "json"],
+                    input=json.dumps(example),
+                )
+                self.assertEqual(check.exit_code, 0, check.output)
+
     def test_main_entrypoint_version_and_status(self) -> None:
         buf = io.StringIO()
         with redirect_stdout(buf):
@@ -200,6 +224,8 @@ class CliRootTest(unittest.TestCase):
         from unittest.mock import patch
 
         from reachreel.pipeline.orchestrator import Pipeline
+
+        self.enterContext(patch("reachreel.core.config.Settings.environment_values", return_value={}))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

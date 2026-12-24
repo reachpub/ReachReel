@@ -150,7 +150,8 @@ class FineTuningIntegrationTest(unittest.TestCase):
                 },
             },
         )
-        # Build full job without any external model (audio_override + --subtitle-timing segments + selectable subtitles).
+        # Record completed analysis so make can reuse the fixture without contacting a model.
+        atomic_write_json(workdir / "profile.json", {"status": "unavailable"})
         run(
             _cli(
                 "make",

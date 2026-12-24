@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..core.config import Settings
-from ..core.progress import path_progress, progress
+from ..core.progress import emit_progress, has_progress_sink, path_progress, progress
 from ..core.util import ffmpeg_bin, ffmpeg_full, run
 from ..domain.cuts import CutList
 from ..domain.models import Cue
@@ -402,7 +402,7 @@ def _render(
 
 
 def _encode(cmd: list[str], progress_path: Path, duration: float) -> None:
-    if not LOG.isEnabledFor(logging.INFO) or not duration > 0:
+    if not duration > 0 or (not LOG.isEnabledFor(logging.INFO) and not has_progress_sink()):
         run(cmd, timeout=3600)
         return
 
@@ -410,6 +410,7 @@ def _encode(cmd: list[str], progress_path: Path, duration: float) -> None:
     progress_path.touch()
     with progress_path.open(encoding="utf-8", errors="replace") as stream:
         percent = 0
+        emit_progress(percent, 100)
         pending = ""
 
         def poll() -> str | None:
@@ -423,6 +424,7 @@ def _encode(cmd: list[str], progress_path: Path, duration: float) -> None:
             if latest == percent:
                 return None
             percent = latest
+            emit_progress(percent, 100)
             return t("progress.encoding", percent=percent)
 
         cmd = [cmd[0], "-nostats", "-progress", f"file:{progress_path}", *cmd[1:]]

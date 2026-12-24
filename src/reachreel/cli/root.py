@@ -5,16 +5,19 @@ import csv
 import io
 import json
 import sys
+from collections.abc import Callable
+from functools import wraps
 from typing import Any
 
 import click
 from apcore_kit.cli import (
-    CliApprovalHandler,
     ExposureFilter,
+    ModuleErrorContext,
+    build_module_command,
     format_exec_result,
 )
 from apcore_kit.cli.cli import GroupedModuleGroup, collect_input, format_preflight_result
-from apcore_kit.cli.display_helpers import get_cli_display_fields
+from apcore_kit.cli.display_helpers import get_cli_display_fields, get_display
 from apcore_kit.cli.exit_codes import exit_code_for_error
 from apcore_kit.cli.output import format_module_detail, resolve_format
 from apcore_kit.cli.validate import preflight_exit_code
@@ -22,29 +25,43 @@ from apcore_kit.cli.validate import preflight_exit_code
 from .. import __version__
 from ..capabilities import ReachReelRuntime, create_runtime
 from ..capabilities.errors import EXIT_CODES
+from ..capabilities.outcomes import current_call, execution_run, invocation
 from ..core.config import read_config_file
 from ..core.util import setup_logging
 from ..i18n import negotiate_language, set_language, t
 from ..pipeline.context import ContextError, HostContext, resolve_config_path, use_host_context
+from .approval import ReachReelApprovalHandler
 from .local_commands import register_local_commands
 
 _STRIPPED_KIT_OPTIONS = frozenset({"sandbox", "approval_token"})
 _EXPOSURE_FILTER = ExposureFilter(mode="exclude", exclude=["reel.internal.*"])
 
 
-def _result_exit_code(result: Any) -> int:
-    """Compute a consistent CLI exit code across TTY and machine-readable outputs."""
-    if not isinstance(result, dict):
-        return 0
-    top_exit = result.get("exit_code")
-    if isinstance(top_exit, int) and top_exit != 0:
-        return top_exit
-    summary = result.get("summary")
-    if isinstance(summary, dict) and isinstance(summary.get("exit_code"), int) and summary["exit_code"] != 0:
-        return summary["exit_code"]
-    if result.get("ok") is False:
-        return 1
-    return 0
+class _CliExecutor:
+    """Identify actual dispatches even when Kit exits on Ctrl-C before on_error."""
+
+    def __init__(self, executor: Any) -> None:
+        self.is_governed = executor.is_governed
+        self.validate = executor.validate
+        self.call = self._tracked(executor.call)
+        self.call_with_trace = self._tracked(executor.call_with_trace, trace=True)
+        self.stream = self._tracked(executor.stream)
+        self.stream_with_completion = self._tracked(executor.stream_with_completion)
+
+    @staticmethod
+    def _tracked(dispatch: Callable[..., Any], *, trace: bool = False) -> Callable[..., Any]:
+        @wraps(dispatch)
+        def invoke(module_id: str, *args: Any, **kwargs: Any) -> Any:
+            call = current_call()
+            call.module_id = module_id
+            response = dispatch(module_id, *args, **kwargs)
+            if trace:
+                # Kit prints the trace before invoking on_result.
+                call.returned(module_id, response[0])
+                call.trace_pending = True
+            return response
+
+        return invoke
 
 
 class ReachReelGroup(GroupedModuleGroup):
@@ -52,16 +69,22 @@ class ReachReelGroup(GroupedModuleGroup):
 
     def __init__(self, runtime: ReachReelRuntime, **kwargs: Any) -> None:
         self._runtime = runtime
+        self._cli_executor = _CliExecutor(runtime.executor)
         super().__init__(
             registry=runtime.registry,
-            executor=runtime.executor,
+            executor=self._cli_executor,
             host_config=False,
             print_result=False,
             exposure_filter=_EXPOSURE_FILTER,
             on_result=self._on_result,
+            on_error=self._on_error,
             exit_codes=EXIT_CODES,
             **kwargs,
         )
+
+    def get_help(self, ctx: click.Context) -> str:
+        # Kit adds hints for options only available on its standalone CLI.
+        return super().get_help(ctx).partition("\nUse --help --all-options")[0].rstrip()
 
     def invoke(self, ctx: click.Context) -> Any:
         verbose = bool(ctx.params.get("verbose", False))
@@ -88,46 +111,95 @@ class ReachReelGroup(GroupedModuleGroup):
         if host.ui_language:
             set_language(negotiate_language(explicit=host.ui_language))
         setup_logging(verbose=host.verbose, quiet=host.quiet)
-        with use_host_context(host):
+        with use_host_context(host), execution_run("cli"), invocation():
             return super().invoke(ctx)
 
     def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
         cmd = super().get_command(ctx, cmd_name)
-        if cmd is not None and cmd_name not in self.commands:
-            params: list[click.Parameter] = []
-            for param in cmd.params:
-                if param.name in _STRIPPED_KIT_OPTIONS:
+        if cmd is None or cmd_name in self.commands:
+            return cmd
+        if isinstance(cmd, click.Group):
+            # Kit 0.3.1 omits on_error and exit_codes when constructing a subgroup.
+            # Project only its exposed members with the same hooks as top-level commands.
+            group = click.Group(cmd_name)
+            exposed = set(cmd.list_commands(ctx))
+            for module_id in self._runtime.registry.list():
+                definition = self._runtime.registry.get_definition(module_id)
+                if definition is None or not _EXPOSURE_FILTER.is_exposed(module_id):
                     continue
-                if isinstance(param, click.Option) and param.name == "config_path" and "--config" not in param.opts:
-                    param.opts = [*param.opts, "--config"]
-                if (
-                    isinstance(param, click.Option)
-                    and param.name == "format"
-                    and isinstance(param.type, click.Choice)
-                    and "text" not in param.type.choices
-                ):
-                    param.type = click.Choice(["text", *param.type.choices])
-                params.append(param)
-            cmd.params = params
+                display = get_display(definition).get("cli") or {}
+                alias = display.get("alias") or module_id
+                group_name = display.get("group")
+                if group_name is None:
+                    group_name, _, alias = alias.partition(".")
+                if group_name != cmd_name or alias not in exposed:
+                    continue
+                child = build_module_command(
+                    definition, self._cli_executor, cmd_name=alias,
+                    host_config=False, print_result=False, on_result=self._on_result,
+                    on_error=self._on_error, exit_codes=EXIT_CODES,
+                )
+                approval = bool(getattr(definition.annotations, "requires_approval", False))
+                group.add_command(self._prepare_command(child, approval=approval))
+            self.add_command(group)
+            return group
+        return self._prepare_command(cmd)
+
+    @staticmethod
+    def _prepare_command(cmd: click.Command, *, approval: bool = False) -> click.Command:
+        # The embedded CLI does not mount Kit's global --all-options flag.
+        cmd.epilog = None
+        cmd.params = [param for param in cmd.params if param.name not in _STRIPPED_KIT_OPTIONS]
+        for param in cmd.params:
+            if not isinstance(param, click.Option):
+                continue
+            if approval and param.name in {"yes", "dry_run", "approval_timeout"}:
+                param.hidden = False
+            if param.name == "config_path" and "--config" not in param.opts:
+                param.opts = [*param.opts, "--config"]
+            if param.name == "format" and isinstance(param.type, click.Choice) and "text" not in param.type.choices:
+                param.type = click.Choice(["text", *param.type.choices])
         return cmd
 
+    @staticmethod
+    def _on_error(error: ModuleErrorContext) -> None:
+        ctx = click.get_current_context(silent=True)
+        if current_call().module_id is not None and (ctx is None or not ctx.params.get("dry_run")):
+            current_call().failed(error.module_id, error.code, error.exit_code)
+
     def _on_result(self, result: Any, module_id: str) -> None:
+        call = current_call()
+        if not call.trace_pending:
+            call.returned(module_id, result)
+        call.trace_pending = False
         ctx = click.get_current_context(silent=True)
         explicit_format = ctx.params.get("format") if ctx is not None else None
         fields = ctx.params.get("fields") if ctx is not None else None
-        if (explicit_format is None and not fields) or explicit_format == "text":
-            renderer = self._runtime.renderers.get(module_id)
+        human = (explicit_format is None and not fields) or explicit_format == "text"
+        renderer = self._runtime.renderers.get(module_id) if human else None
+        try:
             if renderer is not None and isinstance(result, dict):
                 rc = renderer(result)
-                exit_code = rc if isinstance(rc, int) and rc != 0 else _result_exit_code(result)
-                if exit_code:
-                    raise SystemExit(exit_code)
-                return
-        target_format = "json" if explicit_format in (None, "text") else explicit_format
-        format_exec_result(result, target_format, fields=fields)
-        exit_code = _result_exit_code(result)
-        if exit_code:
-            raise SystemExit(exit_code)
+                if isinstance(rc, str):
+                    click.echo(rc)
+                elif isinstance(rc, int) and not isinstance(rc, bool) and rc:
+                    call.exit_code = rc
+            else:
+                target_format = "json" if explicit_format in (None, "text") else explicit_format
+                format_exec_result(result, target_format, fields=fields)
+        except KeyboardInterrupt:
+            # Kit converts this to SystemExit before the error callback.
+            call.output_failed = True
+            call.output_exit_code = 130
+            raise
+        if call.exit_code:
+            raise SystemExit(call.exit_code)
+
+
+def _command_path(definition: Any) -> str:
+    alias = get_cli_display_fields(definition)[0] or definition.module_id
+    group = (get_display(definition).get("cli") or {}).get("group")
+    return f"{group} {alias}" if group else alias
 
 
 def _resolve_inspect_module_id(registry: Any, identifier: str) -> str | None:
@@ -139,7 +211,7 @@ def _resolve_inspect_module_id(registry: Any, identifier: str) -> str | None:
         if mdef is None:
             continue
         cli_alias, _, _ = get_cli_display_fields(mdef)
-        if cli_alias == identifier:
+        if identifier in (cli_alias, _command_path(mdef)):
             return module_id
     return None
 
@@ -195,7 +267,7 @@ def _build_inspect_group(runtime: ReachReelRuntime) -> click.Group:
                 m
                 for m in modules
                 if query in (getattr(m, "module_id", "") or "").lower()
-                or query in (get_cli_display_fields(m)[0] or "").lower()
+                or query in _command_path(m).lower()
                 or query in (getattr(m, "description", "") or "").lower()
             ]
         if annotation:
@@ -212,10 +284,10 @@ def _build_inspect_group(runtime: ReachReelRuntime) -> click.Group:
         rows: list[dict[str, Any]] = []
         for m in modules:
             canonical_id = getattr(m, "module_id", "") or ""
-            command_name, desc, tags_val = get_cli_display_fields(m)
+            _, desc, tags_val = get_cli_display_fields(m)
             entry: dict[str, Any] = {
                 "id": canonical_id,
-                "command": command_name,
+                "command": _command_path(m),
                 "description": desc,
                 "tags": tags_val,
             }
@@ -305,7 +377,7 @@ def _build_inspect_group(runtime: ReachReelRuntime) -> click.Group:
 
 def build_cli(runtime: ReachReelRuntime | None = None) -> tuple[ReachReelGroup, ReachReelRuntime]:
     """Build the native ReachReel Click root CLI backed by a ReachReelRuntime."""
-    rt = runtime if runtime is not None else create_runtime(approval_handler=CliApprovalHandler())
+    rt = runtime if runtime is not None else create_runtime(approval_handler=ReachReelApprovalHandler())
     root = ReachReelGroup(
         rt,
         name="reachreel",

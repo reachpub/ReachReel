@@ -4,22 +4,24 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from ...outcomes import result_exit_code
+
 
 def render_edit(result: dict[str, Any]) -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int(result.get("exit_code", 0 if result.get("ok", True) else 1))
+    return result_exit_code(result)
 
 
 def render_suggest_cuts(result: dict[str, Any]) -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 0
+    return result_exit_code(result)
 
 
 def render_import(result: dict[str, Any]) -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int(result.get("exit_code", 0 if result.get("ok", True) else 1))
+    return result_exit_code(result)
 
 
 def render_undo(result: dict[str, Any]) -> int:
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    return int(result.get("exit_code", 0 if result.get("ok", True) else 1))
+    return result_exit_code(result)

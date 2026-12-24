@@ -8,9 +8,23 @@
 
 - Export translated SRT files with `reachreel translate-subtitles` while keeping the original cue timings.
 
+### Changed
+
+- Show full grouped command paths such as `voice-profile create` in `inspect list` and accept quoted paths in `inspect describe` and `inspect validate`. Remove unsupported root help hints and correct manual join options in examples.
+- Require confirmation to delete a local voice profile. Use `--yes` for scripts. Ambient auto-approval cannot authorize deletion.
+- Share business exit codes across the CLI and worker and correlate results by run ID.
+
 ### Fixed
 
 - Name the target language in the translation prompts and reject detected language mismatches before replacing an exported SRT.
+- Keep the voice library and standalone video checks usable after a saved narrator is removed. Avoid repeating analysis for a storage path change and preserve damaged job manifests on join retries.
+- Keep imported subtitles and narration on resume, preserve the actual mix target when rendering alone and recheck the video when QA thresholds change.
+- Serialize job settings and standalone QA writes with the pipeline. Preserve zero margins, disabled options and mix loudness, and reject invalid settings.
+- Protect voice profile deletion and job metadata reads from symlink redirects.
+- Reject stale job writes and invalid quality settings. Keep the video reference when saving settings before the first manifest and preserve QA reports when job metadata is corrupt.
+- Require explicit consent for streamed voice profile deletion. Align approval exits, redact unknown capability names and report interrupted executions as exit 130.
+- Restore per-job settings on batch resume and replan explicit changes before reuse.
+- Recover missing video references in partial jobs and repeat QA when the report and job summary disagree.
 
 ## [0.11.0] - 2026-12-22
 

@@ -2,26 +2,48 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 from typing import Any
 
 from apcore_kit.core import ModuleError
 
 from ..core.util import setup_logging
-from ..i18n import negotiate_language, set_language
+from ..i18n import negotiate_language, set_language, t
 from ..pipeline.context import HostContext, use_host_context
-from .errors import EXIT_CODES
+from .outcomes import MODULE_ID_ERRORS, error_exit_code, execution_run, result_exit_code
 from .runtime import create_runtime
+from .worker_events import worker_events
 
 
 def run_request(payload: dict[str, Any]) -> int:
+    """Send advisory result metadata while keeping the process exit authoritative."""
+    version = payload.get("event_protocol") if isinstance(payload, dict) else None
+    with worker_events(version) as events:
+        error_code = None
+        try:
+            code = _execute_request(payload)
+        except ModuleError as exc:
+            error_code = exc.code
+            message = t("error.unknown_capability") if error_code in MODULE_ID_ERRORS else str(exc)
+            sys.stderr.write(f"{message}\n")
+            code = error_exit_code(error_code)
+        except Exception as exc:  # noqa: BLE001 - worker boundary reports clean exit code
+            sys.stderr.write(f"{exc}\n")
+            code = 1
+        if events is not None:
+            events.result(code, error_code)
+        return code
+
+
+def _execute_request(payload: dict[str, Any]) -> int:
     """Execute one validated capability request inside a fresh runtime."""
     if not isinstance(payload, dict):
         sys.stderr.write("Worker request must be a JSON object.\n")
         return 2
     capability_id = payload.get("capability_id")
     inputs = payload.get("inputs")
-    host_context = payload.get("host_context") or {}
+    host_context = payload.get("host_context", {})
     if not isinstance(capability_id, str) or not capability_id.strip():
         sys.stderr.write("Worker request requires a non-empty 'capability_id'.\n")
         return 2
@@ -32,6 +54,10 @@ def run_request(payload: dict[str, Any]) -> int:
         sys.stderr.write("Worker request 'host_context' must be an object.\n")
         return 2
 
+    run_id = host_context.get("run_id")
+    if run_id is not None and (not isinstance(run_id, str) or not re.fullmatch(r"[a-f0-9]{32}", run_id)):
+        sys.stderr.write("Invalid worker run ID.\n")
+        return 2
     ui_lang = host_context.get("ui_language")
     if isinstance(ui_lang, str) and ui_lang:
         set_language(negotiate_language(explicit=ui_lang))
@@ -48,30 +74,12 @@ def run_request(payload: dict[str, Any]) -> int:
 
     runtime = create_runtime(include_internal=True)
     try:
-        if runtime.registry.get_definition(capability_id) is None:
-            sys.stderr.write(f"Unknown capability: {capability_id}\n")
-            return 2
-        with use_host_context(host):
+        with use_host_context(host), execution_run("worker", run_id):
             result = runtime.call(capability_id, inputs)
-    except ModuleError as exc:
-        sys.stderr.write(f"{exc}\n")
-        return int(EXIT_CODES.get(exc.code or "", 1))
-    except Exception as exc:  # noqa: BLE001 - worker boundary reports clean exit code
-        sys.stderr.write(f"{exc}\n")
-        return 1
     finally:
         runtime.close()
 
-    if isinstance(result, dict):
-        top_exit = result.get("exit_code")
-        if isinstance(top_exit, int) and top_exit != 0:
-            return int(top_exit)
-        summary = result.get("summary")
-        if isinstance(summary, dict) and isinstance(summary.get("exit_code"), int) and summary["exit_code"] != 0:
-            return int(summary["exit_code"])
-        if result.get("ok") is False:
-            return 1
-    return 0
+    return result_exit_code(result)
 
 
 def main() -> int:

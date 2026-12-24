@@ -18,6 +18,7 @@ from apcore_kit.core import (
 )
 
 from .errors import build_error_code_registry
+from .outcomes import invocation
 from .plugin import FeatureHost, FeaturePlugin, HumanRenderer
 from .plugins import BUILTIN_PLUGINS
 
@@ -41,7 +42,12 @@ class ReachReelRuntime:
         context: Context[Any] | None = None,
     ) -> dict[str, Any]:
         """Dispatch a registered capability through the governed executor."""
-        return self.executor.call(capability_id, inputs, context=context)
+        with invocation(capability_id) as call:
+            if context is None:
+                context = Context.create(data={"run_id": call.run.run_id, "origin": call.run.origin})
+            result = self.executor.call(capability_id, inputs, context=context)
+            call.returned(capability_id, result)
+            return result
 
     def close(self) -> None:
         """Shut down the executor's internal sync bridge cleanly."""

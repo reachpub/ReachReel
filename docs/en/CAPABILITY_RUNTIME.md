@@ -6,7 +6,7 @@ This specification defines ReachReel's clean-slate, plugin-modular architecture 
 
 Related docs: [Development](DEVELOPMENT.md), [Desktop and multi-frontend architecture](DESKTOP_ARCHITECTURE.md), [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md), [Video analysis and cutting](VIDEO_ANALYSIS_AND_CUTTING.md), [Roadmap](ROADMAP.md).
 
-The [phase two governance proposal](#execution-governance) covers call outcomes, consistent writes, confirmation and recovery.
+[Unified execution governance](#execution-governance) covers results, consistent writes, confirmation, cancellation and progress replay.
 
 ## 1. Architectural principles and boundaries
 
@@ -131,7 +131,7 @@ Verified directly against local `apcore 0.35.0` (`core/python/v0.35.0`) and `apc
 | **Module registration & metadata** | `apcore_kit.core.Registry`, `Module`, `ModuleAnnotations`, `ModuleExample`, `metadata["display"]` | Each plugin implements `schemas.py` + `modules.py` and registers into `host.registry` |
 | **CLI projection & command grouping** | `GroupedModuleGroup` + `build_module_command(..., host_config=False, print_result=False)` reads `display.cli.group` & `display.cli.alias` | Zero edits to `cli/root.py`: set `group=""` for a top-level command (`reachreel status`) or `group="cover"` for a nested group (`reachreel cover generate`) |
 | **Visibility & internal isolation** | `ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` omits internal modules from `--help` and shell completion | Studio-only capabilities use `reel.internal.*` IDs and `discoverable=False` |
-| **Interactive confirmation** | `CliApprovalHandler` + `requires_approval=True` / `destructive=True` handles `-y/--yes` | Declare the annotation; no custom `input()` prompts |
+| **Confirmation** | Core enforces `requires_approval=True` and `destructive=True`. Kit supplies `-y/--yes`. | The CLI host confirms profile deletion as described in §7.4. |
 | **Discovery & introspection** | `apcore_kit.cli.discovery` (`list`, `describe`, `validate`) + tag filtering | Tag every module with `plugin:<name>` so `reachreel inspect list --tag plugin:delivery` works automatically |
 | **Structured errors & guidance** | `ErrorCodeRegistry`, `ModuleError(suggestion=..., ai_guidance=..., retryable=...)`, `apcore_kit.cli.module_errors` | Plugins register `REEL_<DOMAIN>_*` codes into `host.error_codes` |
 | **Cross-plugin observability** | Step 11 `OutcomeObserver` | `create_runtime()` defaults to no observers. See §7 for optional diagnostics and early rejections. |
@@ -153,8 +153,8 @@ from typing import Any, Protocol
 
 from apcore_kit.core import ErrorCodeRegistry, Registry
 
-# Returns an optional exit code (e.g., QA summary.exit_code); None implies 0.
-HumanRenderer = Callable[[dict[str, Any]], int | None]
+# Renderers may print directly, return text, or override the business exit code.
+HumanRenderer = Callable[[dict[str, Any]], int | str | None]
 
 
 @dataclass
@@ -204,6 +204,7 @@ from apcore_kit.core import (
 )
 
 from .errors import build_error_code_registry
+from .outcomes import invocation
 from .plugin import FeatureHost, FeaturePlugin, HumanRenderer
 from .plugins import BUILTIN_PLUGINS
 
@@ -224,7 +225,12 @@ class ReachReelRuntime:
         *,
         context: Context[Any] | None = None,
     ) -> dict[str, Any]:
-        return self.executor.call(capability_id, inputs, context=context)
+        with invocation(capability_id) as call:
+            if context is None:
+                context = Context.create(data={"run_id": call.run.run_id, "origin": call.run.origin})
+            result = self.executor.call(capability_id, inputs, context=context)
+            call.returned(capability_id, result)
+            return result
 
     def close(self) -> None:
         self.executor.close()
@@ -305,10 +311,10 @@ Dropping legacy `argparse` baggage eliminates every schema/CLI conflict up front
 | **Output formatting** | Native `apcore_kit.cli` `--format text\|json\|table\|yaml\|jsonl` + `--fields` (plugin `HumanRenderer` is the default `text` output across TTY and pipes; explicit `--format json` or `--fields` outputs structured data) | Consistent machine output across every plugin; zero ad-hoc `--json` branches. |
 | **Container format flag** | `--video-format mp4\|mov` (on `export` and `pick`) | Eliminates collision with Kit's reserved `--format`; both commands are 100% natively generated. |
 | **Output file path flag** | `--output-path` (field `output_path: str \| None` on `licenses`) | Avoids `schema_parser.py`'s `*_file` → `click.Path(exists=True)` rule that rejects non-existent destination files. |
-| **Approval / confirmation** | Native `-y / --yes` wired to `CliApprovalHandler` + `requires_approval` / `destructive` annotations | Replaces custom `input()` prompts and removes collision with reserved `yes`. |
+| **Approval / confirmation** | `ReachReelApprovalHandler` extends `CliApprovalHandler` | Reserve `yes` for Kit's `-y/--yes` option. See §7.4. |
 | **Business previews vs. preflight** | Dedicated `plan`, `batch-plan`, and `suggest-cuts` commands (`readonly=True`); reserve `--dry-run` for `apcore` preflight (`Executor.validate()`) | Crystal-clear separation between schema/governance preflight and ReachReel's probe/cache execution plan. |
 | **Boolean toggles** | Positive-named Pydantic `bool \| None` fields (`--bgm/--no-bgm`, `--oral-polish/--no-oral-polish`, `--speech/--no-speech`, `--enabled/--no-enabled`) | Matches `schema_to_click_options` native `--flag/--no-flag` pairs with zero double-negatives. |
-| **Repeatable & structured inputs** | Repeated scalar arrays (`--join-clip "clip.mp4:0-5"`, `--segment-audio "1=/path/a.wav"`) and JSON/`@file` objects (`--join-details`) | Natively parsed by `apcore_kit.cli.schema_parser` (`multiple=True`, `VALUE\|JSON`, `JSON\|@FILE`). |
+| **Repeatable & structured inputs** | Repeated scalar arrays (`--join-clips "clip.mp4:0-5"`, `--segment-audio "1=/path/a.wav"`) and JSON/`@file` objects (`--join-details`) | Natively parsed by `apcore_kit.cli.schema_parser` (`multiple=True`, `VALUE\|JSON`, `JSON\|@FILE`). |
 | **Global options** | Root Click group options: `reachreel [--language zh\|en] [--ui-language en\|zh\|zh-CN] [--content-language zh\|en] [--voice-language TAG] [--config FILE] [--verbose \| -q] [--cache-dir DIR] [--no-cache] <command> ...` | Standard Click model; eliminates 200 lines of dual-position flag hacks. |
 | **Machine discovery** | `reachreel inspect list\|describe\|validate` backed by `apcore_kit.cli.discovery` + `SchemaExporter` | Replaces 169-line `argparse` reflection in `cli/contract.py` with canonical JSON Schema, tags, and examples. |
 
@@ -317,7 +323,7 @@ Dropping legacy `argparse` baggage eliminates every schema/CLI conflict up front
 We do **not** mount `create_cli()` wholesale because even with `host_config=False, apcli=False`, `create_cli()` adds unauthenticated ACL assertion flags (`--identity-id`, `--identity-type`, `--role`, `--all-options`, `--log-level`) to root `--help`. Instead, `cli/root.py` subclasses `apcore_kit.cli.cli.GroupedModuleGroup` as `ReachReelGroup`:
 
 1. Pre-scans `--config` and `--ui-language` before instantiating commands so all descriptions and help strings render via `i18n.t()`.
-2. Passes `registry=runtime.registry`, `executor=runtime.executor`, `host_config=False`, `print_result=False`, `exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])`, plus `on_result` / `exit_codes` hooks directly to `GroupedModuleGroup`.
+2. Passes `registry=runtime.registry`, `executor=runtime.executor`, `host_config=False`, `print_result=False`, `exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])`, plus `on_result` / `on_error` / `exit_codes` hooks directly to `GroupedModuleGroup`. Kit 0.3.1 omits `on_error` and `exit_codes` on nested commands. On first group access, the host uses `build_module_command` for its exposed members with the same hooks and option filtering. Keep a regression test for denial and missing-profile exits.
 3. In `get_command()`, strips only `--sandbox` and `--approval-token` (inapplicable to local ReachReel) while retaining `--format`, `--fields`, `--input`, `--yes`, `--dry-run`, and `--trace`.
 4. Stores global options in `HostContext` on `click.Context.obj` and binds a `ContextVar` via `use_host_context`. Kit constructs its own Core context. Keep undeclared keys out of `extra_input`.
 5. In `on_result(result, module_id)`: when `--format` is omitted (without `--fields`) or set to `text` and `module_id` has a registered `HumanRenderer`, invokes the plugin renderer (honoring any returned exit code such as QA `summary.exit_code`); otherwise delegates to `apcore_kit.cli.format_exec_result()`.
@@ -356,6 +362,7 @@ All capability input models inherit `ReachReelInput(BaseModel)` with `model_conf
 | | `import` | `reel.job.import_artifacts` | `readonly=False, open_world=False` | `1: workdir`; `script_path`, `subtitles_path`, `narration_audio_path`, `segment_audio: list[str]`, `background_music_path`, `cut_list_path`, `timeline_path`, `update_video`, `preview_only: bool = False`. |
 | | `undo` | `reel.job.undo` | `readonly=False, open_world=False` | `1: workdir`; `update_video`, `subtitle_timing`, `skip_video_check`, `fail_on_warning`, `preview_only: bool = False`. Shared by CLI `reachreel undo <workdir>` and Studio `POST /api/jobs/{id}/undo`. |
 | | *(hidden via `ExposureFilter`)* | `reel.internal.audition_segment` | `readonly=False, open_world=False, discoverable=False` | `workdir`, `segment_id`, `force`. Used by Studio `POST /api/jobs/{id}/segments/{seg_id}/audition`. |
+| `voice_profiles` | `voice-profile delete` | `reel.voice_profile.delete` | `destructive=True, requires_approval=True` | `1: name`. Delete one local voice profile after confirmation. |
 | **Local host utilities** | `studio`, `config`, `cache`, `voices`, `inspect` | *(host Click commands)* | — | Local server launch, `$EDITOR` editing, local cache cleanup, `afplay` voice audition, and `apcore` discovery (`list`/`describe`/`validate`). |
 
 ### 4.4 Contributor guide & automated plugin conformance gate
@@ -477,36 +484,39 @@ done
 
 <a id="execution-governance"></a>
 
-## 7. Phase two proposal for unified execution governance
+## 7. Phase two unified execution governance
 
-**Status — proposed, after the migration in §6.** This is a follow-up to the entire migration, separate from the CLI milestone in §6. The reference environment is Python 3.12, `apcore==0.35.0` and `apcore-kit[cli]==0.3.1`. The reviewed codebase includes the `voice_profiles` feature (shipped in `v0.11.0`). It registers seven plugins and 27 public capabilities, with an additional internal audition capability in Studio. Treat the counts as a snapshot.
+The CLI and worker share business exit codes, write locks and execution context. Studio HTTP settings, queue cancellation and event replay remain design targets.
 
-The acceptance scenarios are concrete. A script gets the same QA verdict as Studio. Saving settings during a render cannot silently overwrite the render checkpoint. After canceling and reconnecting, a creator can distinguish successive runs of the same job and resume from the last valid artifacts.
+Acceptance requires the same QA verdict across CLI and Studio, settings that survive a save and reload, and no lost checkpoints under concurrent writes. Canceling a run must stop its processes. After reconnecting, a creator can distinguish successive runs of one job and resume from the last valid artifacts.
+
+**Scope.** The result, write protection and cancellation paths work with both structured and log-only workers. The stage order, public capability IDs and disk-based recovery remain unchanged.
 
 ### 7.1 Ownership and trust
 
 **Skip product ACLs for this release.** The local CLI, Studio and its workers act for the same OS user. `APCore.local` already supports a single principal without a custom `Authorizer` or audit sink. Keep local defaults. There is no role matrix, identity store, ACL file or audit database to maintain. Reconsider this decision before accepting requests from distinct users, remote delegates or untrusted extensions with different file or action permissions.
 
-- Keep Studio on loopback by default. Retain token and Origin checks, fixed routes, upload limits, preview allowlists and `resolve_job`. In `discover_jobs`, resolve each candidate and verify containment under `work_root` before reading job markers. Allow an explicitly pinned directory by exact canonical match. Recheck the target before writing. The browser cannot select a capability ID, arbitrary path, host configuration or approval flag. `ExposureFilter` and `discoverable=False` control discovery only.
+- Keep Studio on loopback by default. Retain token and Origin checks, fixed routes, upload limits, preview allowlists and `resolve_job`. In `discover_jobs`, resolve each candidate and verify containment under `work_root` before reading job markers. Allow an explicitly pinned directory by exact canonical match. Studio and workdir status reject metadata symlinks whose targets are outside the job directory. Recheck the target before writing. The browser cannot select a capability ID, arbitrary path, host configuration or approval flag. `ExposureFilter` and `discoverable=False` control discovery only.
 - Use `apcore_kit.core` for registry, schema validation, execution, approval and outcome observation. Keep explicit plugins, both executor timeouts at zero, bounded external commands and `runtime.close()` at host shutdown. Keep `apcore_kit.cli` for projection with `host_config=False` and `print_result=False`.
 - Make one executor call per capability. `make` and batch orchestration call application services directly. Instrument stage boundaries in `Pipeline._run_stages` and the separate QA path, including cache hits, without recursively dispatching or relocking. Engines and per-frame, per-segment and per-cue loops stay framework-free.
 - `AdmissionGuard.acquire(view)` receives module, caller, attempt, partition, generation and remaining time without inputs or workdir. Reserve it for measured in-process contention. Keep prerequisite checks in `Pipeline` and services, stale checks in `StageInputs.first_stale`, and cross-process exclusion in OS locks. A `Normalizer` can perform pure input normalization before validation. Neither it nor a `UnitOfWorkFactory` should own media I/O, retries or rollback of FFmpeg writes.
 
 ### 7.2 One call scope across three entry paths
 
-| Entry and current dispatch | Proposed integration point | Completion owner |
+| Entry and dispatch | Integration point | Completion owner |
 |---|---|---|
 | `cli/root.py` → `GroupedModuleGroup` → `runtime.executor` | Wrap `ReachReelGroup.invoke` in the host scope. Kit creates its own Core context. Wrapping `runtime.call` alone misses these commands. | `on_result`, `on_error` and the outer Click boundary |
 | `server/app.py` → `StudioState.call_capability` → `runtime.call` | Bind the trusted configuration per request. Share the request ID across multiple calls such as job details. | The runtime records each capability result. HTTP maps it to the existing response. |
 | `server/runner.py` → `capabilities/worker.py` → `runtime.call` | Store a run ID on `_QueuedRun` and pass it in `host_context` to every fresh stage process. | Worker reports the capability result. Runner owns stage and job state. |
 
-1. Add a small call scope in `capabilities/runtime.py`. Generate `run_id=uuid4().hex` once per CLI invocation, HTTP operation or accepted queue run. Keep `job_id` stable across reruns. A run may contain many Core `trace_id` values. Capture `attempt_id` when available. Never accept these IDs from browser payloads or use them in cache keys, manifests or settings snapshots.
+1. Use `capabilities/outcomes.py` to generate `run_id=uuid4().hex` once per CLI invocation, HTTP operation or standalone Python call. An accepted queue item owns one run ID for all workers. Reuse the submitting HTTP operation's ID when it enqueues the run. A rerun gets a new ID and keeps `job_id`. Capture Core `trace_id` and `attempt_id` only when available. Exclude correlation IDs from browser inputs, cache keys, manifests and settings snapshots.
 2. Retain immutable `HostContext` and `use_host_context` in `pipeline/context.py` for configuration, cache and languages. Bind a fresh per-call capture with a `ContextVar` token and reset in `finally`. Pass callbacks explicitly to manually created threads. For Studio, worker and direct Python calls, create `Context.create(data={"run_id": run_id, "origin": origin})` when no context is supplied. Preserve supplied contexts. Use the host scope for CLI correlation. Avoid undeclared schema fields, private Kit hooks and serialized Core objects.
-3. Keep the synchronous `runtime.call` dictionary/exception contract. An async `invoke` would return an `InvocationOutcome`. Never dispatch a second time to retrieve it. Separate help, Click parsing, local utilities, `inspect validate` and `--dry-run` from executed capabilities. Keep `plan` and `suggest-cuts` as business previews.
+3. Give each `runtime.call` its own result container, including nested calls. For example, `reel.job.edit` followed by `job_detail()` → `reel.job.status` shares one run ID and yields two independent verdicts. Finalize and restore the previous scope even on exceptions. A failed refresh must never replay a completed write.
+4. Keep the synchronous `runtime.call` dictionary/exception contract. An async `invoke` would return an `InvocationOutcome`. Never dispatch again to retrieve it. Exclude help, Click parsing, local utilities, `inspect validate` and `--dry-run` from execution counts. Keep `plan` and `suggest-cuts` as business previews.
 
 ### 7.3 One business verdict with optional Core diagnostics
 
-Add `capabilities/outcomes.py`. Share its pure `result_exit_code(result)` between CLI and worker. Compute it on the full result before rendering or `--fields` selection. Prioritize a nonzero integer `exit_code`, then a nonzero integer `summary.exit_code`, then `ok is False` → 1, otherwise 0. Exclude booleans from integer checks. Preserve existing nonzero human renderer overrides during migration and test parity before removing duplicated verdict logic.
+CLI and worker share the pure `result_exit_code(result)` in `capabilities/outcomes.py`. Compute it on the full result before rendering or `--fields` selection. Prioritize a nonzero integer `exit_code`, then a nonzero integer `summary.exit_code`, then `ok is False` → 1, otherwise 0. Exclude booleans from every integer check, including the human renderer return value. For example, `{"exit_code":true,"summary":{"exit_code":3}}` must yield 3. Retain genuine nonzero renderer overrides during migration and verify parity with JSON and worker results.
 
 | Probe on the pinned SDK | Core observation | Product behavior |
 |---|---|---|
@@ -515,23 +525,53 @@ Add `capabilities/outcomes.py`. Share its pure `result_exit_code(result)` betwee
 | Missing module, missing required field or denied approval | No snapshot in these probes | Record the rejection at the host. Use Kit's existing error formatting once. |
 | Worker terminated before returning | Snapshot may be absent | Runner resolves cancellation or abnormal exit from the child process. |
 
-Install a synchronous `OutcomeObserver.observe(snapshot)` through the existing `create_runtime(outcome_observers=...)` seam. The default tuple is currently empty. Copy only `module_id`, `trace_id`, `attempt_id`, `execution_state`, `module_outcome`, `duration_ms` and `error_code` into the current capture. Step 11 supplies a snapshot dictionary. Measure host elapsed time separately. Skip inputs, outputs, free text, paths, prompts and credentials even when SDK fields are marked redacted. Avoid default payload logging by `LoggingObserver`. Core-only metrics cannot classify failed QA.
+**Consumers and defaults**
 
-The host finalizes one record per dispatch with `run_id`, `origin`, optional Core fields, verdict, error code and elapsed time. Guard against double completion when a hook raises `SystemExit`. Treat a rendering failure separately from an already completed write. No observer performs disk or network I/O. Drop optional diagnostics on failure or saturation. Keep CLI diagnostics on stderr and read-only calls free of new files. Preserve response shapes. Never retry a write based solely on `retryable`. Kit calls `on_error(ModuleErrorContext)` before formatting the error. Record the code and exit status there and return normally.
+| Data | Consumer and lifetime |
+|---|---|
+| Business verdict, process exit and domain error | Always compute once. CLI and worker use the exit code. Studio preserves its HTTP envelopes and maps domain errors via §4.5. |
+| Run and stage state | Runner owns the existing `events.jsonl` stream and SSE replay. Add `run_id` to its events. Never append a second terminal event from an observer. |
+| Core details | Opt in per runtime. The host emits one structured `DEBUG` record per dispatch to the `reachreel.execution` logger. CLI `--verbose` sends it to stderr. Ordinary Studio and worker runs keep diagnostics off. |
 
-Keep `REEL_ERROR_SPECS` as the source for the application registry, exit codes and HTTP mappings. `APCoreOptions` has no application error-registry parameter. Add the working tree's missing `REEL_VOICE_PROFILE_NOT_FOUND` and `REEL_INPUT_NOT_FOUND` (exit 2, HTTP 404) and `REEL_VOICE_PROFILE_EXISTS` (exit 1, HTTP 409). Check every emitted `REEL_*` code against the table in conformance tests. Preserve SDK codes such as `APPROVAL_DENIED`.
+The default is `outcome_observers=()`. CLI `--verbose` logs host fields. Python callers can supply `create_runtime(outcome_observers=(ExecutionObserver(),))` with `ExecutionObserver` from `reachreel.capabilities.outcomes` and enable `DEBUG` logging for Core details. The observer only copies selected snapshot fields into the current invocation.
+
+At the host boundary, record `run_id`, `origin`, `module_id`, verdict, exit or error code and elapsed time. When available, copy only `trace_id`, `attempt_id`, `execution_state`, `module_outcome`, `duration_ms` and `error_code` from the Step 11 snapshot. Measure total host time separately from Core execution time. Discard inputs, outputs, free text, paths, prompts and credentials even if marked redacted. Keep observers free of disk and network I/O. A disabled or failing observer must leave behavior unchanged. No extra log files or audit store.
+
+Kit calls `on_error(ModuleErrorContext)` before printing. Capture the error and return normally. Finalize once, even when `on_result` raises `SystemExit`. Track output failures separately from successful writes. Never retry a write based solely on `retryable`.
+
+Kit can exit on interruption before its error callback. The CLI executor adapter records the module at actual dispatch and forwards preflight unchanged. An interrupted execution records 130 once and propagates the interruption. Worker approval denial and timeout exit 46. Invalid or missing modules exit 2 in the worker, with `unknown` in the diagnostic record in place of the supplied identifier.
+
+CLI and worker map `SCHEMA_VALIDATION_ERROR` to 45 and `EXECUTION_CANCELLED` to 130. Capture the full result of `call_with_trace` before Kit prints `--trace`. When Ctrl-C interrupts trace output, rendering or formatting after a result, keep the business verdict and `business_exit_code`, record `output_failed=true` and `exit_code=130` once, and propagate the interrupt.
+
+**Already implemented.** `REEL_ERROR_SPECS` drives the application registry and CLI/HTTP mappings. `REEL_VOICE_PROFILE_NOT_FOUND` and `REEL_INPUT_NOT_FOUND` already map to 2/404, and `REEL_VOICE_PROFILE_EXISTS` to 1/409. Retain `test_all_emitted_error_codes_are_registered` for literal `REEL_*` codes and the mapping assertions in `test_voice_profiles.py`. Preserve SDK codes such as `APPROVAL_DENIED`. `APCoreOptions` has no application error-registry parameter.
 
 ### 7.4 Confirmation and consistent writes
 
-**Deletion.** `reel.voice_profile.delete` removes a directory with both safety annotations off. Set `destructive=True` and `requires_approval=True`. With those flags and a stubbed delete, Kit returned 46 on unattended denial, executed once with `--yes`, and performed zero writes with `--dry-run` while reporting approval required. Direct callers must supply an explicit approval handler. Studio and workers have no interactive handler or delete route.
+**Deletion.** `reel.voice_profile.delete` declares `destructive=True` and `requires_approval=True`. Unattended denial returns 46, `--yes` permits one execution and `--dry-run` reports the approval requirement without writing. Direct callers must explicitly supply a handler. Studio and worker do not offer interactive approval. Deletion rejects symlinks at the voice directory or profile. The CLI shows the resolved directory in the prompt. The invocation carries its path, device, inode and change time. Recheck these before removal and stop if the configuration redirects the operation or the directory changed. Creation, replacement and deletion take the same nonblocking lock on the voices directory. Move the entry into a private directory on the same filesystem, then verify the device and inode again before recursive removal. On a mismatch or removal error, restore surviving files or report their retained location if the name is occupied.
 
-Kit 0.3.1 honors `APCORE_CLI_AUTO_APPROVE=1` even with host configuration disabled. Its TTY prompt can enter stdout. For deletion, wrap `CliApprovalHandler` in the CLI host. For a matching top-level command with explicit `--yes` from Click's command line, delegate to Kit. Otherwise deny unattended or machine output, missing command context, nested requests and ambient auto-approval via `ApprovalResult`. For interactive human output show the target and consequence on stderr and delegate confirmation to Kit. Test both TTY and redirected output. Leave conditional creation/export under explicit overwrite checks. Built-in policy rules match module metadata and cannot distinguish an existing file by input alone. Restrict Studio's existing automatic overwrite to its managed export destination.
+**CLI confirmation contract.** Kit 0.3.1 honors `APCORE_CLI_AUTO_APPROVE=1` with `host_config=False` and can write its TTY prompt to stdout. The `ApprovalHandler` adapter lives in `cli/approval.py`. Keep Core's approval gate and return a typed `ApprovalResult`. Use the following order for deletion.
 
-**Settings and QA.** Extract the nonblocking directory `flock` in `pipeline/orchestrator.py` into a shared application context manager. Keep the decorator as a caller. Acquire once per write operation.
+1. Reject a missing or mismatched command context, nested request or unidentifiable target. Match the top-level invocation to the request module and use the validated profile name from the request. Never inherit approval from another command.
+2. Approve an explicit `-y/--yes` only when Click reports `ParameterSource.COMMANDLINE` for `yes`. Ignore ambient auto-approval for deletion. Without explicit consent, reject noninteractive input, redirected output and machine formats including `--fields`, `--stream` and `--strict-stream`. Never read confirmation from a JSON input stream.
+3. For an interactive text command, localize the target and deletion consequence via `t()` and use `click.confirm(..., default=False, err=True)`. Avoid process-wide `redirect_stdout`. Preserve `--approval-timeout`, then `APCORE_CLI_APPROVAL_TIMEOUT`, then 60 seconds, bounded to 1–3600 seconds. Restore timers and signal handlers in `finally`. Return `timeout` on expiry and `rejected` on refusal, EOF or interruption. Fail closed if a bounded prompt is unavailable.
+4. Keep conditional creation and export under explicit overwrite checks. Built-in policy rules match module metadata. Limit Studio's automatic export overwrite to the managed destination. No new approval prompt for ordinary creation, previews or rerenders.
+
+**One lock owner per write.** Extract the nonblocking directory `flock` from `pipeline/orchestrator.py` into a shared application context manager. Keep `_serialize_workdir_write` as a caller. A second open of the same directory can conflict with this process's own lock. Public write services acquire once, reread under the lock, call an internal helper that assumes ownership, then release in `finally`. Apply this rule to editing, settings and QA. Never call a locking entry point from a locked helper. Read-only previews remain free of writes.
 
 1. Move `PUT /api/jobs/{id}/settings` from direct manifest writes to `reel.internal.update_settings` in the editing plugin. Preserve the flat HTTP body and `{ok, updated, job}` response. Resolve the workdir server-side and pass `{workdir, changes}` to a hidden, non-readonly module. Filter to the existing allowlist, reject empty patches, validate ranges, finite numbers and strict booleans. Test the change from coercing strings such as `"false"`.
-2. In `pipeline/edit_service.py`, lock, reread the manifest, merge `settings_snapshot` and relevant `render_settings`, stamp `artifact_inputs[stage].studio_settings_rev` only for affected stages, and publish once via `atomic_write_json`. Release before refreshing job details. Invalid input returns 400. Contention returns `REEL_WORKDIR_BUSY` / 409 with no write.
-3. Move standalone `CheckVideoModule` report generation and `attach_to_manifest` into a locked service. Reuse the inner operation from already-locked `Pipeline.run`. Publish the report before its manifest reference. On interruption, validate disk state and rerun pending work. Each file replacement is atomic individually.
+2. In `pipeline/edit_service.py`, lock, reread the manifest, update `settings_snapshot` and synchronize overlapping `render_settings` fields only for legacy jobs, stamp `artifact_inputs[stage].studio_settings_rev` only for affected stages, and publish once via `atomic_write_json`. Release before refreshing job details. Invalid input returns 400. Contention returns `REEL_WORKDIR_BUSY` / 409 with no write.
+3. Move standalone `CheckVideoModule` settings resolution, report generation and `attach_to_manifest` into a locked service. Reuse the inner operation from already-locked `Pipeline.run`. Publish the report before its manifest reference. File replacements are atomic individually. After interruption validate disk state and rerun pending work.
+4. Settings and QA validate locked manifests, reject corrupt files and strip legacy endpoint credentials.
+
+A pipeline built from a job context carries the manifest used to resolve its settings. After acquiring the directory lock, compare that snapshot with disk before any stage writes. On a mismatch return `REEL_WORKDIR_BUSY` and ask the caller to reload. Refresh the snapshot under the lock after each successful operation. For jobs with only `scenes.json`, preserve the validated video reference when saving settings. Reject unknown `quality` values. Both QA entry points validate the manifest structure before replacing `qa.json`.
+
+For a batch continuation with the same source, copy the batch settings per job and inherit its editable fields. Explicit overrides still win.
+
+For partial manifests, recover a missing video reference from validated `scenes.json` during settings, import and QA writes. Compare the report summary with the flat or nested manifest summary. Missing, malformed or inconsistent summaries leave QA pending even when `qa.json` exists.
+
+Use `continuation_stages` for job, edit, and batch runs. Plan explicit editable changes before deciding to reuse an item. A failed QA check or a warning under strict mode requires a new check unless skipped. Standalone rendering preserves the last mix settings. Explicit `make --only` options for future stages are saved with pending markers. Importing subtitles or a complete narration satisfies only `subtitles` or `tts` respectively. Respect each editable field’s owning stage before applying prefix rules. Changing `subtitle_preset` only affects rendering and its dependents. Record the last mix target in `mix_loudness` so a render alone cannot attribute a deferred target to existing audio.
+
+QA checks the consistency of checks, counts, verdict and exit code. A threshold change alone schedules QA once.
 
 ### 7.5 Progress, cancellation and recovery
 

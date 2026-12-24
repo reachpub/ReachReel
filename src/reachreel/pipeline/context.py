@@ -165,10 +165,15 @@ def load_settings(
     if settings.voice_profile.strip():
         from .voice_profiles import resolve_profile_overrides
 
+        # Resuming skips installed production defaults, but the voice library
+        # still lives under the trusted local data root, never a manifest path.
+        library_root = settings.data_root
+        if resolved is None and not use_installed and "data_root" not in clean_overrides:
+            library_root = Settings.config_values(default_config()).get("data_root") or library_root
         try:
             profile_overrides = resolve_profile_overrides(
                 settings.voice_profile.strip(),
-                settings.data_root,
+                library_root,
             )
         except (FileNotFoundError, ValueError) as exc:
             raise ContextError("REEL_VOICE_PROFILE_NOT_FOUND", str(exc)) from exc
@@ -179,6 +184,29 @@ def load_settings(
             inherited=dict(inherited) if inherited else None,
         )
     return settings, resolved
+
+
+def voice_library_data_root(config_path: str | Path | None = None) -> str:
+    """Keep the library manageable even when the configured narrator was removed."""
+    settings, _ = load_settings(config_path=config_path, overrides={"voice_profile": ""})
+    return settings.data_root
+
+
+STUDIO_VIDEO_TYPES = frozenset({".mp4", ".mov", ".m4v", ".webm", ".mkv"})
+
+
+def studio_source(workdir: Path, filename: str) -> Path:
+    """Restrict a browser import to one ordinary file inside the fresh project."""
+    if (
+        not filename or filename.startswith(".") or any(c in filename for c in ("/", "\\", ":", "\x00"))
+        or not filename.isprintable() or len(filename.encode("utf-8")) > 255
+        or Path(filename).suffix.lower() not in STUDIO_VIDEO_TYPES
+    ):
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.invalid_video"))
+    source = workdir / "source" / filename
+    if source.resolve() != source or not workdir.is_absolute():
+        raise ContextError("REEL_PATH_ESCAPE", t("error.studio_path_escape"))
+    return source
 
 
 def validate_job_paths(workdir: Path, *additional_names: str) -> None:
@@ -209,12 +237,36 @@ def read_job_manifest(workdir: Path) -> dict[str, Any] | None:
     return data
 
 
+def job_video(workdir: Path, manifest: Mapping[str, Any], scenes: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Prefer a usable manifest reference, falling back to the validated scenes file."""
+    validate_job_paths(workdir)
+    for source in (manifest, scenes):
+        if source is None:
+            source = read_json(workdir / "scenes.json")
+        video = source.get("video") if isinstance(source, dict) else None
+        path = video.get("path") if isinstance(video, dict) else None
+        if isinstance(path, str) and path.strip() and "\x00" not in path:
+            if "studio_import" in manifest:
+                try:
+                    if studio_source(workdir, Path(path).name) != Path(path):
+                        return {}
+                except (ContextError, OSError, RuntimeError):
+                    return {}
+            return video
+    return {}
+
+
 def read_manifest_for_update(workdir: Path, *, initialize: bool = False) -> dict[str, Any] | None:
     """Read a locked job without republishing legacy credentials."""
     data = read_job_manifest(workdir)
     if data is None and not initialize:
         return None
     data = data or {}
+    video = job_video(workdir, data)
+    if video:
+        data["video"] = video
+    elif initialize or (workdir / "scenes.json").exists():
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_settings.invalid_manifest"))
     snapshot = data.get("settings_snapshot")
     if isinstance(snapshot, dict) and "ollama_url" in snapshot:
         endpoint = public_ollama_url(snapshot.pop("ollama_url"))
@@ -252,25 +304,8 @@ def resolve_output_dir(
     return output
 
 
-def resolve_workdir_context(
-    workdir: str | Path,
-    *,
-    config_path: str | Path | None = None,
-    overrides: Mapping[str, Any] | None = None,
-    require_source: bool = True,
-) -> tuple[Path, Path, Settings, dict[str, Any]]:
-    """Resolve workdir, source video, inherited Settings, and manifest dictionary."""
-    wd = Path(workdir).expanduser().resolve()
-    if not wd.is_dir():
-        raise ContextError("REEL_WORKDIR_NOT_FOUND", t("error.workdir_not_found", workdir=wd))
-    validate_job_paths(wd)
-    manifest = read_json(wd / "manifest.json", {}) or {}
-    source = manifest if manifest else (read_json(wd / "scenes.json", {}) or {})
-    video_raw = str(source.get("video", {}).get("path", "") or "").strip()
-    video = Path(video_raw) if video_raw else Path()
-    if not video_raw or (require_source and not video.is_file()):
-        raise ContextError("REEL_WORKDIR_NOT_FOUND", t("error.workdir_no_video", workdir=wd))
-
+def saved_job_settings(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Read legacy render defaults and modern snapshot values in stage precedence order."""
     old_settings = manifest.get("settings") or {}
     snapshot = manifest.get("settings_snapshot") or {}
     render_settings = manifest.get("render_settings") or {}
@@ -286,11 +321,30 @@ def resolve_workdir_context(
     for key in ("subtitle_font", "subtitle_max_chars"):
         if key in snapshot and not snapshot[key]:
             inherited[key] = snapshot[key]
+    return inherited
+
+
+def resolve_workdir_context(
+    workdir: str | Path,
+    *,
+    config_path: str | Path | None = None,
+    overrides: Mapping[str, Any] | None = None,
+    require_source: bool = True,
+) -> tuple[Path, Path, Settings, dict[str, Any]]:
+    """Resolve workdir, source video, inherited Settings, and manifest dictionary."""
+    wd = Path(workdir).expanduser().resolve()
+    if not wd.is_dir():
+        raise ContextError("REEL_WORKDIR_NOT_FOUND", t("error.workdir_not_found", workdir=wd))
+    manifest = read_job_manifest(wd) or {}
+    video_raw = job_video(wd, manifest).get("path", "").strip()
+    video = Path(video_raw) if video_raw else Path()
+    if not video_raw or (require_source and not video.is_file()):
+        raise ContextError("REEL_WORKDIR_NOT_FOUND", t("error.workdir_no_video", workdir=wd))
 
     settings, _ = load_settings(
         config_path=config_path,
         overrides=overrides,
-        inherited=inherited,
+        inherited=saved_job_settings(manifest),
         use_installed=False,
     )
     return wd, video, settings, manifest

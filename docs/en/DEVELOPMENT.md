@@ -369,7 +369,7 @@ Key fields:
 }
 ```
 
-`settings_snapshot` holds the latest job settings for the next command. In schema version 2, `render_settings` records the settings of the last successful render for QA. Only a successful render updates it. Legacy manifests still supply their saved settings when a stage resumes.
+`settings_snapshot` holds the latest job settings for the next command. In schema version 2, `render_settings` records the settings of the last successful render for QA. Only a successful render updates it. Legacy manifests still supply their saved settings when a stage resumes. The optional `mix_loudness` is the target in LUFS used for the last completed mix. On older jobs, recover it from the last render when a mix is pending, or from saved settings otherwise. A render copies this value into `render_settings.loudness`.
 
 `artifact_inputs` records stage input fingerprints, plus the published movie and hard-subtitle sidecar for a successful render. Media identities use the sampled video fingerprint and modification time. The TTS scene fingerprint covers timing and duration, so a change to a scene description alone does not invalidate narration timing. Standalone QA and the pipeline share these checks through `StageInputs`; legacy work directories use available fingerprints and modification times until their stages run again.
 
@@ -997,7 +997,7 @@ Current:
 - `tests/integration/test_scenes.py`: opt-in FFmpeg-only fixtures — a three-colour clip with cuts at 2 s / 4 s for `detect_scenes` (boundaries, `min_len` merge, `max_len` split), no-audio / mono / 5.1 clips for `probe_video` channel reporting, and 90° / 180° / 270° clips for coded-vs-display dimensions.
 - `tests/integration/test_timeline.py`: opt-in fixture for the narration speed-up path — generated WAVs overrun the clip, so `place_segments` must call `atempo`, rewrite `audio_path`, and shorten the durations; the no-fit case is asserted to leave files untouched.
 - `tests/integration/test_smoke.py::OnlyReuseTest`: opt-in `make --only` reuse smoke that hashes `scenes.json` / `narration.wav` / `subtitles.srt` to prove earlier stages are not redone.
-- CI runs Ruff, unit tests, and `uv build` (3.12 only) on `ubuntu-latest` for Python 3.11 and 3.12. A separate `media-integration` job on `macos-15` (Python 3.12) installs `ffmpeg-full` and runs model-free resume, scene, timeline, and editing-export integration tests. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
+- CI selects checks by changed paths. Code and test changes run Ruff, unit tests, and `uv build` (3.12 only) on `ubuntu-latest` for Python 3.11 and 3.12. The `media-integration` job on `macos-15` (Python 3.12) installs `ffmpeg-full` and checks resume, scenes, timeline, editing export, and catalog handoff. Static Studio assets alone skip the media job. Set `REACHREEL_INTEGRATION=1` locally to run the full integration suite, including the macOS `say` smoke tests.
 - No golden outputs yet.
 
 Suggested additions:

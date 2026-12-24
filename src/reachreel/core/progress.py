@@ -5,6 +5,7 @@ import logging
 import re
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from threading import Event, Lock, Thread
 from time import perf_counter
@@ -15,9 +16,60 @@ LOG = logging.getLogger("reachreel.progress")
 _HEARTBEAT_SECONDS = 15.0
 _POLL_SECONDS = 0.5
 _PATH_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+ProgressSink = Callable[[int, int | None], None]
+_SINK: ContextVar[ProgressSink | None] = ContextVar("progress_sink", default=None)
+
+
+@contextmanager
+def use_progress_sink(sink: ProgressSink | None) -> Iterator[None]:
+    """Scope typed progress to the current invocation, independently of logging."""
+    token = _SINK.set(sink)
+    try:
+        yield
+    finally:
+        _SINK.reset(token)
+
+
+def has_progress_sink() -> bool:
+    return _SINK.get() is not None
+
+
+def emit_progress(done: int, total: int | None = None) -> None:
+    """Send counts only. A missing total indicates an indeterminate amount of work."""
+    sink = _SINK.get()
+    if sink is None or type(done) is not int or done < 0:
+        return
+    if total is not None and (type(total) is not int or total < 1 or done > total):
+        return
+    try:
+        sink(done, total)
+    except Exception:  # noqa: BLE001 - advisory reporting must never interrupt media work
+        LOG.debug("Progress sink unavailable")
+
+
+@contextmanager
+def checkpoint_progress() -> Iterator[None]:
+    """Hold the last unit until all stage outputs and their checkpoint are published."""
+    sink = _SINK.get()
+    if sink is None:
+        yield
+        return
+    units: int | None = 1
+
+    def update(done: int, total: int | None) -> None:
+        nonlocal units
+        units = total
+        if done != total:
+            sink(done, total)
+
+    with use_progress_sink(update):
+        yield
+    if units is not None:
+        emit_progress(units, units)
 
 
 def count_progress(label: str, done: int, total: int) -> str:
+    emit_progress(done, total)
     percent = 100 * done // total if total else 100
     return t("progress.count", label=label, done=done, total=total, percent=percent)
 
@@ -33,7 +85,8 @@ def progress(
     poll: Callable[[], str | None] | None = None,
 ) -> Iterator[Callable[[str], None]]:
     """Log changes and repeat the latest status during a long wait."""
-    if not LOG.isEnabledFor(logging.INFO):
+    sink = _SINK.get()
+    if not LOG.isEnabledFor(logging.INFO) and (sink is None or poll is None):
         yield lambda _: None
         return
 
@@ -54,6 +107,10 @@ def progress(
     stopped = Event()
 
     def watch() -> None:
+        with use_progress_sink(sink):
+            poll_until_stopped()
+
+    def poll_until_stopped() -> None:
         wait_seconds = _POLL_SECONDS if poll is not None else _HEARTBEAT_SECONDS
         while not stopped.wait(wait_seconds):
             if poll is not None and (status := poll()) is not None:

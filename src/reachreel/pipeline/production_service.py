@@ -29,6 +29,7 @@ from .context import (
     validate_job_paths,
 )
 from .diagnostics import workdir_status
+from .job_settings import editable_changes, explicit_job_fields
 from .orchestrator import (
     STAGE_ORDER,
     Pipeline,
@@ -37,6 +38,7 @@ from .orchestrator import (
     review_stages,
     settings_changed_stages,
 )
+from .stage_inputs import continuation_stages
 
 SUBTITLE_TIMING_ENGINES: dict[str, str] = {"speech": "mlx-whisper", "segments": "none"}
 
@@ -204,24 +206,20 @@ def _compute_continuation(
     fail_on_warning: bool,
 ) -> tuple[dict[str, Any], list[str], set[str]]:
     """Shared stage-decision logic for continuing an existing job in both ``plan`` and ``make``."""
-    report = workdir_status(workdir)
+    report = workdir_status(workdir, qa_settings=settings.qa_values())
     resolved_cfg = resolve_config_path(config_path, use_installed=False)
     explicit_fields: set[str] | None = None
     if resolved_cfg is None:
         explicit_fields = set(Settings.environment_values())
         explicit_fields.update(effective_overrides(overrides).keys())
     changed_stages = settings_changed_stages(settings, manifest, explicit_fields)
+    # Standalone checks record their thresholds in qa.json without rewriting the job recipe.
+    changed_stages.discard("qa")
     if no_bgm and not manifest.get("no_bgm"):
         changed_stages.add("mix")
     if subtitle_timing and subtitle_engine(subtitle_timing) != (manifest.get("subtitle_engine") or "mlx-whisper"):
         changed_stages.add("subtitles")
-    pending = affected_stages(set(report["pending_stages"]) | changed_stages)
-    if skip_video_check:
-        pending = [stage for stage in pending if stage != "qa"]
-    elif (qa_info := report.get("qa")) and "qa" not in pending and (
-        qa_info["status"] == "fail" or (fail_on_warning and qa_info["status"] == "warn")
-    ):
-        pending.append("qa")
+    pending = continuation_stages(report, changed_stages, qa=not skip_video_check, strict=fail_on_warning)
     return report, pending, changed_stages
 
 
@@ -297,6 +295,7 @@ def _continue_job(
         workdir=wd,
         resume=True,
         force=False,
+        expected_manifest=manifest,
         create_dir=not preview_only,
     )
     bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
@@ -365,6 +364,7 @@ def run_make(inputs: Mapping[str, Any], *, preview_only: bool) -> dict[str, Any]
             settings,
             source_root=Path(inputs["source_root"]).expanduser() if inputs.get("source_root") else None,
             keep_clips=inputs.get("keep_clips"),
+            explicit_fields=explicit_job_fields(inputs.get("config_path"), overrides),
         )
         out_dir = resolve_output_dir(settings, batch.directory_name, preview_only=preview_only)
         opts = BatchOptions(
@@ -412,6 +412,7 @@ def run_make(inputs: Mapping[str, Any], *, preview_only: bool) -> dict[str, Any]
         workdir=workdir,
         resume=not inputs.get("redo_scenes_and_script"),
         force=bool(inputs.get("rebuild")),
+        expected_manifest=manifest,
         create_dir=not preview_only,
     )
     bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
@@ -436,12 +437,18 @@ def run_make(inputs: Mapping[str, Any], *, preview_only: bool) -> dict[str, Any]
             )
         return {"ok": True, **plan}
 
+    # Explicit make requests can set options for later stages, e.g. --only probe --height.
+    changes = set()
+    if manifest and (only or inputs.get("review_script")):
+        fields = explicit_job_fields(inputs.get("config_path"), overrides)
+        changes = editable_changes(manifest, {key: getattr(settings, key) for key in fields})
     with contextlib.redirect_stdout(sys.stderr):
         out = pipeline.run(
             asr_engine=asr_engine,
             bgm_file=bgm_file,
             no_bgm=no_bgm,
             burn=settings.burn_subtitles,
+            invalidate_settings_stages=tuple(affected_stages(changes)),
             qa=not inputs.get("skip_video_check"),
             qa_strict=bool(inputs.get("fail_on_warning")),
             only=only,
@@ -579,6 +586,7 @@ def run_batch(inputs: Mapping[str, Any], *, preview_only: bool) -> dict[str, Any
         auto_join=auto_join,
         join_clips=manual,
         preview_selection=preview_selection,
+        explicit_fields=explicit_job_fields(inputs.get("config_path"), overrides),
     )
     directory = batch.directory_name
     if edit_only or preview_joins:

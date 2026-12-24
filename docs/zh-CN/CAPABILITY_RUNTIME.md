@@ -6,7 +6,7 @@
 
 相关文档：[开发文档](DEVELOPMENT.md)、[桌面版与多前端架构](DESKTOP_ARCHITECTURE.md)、[扩展与分发设计](EXTENSIONS_AND_DISTRIBUTION.md)、[视频分析与裁剪](VIDEO_ANALYSIS_AND_CUTTING.md)、[路线图](ROADMAP.md)。
 
-[第二阶段统一执行治理提案](#execution-governance)涵盖调用结果、写入一致性、操作确认和任务恢复。
+[统一执行治理](#execution-governance)涵盖调用结果、写入一致性、操作确认、取消及进度回放。
 
 ## 1. 架构原则与边界
 
@@ -131,7 +131,7 @@ src/reachreel/
 | **模块注册与元数据** | `apcore_kit.core.Registry`、`Module`、`ModuleAnnotations`、`ModuleExample`、`metadata["display"]` | 每个插件实现 `schemas.py` + `modules.py`，在 `register(host)` 中写入 `host.registry` |
 | **CLI 投影与命令分组** | `GroupedModuleGroup` + `build_module_command(..., host_config=False, print_result=False)` 自动读取 `display.cli.group` 与 `display.cli.alias` | 零改动 `cli/root.py`：`group=""` 挂为顶层命令（如 `reachreel status`），`group="cover"` 自动生成嵌套命令组（`reachreel cover generate`） |
 | **可见性与内部隔离** | `ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` 自动从 `--help` 与补全中隐藏内部能力 | Studio 专属能力统一归入 `reel.internal.*` 且标记 `discoverable=False` |
-| **交互确认与审批** | `CliApprovalHandler` + `requires_approval=True` / `destructive=True` 原生处理 `-y/--yes` | 在模块注解声明审批属性，无需手写 `input()` |
+| **交互确认** | Core 检查 `requires_approval=True`、`destructive=True`，Kit 提供 `-y/--yes`。 | CLI 宿主按第 7.4 节确认音色档案删除操作。 |
 | **发现与自文档** | `apcore_kit.cli.discovery`（`list`、`describe`、`validate`）+ 标签过滤 | 为每个能力打上 `plugin:<name>` 标签，自动支持 `reachreel inspect list --tag plugin:delivery` |
 | **结构化错误与引导** | `ErrorCodeRegistry`、`ModuleError(suggestion=..., ai_guidance=..., retryable=...)`、`apcore_kit.cli.module_errors` | 插件向 `host.error_codes` 注册 `REEL_<DOMAIN>_*` 领域错误码 |
 | **跨插件可观测性** | 第 11 步 `OutcomeObserver` | `create_runtime()` 默认未挂载观察器。第 7 节说明可选诊断和执行前拒绝的处理。 |
@@ -153,8 +153,8 @@ from typing import Any, Protocol
 
 from apcore_kit.core import ErrorCodeRegistry, Registry
 
-# 可选返回自定义退出码（例如 QA summary.exit_code）；返回 None 表示 0。
-HumanRenderer = Callable[[dict[str, Any]], int | None]
+# Renderers may print directly, return text, or override the business exit code.
+HumanRenderer = Callable[[dict[str, Any]], int | str | None]
 
 
 @dataclass
@@ -204,6 +204,7 @@ from apcore_kit.core import (
 )
 
 from .errors import build_error_code_registry
+from .outcomes import invocation
 from .plugin import FeatureHost, FeaturePlugin, HumanRenderer
 from .plugins import BUILTIN_PLUGINS
 
@@ -224,7 +225,12 @@ class ReachReelRuntime:
         *,
         context: Context[Any] | None = None,
     ) -> dict[str, Any]:
-        return self.executor.call(capability_id, inputs, context=context)
+        with invocation(capability_id) as call:
+            if context is None:
+                context = Context.create(data={"run_id": call.run.run_id, "origin": call.run.origin})
+            result = self.executor.call(capability_id, inputs, context=context)
+            call.returned(capability_id, result)
+            return result
 
     def close(self) -> None:
         self.executor.close()
@@ -305,10 +311,10 @@ def create_runtime(
 | **输出格式** | 统一采用 `apcore_kit.cli` 原生 `--format text\|json\|table\|yaml\|jsonl` 与 `--fields`（省略 `--format` 且未传 `--fields` 或显式 `--format text` 时统一走插件 `HumanRenderer`；显式 `--format json` 等输出机器格式） | 全插件机器输出一致，省去 24 处手写 `--json` 分支。 |
 | **视频封装格式选项** | `export` 与 `pick` 改用 `--video-format mp4\|mov` | 彻底消除与 Kit 保留字 `--format` 的冲突，两条命令 100% 原生生成。 |
 | **输出文件路径选项** | `licenses` 改用 `--output-path`（字段 `output_path: str \| None`） | 避开 `schema_parser.py` 将 `*_file` 自动映射为 `click.Path(exists=True)` 导致无法创建新文件的陷阱。 |
-| **确认与审批** | 统一使用原生 `-y / --yes` 接入 `CliApprovalHandler` + `requires_approval` / `destructive` 注解 | 取代手写 `input()` 确认逻辑，消除保留字 `yes` 冲突。 |
+| **确认与审批** | `ReachReelApprovalHandler` 继承 `CliApprovalHandler` | 将 `yes` 保留给 Kit 的 `-y/--yes` 选项，见第 7.4 节。 |
 | **业务预览 vs. 调用预检** | 独立提供 `plan`、`batch-plan` 与 `suggest-cuts`（`readonly=True`）；`--dry-run` 专用于 `apcore` 原生调用预检（`Executor.validate()`） | 彻底区分“Schema/权限预检”与“读取视频/缓存计算业务执行计划”。 |
 | **布尔开关** | 统一使用正向命名的 Pydantic `bool \| None` 字段（`--bgm/--no-bgm`、`--oral-polish/--no-oral-polish`、`--speech/--no-speech`、`--enabled/--no-enabled`） | 原生契合 `schema_to_click_options` 自动生成的 `--flag/--no-flag` 开关对，无双重否定。 |
-| **可重复与结构化参数** | 使用可重复标量数组（`--join-clip "clip.mp4:0-5"`、`--segment-audio "1=/path/a.wav"`）及 JSON/`@file` 对象（`--join-details`） | 由 `apcore_kit.cli.schema_parser` 原生解析（`multiple=True`、`VALUE\|JSON`、`JSON\|@FILE`）。 |
+| **可重复与结构化参数** | 使用可重复标量数组（`--join-clips "clip.mp4:0-5"`、`--segment-audio "1=/path/a.wav"`）及 JSON/`@file` 对象（`--join-details`） | 由 `apcore_kit.cli.schema_parser` 原生解析（`multiple=True`、`VALUE\|JSON`、`JSON\|@FILE`）。 |
 | **全局选项位置** | 统一放在 Click 根命令：`reachreel [--language zh\|en] [--ui-language en\|zh\|zh-CN] [--content-language zh\|en] [--voice-language TAG] [--config FILE] [--verbose \| -q] [--cache-dir DIR] [--no-cache] <command> ...` | 标准 Click 习惯，删除约 200 行前后双位置选项拼接代码。 |
 | **机器契约发现** | 提供 `reachreel inspect list\|describe\|validate`，由 `apcore_kit.cli.discovery` + `SchemaExporter` 驱动 | 彻底删除 169 行反射 `argparse` 的 `cli/contract.py`，直接输出标准 JSON Schema、标签与示例。 |
 
@@ -317,7 +323,7 @@ def create_runtime(
 不直接整套挂载 `create_cli()`，因为源码核实即使传 `host_config=False, apcli=False`，`create_cli()` 仍会在根 `--help` 挂载 `--identity-id`、`--identity-type`、`--role`、`--all-options`、`--log-level` 等非创作者选项。`cli/root.py` 改为继承 `apcore_kit.cli.cli.GroupedModuleGroup` 定义 `ReachReelGroup`：
 
 1. 在构建命令树前先扫描 `--config` 与 `--ui-language` 完成界面语言协商，保证所有 `--help` 文案与描述按 `i18n.t()` 渲染。
-2. 直接将 `registry=runtime.registry`、`executor=runtime.executor`、`host_config=False`、`print_result=False`、`exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` 以及 `on_result` / `exit_codes` 钩子传给 `GroupedModuleGroup`。
+2. 直接将 `registry=runtime.registry`、`executor=runtime.executor`、`host_config=False`、`print_result=False`、`exposure_filter=ExposureFilter(mode="exclude", exclude=["reel.internal.*"])` 以及 `on_result` / `on_error` / `exit_codes` 钩子传给 `GroupedModuleGroup`。 Kit 0.3.1 的子命令未继承 `on_error` 和 `exit_codes`。首次访问分组时，宿主通过 `build_module_command` 为已公开的成员绑定相同的钩子和选项过滤规则。保留拒绝确认和档案不存在时的退出码回归测试。
 3. 在 `get_command()` 中仅过滤掉对本地 ReachReel 无意义的 `--sandbox` 与 `--approval-token`，保留 `--format`、`--fields`、`--input`、`--yes`、`--dry-run` 和 `--trace`。
 4. 根命令将全局选项存入 `HostContext`（挂载于 `click.Context.obj`），通过 `use_host_context` 绑定到 `ContextVar`。Kit 自行构造 Core 上下文，不经 `extra_input` 注入 Schema 未声明字段。
 5. 在 `on_result(result, module_id)` 中：省略 `--format`（且未传 `--fields`）或显式 `--format text` 且插件注册了 `HumanRenderer` 时调用插件渲染器（尊重其返回的自定义退出码，如 QA `summary.exit_code`）；其余情况直接交给 `apcore_kit.cli.format_exec_result()`。
@@ -356,6 +362,7 @@ def create_runtime(
 | | `import` | `reel.job.import_artifacts` | `readonly=False, open_world=False` | `1: workdir`；`script_path`、`subtitles_path`、`narration_audio_path`、`segment_audio: list[str]`、`background_music_path`、`cut_list_path`、`timeline_path`、`update_video`、`preview_only: bool = False`。 |
 | | `undo` | `reel.job.undo` | `readonly=False, open_world=False` | `1: workdir`；`update_video`、`subtitle_timing`、`skip_video_check`、`fail_on_warning`、`preview_only: bool = False`。CLI `reachreel undo <workdir>` 与 Studio `POST /api/jobs/{id}/undo` 共享。 |
 | | *（经 `ExposureFilter` 隐藏）* | `reel.internal.audition_segment` | `readonly=False, open_world=False, discoverable=False` | `workdir`、`segment_id`、`force`。供 Studio `POST /api/jobs/{id}/segments/{seg_id}/audition` 调用。 |
+| `voice_profiles` | `voice-profile delete` | `reel.voice_profile.delete` | `destructive=True, requires_approval=True` | `1: name`。确认后删除一个本地音色档案。 |
 | **本机宿主工具** | `studio`、`config`、`cache`、`voices`、`inspect` | *（宿主 Click 命令）* | — | 启动本地服务、调用 `$EDITOR` 编辑配置、清理本地缓存、`afplay` 音色试听以及 `apcore` 发现（`list`/`describe`/`validate`）。 |
 
 ### 4.4 新开发者扩展指南与自动化插件契约门槛
@@ -477,36 +484,39 @@ done
 
 <a id="execution-governance"></a>
 
-## 7. 第二阶段重构提案：统一执行治理
+## 7. 第二阶段统一执行治理
 
-**状态为待实施。** 本方案承接第 6 节的整轮迁移，与其中第 2 步的 CLI 切换分开编号。核对环境为 Python 3.12、`apcore==0.35.0` 和 `apcore-kit[cli]==0.3.1`。本次审查包含已在 `v0.11.0` 合入的 `voice_profiles`。当前共有 7 个插件、27 个公开能力，Studio 还注册了 1 个内部试听能力。数量仅反映本次快照。
+CLI 和 worker 已共用业务退出码、写锁与执行上下文。Studio 的 HTTP 设置接口、队列取消与事件重放仍属于设计目标。
 
-用三个场景验收。脚本和 Studio 对同一份 QA 报告给出相同结论。渲染时保存设置不会悄悄覆盖渲染检查点。取消并重新连接后，创作者能区分同一任务的多次运行，并从最近一次有效产物继续。
+验收时，CLI 与 Studio 对同一份 QA 报告应给出相同结论。设置保存后重新加载应保持原值，并发写入不能丢失检查点。取消运行应终止相关进程。重连后，创作者能区分同一任务的多次运行，并从最近一次有效产物继续。
+
+**范围。** 统一结果、写入保护与取消修复兼容结构化进度和纯日志两种 worker。现有阶段顺序、公开能力 ID 和基于磁盘的恢复机制保持不变。
 
 ### 7.1 职责和信任边界
 
 **本期不做产品级 ACL。** 本机 CLI、Studio 和 worker 都代表同一个操作系统用户。`APCore.local` 已支持单一主体，保留默认行为即可。无需维护自定义 `Authorizer`、角色矩阵、身份库、ACL 文件或审计数据库。将来若允许多位用户共享任务、远程委托调用或引入不受信任的扩展，且各方对文件或操作的权限不同，应在开放入口前重新评估。
 
-- Studio 默认监听回环地址。保留 Token 和 Origin 校验、固定路由、上传限制、预览白名单及 `resolve_job`。`discover_jobs` 先解析候选目录的真实路径，确认位于 `work_root` 内，再读取任务标记文件。允许用户显式固定的目录按规范路径精确匹配。写入前重新校验目标。浏览器不能指定能力 ID、任意路径、宿主配置或审批标记。`ExposureFilter` 和 `discoverable=False` 仅控制可发现性。
+- Studio 默认监听回环地址。保留 Token 和 Origin 校验、固定路由、上传限制、预览白名单及 `resolve_job`。`discover_jobs` 先解析候选目录的真实路径，确认位于 `work_root` 内，再读取任务标记文件。允许用户显式固定的目录按规范路径精确匹配。Studio 和工作目录状态检查均拒绝指向任务目录外的元数据符号链接。写入前重新校验目标。浏览器不能指定能力 ID、任意路径、宿主配置或审批标记。`ExposureFilter` 和 `discoverable=False` 仅控制可发现性。
 - `apcore_kit.core` 负责注册、Schema 校验、执行、确认和结果观察。保留显式插件清单、执行器两项零超时、外部命令有界超时和宿主退出时的 `runtime.close()`。继续使用 `apcore_kit.cli` 投影命令，设置 `host_config=False`、`print_result=False`。
 - 每次能力调用只进入一次执行器。`make` 和批量编排直接调用应用服务。在 `Pipeline._run_stages` 和独立的 QA 路径记录阶段边界与缓存命中，避免递归分派和重复加锁。引擎及逐帧、逐段、逐条字幕的循环保持无框架依赖。
 - `AdmissionGuard.acquire(view)` 能看到模块、调用方、尝试标识、分区、代次和剩余时间，拿不到输入或工作目录。只有测到进程内资源争用时再考虑引入。前置文件继续由 `Pipeline` 和应用服务检查，`StageInputs.first_stale` 检查上游是否过期，跨进程互斥交给操作系统文件锁。`Normalizer` 可在校验前做纯输入规范化。媒体 I/O、重试及 FFmpeg 写入恢复均留在应用层，不交给它或 `UnitOfWorkFactory`。
 
 ### 7.2 三条入口共用调用上下文
 
-| 入口和当前调用链 | 拟接入点 | 谁判定结束 |
+| 入口与调用链 | 接入点 | 谁判定结束 |
 |---|---|---|
 | `cli/root.py` → `GroupedModuleGroup` → `runtime.executor` | 在 `ReachReelGroup.invoke` 外层绑定宿主上下文。Kit 自行创建 Core 上下文，仅包装 `runtime.call` 会漏掉这些命令。 | `on_result`、`on_error` 和 Click 外层异常处理 |
 | `server/app.py` → `StudioState.call_capability` → `runtime.call` | 按请求绑定可信配置。任务详情等一次请求内的多次调用共用请求标识。 | 运行时记录每次能力调用的结果，HTTP 层映射为原有响应。 |
 | `server/runner.py` → `capabilities/worker.py` → `runtime.call` | 在 `_QueuedRun` 保存运行标识，经 `host_context` 传给各阶段新建的子进程。 | worker 报告能力结果，Runner 管理阶段与任务状态。 |
 
-1. 在 `capabilities/runtime.py` 增加轻量的调用上下文管理器。每次 CLI 调用、HTTP 操作或成功入队时生成一次 `run_id=uuid4().hex`。同一任务重跑沿用 `job_id`。一次运行可包含多个 Core `trace_id`，有观察结果时再记录 `attempt_id`。不从浏览器请求体读取这些标识，也不写入缓存键、manifest 或设置快照。
+1. 通过 `capabilities/outcomes.py` 为每次 CLI 调用、HTTP 操作或独立 Python 调用生成一次 `run_id=uuid4().hex`。同一队列项的所有 worker 共用一个运行标识。由 HTTP 请求入队时沿用该请求的运行标识。重跑生成新标识，保留 `job_id`。Core 的 `trace_id` 和 `attempt_id` 有值才记录。关联标识不从浏览器输入读取，也不写入缓存键、manifest 或设置快照。
 2. 保留 `pipeline/context.py` 中不可变的 `HostContext` 和 `use_host_context`，继续承载配置、缓存和语言。每次调用用 `ContextVar` 绑定独立的结果容器，在 `finally` 中用 token 恢复。手工创建的线程显式传递回调。Studio、worker 和 Python 直接调用在未提供上下文时创建 `Context.create(data={"run_id": run_id, "origin": origin})`，保留调用方已有的上下文。CLI 通过宿主上下文关联。禁止注入 Schema 未声明的字段、依赖 Kit 私有钩子或跨进程序列化 Core 对象。
-3. 保持同步 `runtime.call` 返回字典或抛异常的契约。异步 `invoke` 可返回 `InvocationOutcome`，禁止为取得它再次执行。帮助、Click 解析、本机工具、`inspect validate` 和 `--dry-run` 分开计数。`plan` 和 `suggest-cuts` 继续提供业务预览。
+3. 每次 `runtime.call` 单独创建结果容器，嵌套调用也遵循这一规则。例如 `reel.job.edit` 后通过 `job_detail()` 调用 `reel.job.status`，两次调用共用运行标识，各自判定结果。出现异常也要结束本次记录并恢复上层上下文。刷新失败不能重放已完成的写操作。
+4. 保持同步 `runtime.call` 返回字典或抛异常的契约。异步 `invoke` 可返回 `InvocationOutcome`，禁止为取得它再次执行。帮助、Click 解析、本机工具、`inspect validate` 和 `--dry-run` 不计入执行次数。`plan` 和 `suggest-cuts` 继续提供业务预览。
 
 ### 7.3 统一业务结果，按需附加 Core 诊断
 
-新增 `capabilities/outcomes.py`。CLI 和 worker 共用纯函数 `result_exit_code(result)`。在渲染或 `--fields` 裁剪之前读取完整结果。依次采用非零整数 `exit_code`、非零整数 `summary.exit_code`、`ok is False` 时的 1，其余为 0。排除布尔值被当作整数的情况。迁移期间保留人类可读渲染器已有的非零退出码覆盖逻辑，验证结果一致后再去重。
+CLI 和 worker 共用 `capabilities/outcomes.py` 中的纯函数 `result_exit_code(result)`，在渲染或 `--fields` 裁剪前读取完整结果。依次采用非零整数 `exit_code`、非零整数 `summary.exit_code`、`ok is False` 时的 1，其余为 0。所有整数判断都要排除布尔值，包括人类可读渲染器的返回值。例如 `{"exit_code":true,"summary":{"exit_code":3}}` 应返回 3。迁移期间保留渲染器的有效非零退出码覆盖逻辑，验证其与 JSON 输出和 worker 结果一致。
 
 | 固定版本 SDK 的验证场景 | Core 观察结果 | 产品行为 |
 |---|---|---|
@@ -515,23 +525,53 @@ done
 | 找不到模块、缺少必填字段或确认被拒绝 | 本次验证均未收到快照 | 宿主记录拒绝原因，沿用 Kit 错误格式，仅输出一次。 |
 | worker 返回前被终止 | 可能缺少快照 | Runner 根据取消标记和子进程退出情况判定。 |
 
-用已有的 `create_runtime(outcome_observers=...)` 注入同步 `OutcomeObserver.observe(snapshot)`。当前默认为空元组。第 11 步传入快照字典，只把 `module_id`、`trace_id`、`attempt_id`、`execution_state`、`module_outcome`、`duration_ms` 和 `error_code` 复制到本次调用的容器。宿主另计总耗时。即使 SDK 标记为已脱敏，也丢弃输入、输出、自由文本、路径、提示词和凭据。避免直接启用 `LoggingObserver` 的默认载荷日志。只统计 Core 指标会漏掉 QA 未通过的情况。
+**数据用途与默认行为**
 
-宿主每次分派只生成一条结果，包含 `run_id`、`origin`、可选 Core 字段、业务结论、错误码和耗时。钩子抛出 `SystemExit` 时防止重复记录。渲染输出失败与已经完成的写操作分开记录。观察器不做磁盘或网络 I/O，异常或队列满时丢弃可选诊断。CLI 诊断走 stderr，只读调用不新增文件。保留现有响应结构，禁止仅凭 `retryable` 自动重放写操作。 Kit 会在默认格式化错误之前调用 `on_error(ModuleErrorContext)`，钩子只记录错误码和退出码，随后正常返回。
+| 数据 | 消费者与生命周期 |
+|---|---|
+| 业务结论、进程退出码和领域错误 | 始终只判定一次。CLI 和 worker 使用退出码。Studio 保持 HTTP 响应结构，按第 4.5 节映射领域错误。 |
+| 运行与阶段状态 | Runner 维护现有 `events.jsonl` 事件流及 SSE 回放，事件增加 `run_id`。观察器不得重复写入终态。 |
+| Core 详情 | 按运行时显式启用。宿主每次分派向 `reachreel.execution` 日志器输出一条结构化 `DEBUG` 记录。CLI 的 `--verbose` 将记录写入 stderr。Studio 和 worker 普通运行默认关闭诊断。 |
 
-应用错误注册、退出码和 HTTP 映射统一从 `REEL_ERROR_SPECS` 生成。`APCoreOptions` 没有接收应用错误注册表的参数。补齐当前工作区缺失的 `REEL_VOICE_PROFILE_NOT_FOUND`、`REEL_INPUT_NOT_FOUND`（退出 2，HTTP 404）及 `REEL_VOICE_PROFILE_EXISTS`（退出 1，HTTP 409）。插件契约测试核对所有实际抛出的 `REEL_*` 错误码。保留 `APPROVAL_DENIED` 等 SDK 错误码。
+默认使用 `outcome_observers=()`。CLI 的 `--verbose` 记录宿主字段。Python 调用方可从 `reachreel.capabilities.outcomes` 导入 `ExecutionObserver`，通过 `create_runtime(outcome_observers=(ExecutionObserver(),))` 注入并开启 `DEBUG` 日志查看 Core 详情。观察器只将选定的快照字段复制到当前调用。
+
+宿主记录 `run_id`、`origin`、`module_id`、业务结论、退出码或错误码和总耗时。若第 11 步提供快照，只补充 `trace_id`、`attempt_id`、`execution_state`、`module_outcome`、`duration_ms` 和 `error_code`。宿主总耗时与 Core 执行耗时分别计量。即使标记为已脱敏，也丢弃输入、输出、自由文本、路径、提示词和凭据。观察器不做磁盘或网络 I/O。关闭观察器或观察器异常都不能改变业务行为。不新增日志文件或审计库。
+
+Kit 在打印错误前调用 `on_error(ModuleErrorContext)`。钩子记录错误后正常返回。即使 `on_result` 抛出 `SystemExit` 也只结束一次记录。输出失败与已成功的写操作分开记录。禁止仅凭 `retryable` 自动重放写操作。
+
+Kit 可能在错误回调前因中断退出。CLI 执行器适配层在实际分派时记录模块，预检直接透传。执行被中断时只记录一次退出码 130，并继续向外传递中断。worker 遇到确认被拒或超时时退出码为 46。模块标识非法或模块不存在时，worker 返回 2，诊断记录用 `unknown` 代替传入的标识。
+
+CLI 与 worker 对 `SCHEMA_VALIDATION_ERROR` 返回 45，对 `EXECUTION_CANCELLED` 返回 130。在 Kit 打印 `--trace` 前记录 `call_with_trace` 的完整业务结果。业务返回后，若 Ctrl-C 中断跟踪输出、渲染或格式化，保留业务结论和 `business_exit_code`，在同一条记录中写入 `output_failed=true` 和 `exit_code=130`，继续传递中断。
+
+**已实现。** `REEL_ERROR_SPECS` 统一生成应用错误注册表及 CLI、HTTP 映射。`REEL_VOICE_PROFILE_NOT_FOUND` 和 `REEL_INPUT_NOT_FOUND` 已对应退出码 2、HTTP 404，`REEL_VOICE_PROFILE_EXISTS` 已对应退出码 1、HTTP 409。保留 `test_all_emitted_error_codes_are_registered` 对 `REEL_*` 字面量的检查和 `test_voice_profiles.py` 中的映射断言。保留 `APPROVAL_DENIED` 等 SDK 错误码。`APCoreOptions` 没有接收应用错误注册表的参数。
 
 ### 7.4 操作确认与写入一致性
 
-**删除操作。** `reel.voice_profile.delete` 会删除整个目录，当前两项保护注解都关闭。改为 `destructive=True` 和 `requires_approval=True`。用替身模拟删除并开启注解后，Kit 在非交互拒绝时返回 46，显式 `--yes` 时执行一次，`--dry-run` 提示需要确认且零写入。Python 直接调用需显式提供确认处理器。Studio 和 worker 不配置交互处理器，也不开放删除路由。
+**删除操作。** `reel.voice_profile.delete` 声明 `destructive=True` 和 `requires_approval=True`。非交互拒绝时返回 46，`--yes` 允许执行一次，`--dry-run` 提示需要确认且零写入。直接调用需显式提供确认处理器。Studio 和 worker 不提供交互式确认。音色目录或档案本身为符号链接时拒绝删除。CLI 确认提示显示解析后的目录。本次调用记录路径、设备号、索引节点号和状态变更时间，删除前再次核对。配置指向别处或目录发生变化时停止删除。创建、覆盖和删除共用音色目录上的非阻塞锁。先将目标原子移入同一文件系统的私有目录，再次核对设备号和索引节点号后才递归删除。若不匹配或删除出错，则将剩余文件恢复原位，原位置已被占用时报告保留位置。
 
-即使关闭宿主配置，Kit 0.3.1 仍接受 `APCORE_CLI_AUTO_APPROVE=1`，TTY 提示也可能进入 stdout。针对删除，在 CLI 宿主包装 `CliApprovalHandler`。若顶层命令与请求匹配，且 Click 确认 `--yes` 来自本次命令行，则交给 Kit。否则遇到非交互、机器可读输出、无命令上下文、嵌套请求或环境变量自动放行时，通过 `ApprovalResult` 拒绝。交互式文本模式先在 stderr 展示目标和后果，再交给 Kit 确认。覆盖 TTY 和重定向测试。条件性创建和导出沿用显式覆盖检查。内置策略规则匹配模块元数据，不能按单次输入判断文件是否存在。Studio 现有自动覆盖仅限其管理的导出目标。
+**CLI 确认契约。** 即使设置 `host_config=False`，Kit 0.3.1 仍接受 `APCORE_CLI_AUTO_APPROVE=1`，TTY 提示也可能进入 stdout。`cli/approval.py` 提供 `ApprovalHandler` 适配器，保留 Core 审批流程，返回类型明确的 `ApprovalResult`。删除操作依次按以下规则处理。
 
-**设置与 QA。** 将 `pipeline/orchestrator.py` 的非阻塞目录 `flock` 提取为应用层共享上下文管理器，原装饰器改为调用它。每次写操作只加一次锁。
+1. 无命令上下文、命令不匹配、嵌套调用或目标无法确定时拒绝。核对顶层命令与请求模块，使用请求中已校验的音色档案名。禁止沿用其他命令的确认。
+2. 只有 Click 对 `yes` 返回 `ParameterSource.COMMANDLINE` 时，才接受显式 `-y/--yes`。删除操作忽略环境变量自动放行。没有显式同意时，拒绝非交互输入、输出重定向和包含 `--fields`、`--stream` 和 `--strict-stream` 在内的机器可读输出。不得从 JSON 输入流读取确认。
+3. 交互式文本命令通过 `t()` 展示目标和删除后果，使用 `click.confirm(..., default=False, err=True)`。避免进程级 `redirect_stdout`。超时依次取 `--approval-timeout`、`APCORE_CLI_APPROVAL_TIMEOUT`、默认 60 秒，限制在 1–3600 秒。通过 `finally` 恢复计时器和信号处理器。超时返回 `timeout`，拒绝、输入结束或中断返回 `rejected`。无法保证提示超时时拒绝执行。
+4. 条件性创建和导出沿用显式覆盖检查。内置策略规则按模块元数据匹配。Studio 自动覆盖仅限其管理的导出目标。普通创建、预览和重新渲染不新增确认。
+
+**一次写操作只由一处持锁。** 将 `pipeline/orchestrator.py` 的非阻塞目录 `flock` 提取为应用层共享上下文管理器，原 `_serialize_workdir_write` 装饰器改为调用它。同一进程重新打开目录加锁也可能与自身持有的锁冲突。公开写服务只加一次锁，在锁内重读数据，调用假定已持锁的内部函数，在 `finally` 中释放锁。编辑、设置和 QA 均遵循此规则。持锁的内部函数禁止回调加锁入口。只读预览保持零写入。
 
 1. 将 `PUT /api/jobs/{id}/settings` 直接写 manifest 的逻辑迁入 editing 插件的 `reel.internal.update_settings`。保持扁平 HTTP 请求体和 `{ok, updated, job}` 响应。服务端解析工作目录，向隐藏的非只读模块传递 `{workdir, changes}`。沿用字段白名单，拒绝空补丁，校验范围、有限数值和严格布尔值。测试从原先强制转换 `"false"` 等字符串到严格校验的行为变化。
-2. 在 `pipeline/edit_service.py` 中先加锁，再重读 manifest，合并 `settings_snapshot` 与相关 `render_settings`，只为受影响阶段更新 `artifact_inputs[stage].studio_settings_rev`，通过 `atomic_write_json` 一次发布。释放锁后刷新任务详情。非法输入返回 400。锁冲突返回 `REEL_WORKDIR_BUSY` / 409，零写入。
-3. 将独立 `CheckVideoModule` 的报告生成和 `attach_to_manifest` 移入带锁服务。已持锁的 `Pipeline.run` 复用内部操作。先发布报告，再写 manifest 引用。原子替换只保证单文件一致，中断后需根据磁盘状态检查并重跑未完成工作。
+2. 在 `pipeline/edit_service.py` 中先加锁，再重读 manifest，更新 `settings_snapshot`，仅为旧版任务同步 `render_settings` 中的重叠字段，只为受影响阶段更新 `artifact_inputs[stage].studio_settings_rev`，通过 `atomic_write_json` 一次发布。释放锁后刷新任务详情。非法输入返回 400。锁冲突返回 `REEL_WORKDIR_BUSY` / 409，零写入。
+3. 将独立 `CheckVideoModule` 的设置解析、报告生成和 `attach_to_manifest` 移入带锁服务。已持锁的 `Pipeline.run` 直接复用内部操作。先发布报告，再写 manifest 引用。原子替换只保证单文件一致，中断后需检查磁盘状态并重跑未完成工作。
+4. 设置和 QA 在锁内读取并校验 manifest，拒绝损坏的文件，清理旧配置中的凭据。
+
+从任务上下文创建的流水线保留解析设置时所用的 manifest。取得目录锁后，在阶段写入前与磁盘内容核对。不一致时返回 `REEL_WORKDIR_BUSY`，提示重新加载。每次操作成功后在锁内刷新快照。只有 `scenes.json` 的任务保存设置时保留校验过的视频引用。拒绝未知的 `quality` 值。两个 QA 入口都在替换 `qa.json` 之前校验 manifest 结构。
+
+同源批量续跑时，为每个任务复制批次设置并继承该任务已保存的可编辑字段。显式覆盖值仍然优先。
+
+已有 manifest 缺少视频引用时，保存设置、导入和写入 QA 都从校验过的 `scenes.json` 恢复引用。将报告摘要与 manifest 中扁平或嵌套的摘要比对。任一摘要缺失、格式错误或内容不一致时，即使 `qa.json` 存在，也把 QA 列为待执行阶段。
+
+任务续跑、编辑后续跑、批处理共用 `continuation_stages`。判断是否复用产物前，先计算显式修改的可编辑设置影响哪些阶段。除非跳过检查，QA 失败或严格模式下存在警告时均需重检。单独渲染保留上次混音的设置。`make --only` 显式指定的后续阶段选项与待执行标记一起保存。导入字幕或整段旁白分别只清除 `subtitles` 或 `tts` 自身的待办。优先按可编辑字段所属阶段判断，再应用前缀规则。更改 `subtitle_preset` 仅影响渲染及其下游。用 `mix_loudness` 记录最近一次混音使用的目标响度，单独渲染不能把尚未执行的目标当作已有音频的设置。
+
+QA 校验检查项、计数、结论和退出码是否一致。仅阈值变化时只重新执行 QA。
 
 ### 7.5 进度、取消和恢复
 

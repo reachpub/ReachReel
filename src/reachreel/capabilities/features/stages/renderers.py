@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from ...outcomes import result_exit_code
+
 
 def render_stage_output(result: dict[str, Any]) -> int:
     output = result.get("output") or result.get("workdir") or ""
@@ -10,7 +12,7 @@ def render_stage_output(result: dict[str, Any]) -> int:
         print(f"{output} (burned={result['burned_subtitles']})")
     else:
         print(output)
-    return 0
+    return result_exit_code(result)
 
 
 def render_check_video(result: dict[str, Any]) -> int:
@@ -20,5 +22,4 @@ def render_check_video(result: dict[str, Any]) -> int:
         print_report(QAReport.from_dict(result))
     else:
         print(result.get("output") or result.get("workdir") or "")
-    summary = result.get("summary") or {}
-    return int(summary.get("exit_code", 0 if result.get("ok", True) else 1))
+    return result_exit_code(result)

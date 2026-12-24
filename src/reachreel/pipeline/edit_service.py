@@ -3,19 +3,77 @@ from __future__ import annotations
 
 import contextlib
 import json
+import secrets
 import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from ..core.cache import tts_cache_dir
+from ..core.util import atomic_write_json
 from ..domain.cuts import parse_ranges, parse_timestamp
 from ..domain.models import load_narration_segments
 from ..i18n import t
-from .context import ContextError, resolve_workdir_context
+from .context import (
+    MANIFEST_SCHEMA_VERSION,
+    ContextError,
+    read_manifest_for_update,
+    resolve_workdir_context,
+    saved_job_settings,
+    workdir_write_lock,
+)
 from .diagnostics import _read_dict_json, workdir_status
+from .job_settings import (
+    EDITABLE_SETTING_NAMES,
+    EDITABLE_SETTINGS,
+    editable_changes,
+    previous_mix_loudness,
+    studio_overrides,
+    validate_setting,
+)
 from .orchestrator import Pipeline
 from .production_service import subtitle_engine
+from .stage_inputs import affected_stages, continuation_stages
+
+
+def update_settings(
+    workdir: Path, changes: Mapping[str, Any], *, expected: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply a strict settings patch and invalidate the affected stage inputs."""
+    if not changes or not changes.keys() <= EDITABLE_SETTING_NAMES:
+        raise ValueError(t("studio_settings.unsupported"))
+    updated = {key: validate_setting(key, value) for key, value in changes.items()}
+    configured = studio_overrides()
+    for key in updated.keys() & configured.keys():
+        if updated[key] != configured[key]:
+            raise ValueError(t("studio_settings.configured", field=key))
+    with workdir_write_lock(workdir):
+        path = workdir / "manifest.json"
+        manifest = read_manifest_for_update(workdir, initialize=True)
+        assert manifest is not None
+        if expected is not None:
+            current = saved_job_settings(manifest)
+            if expected.keys() != updated.keys() or any(current.get(k) != v for k, v in expected.items()):
+                raise ValueError(t("studio_settings.changed"))
+        snapshot = manifest.setdefault("settings_snapshot", {})
+        render = manifest.get("render_settings", {})
+        inputs = manifest.setdefault("artifact_inputs", {})
+        stages = {EDITABLE_SETTINGS[key][1] for key in updated}
+        if not all(isinstance(item, dict) for item in (snapshot, render, inputs)) or any(
+            not isinstance(inputs.get(stage, {}), dict) for stage in stages
+        ):
+            raise ValueError(t("studio_settings.invalid_manifest"))
+        if "loudness" in updated and "mix_loudness" not in manifest and (workdir / "mix.wav").is_file():
+            manifest["mix_loudness"] = previous_mix_loudness(manifest)
+        snapshot.update(updated)
+        # Legacy readers prefer render_settings over a partial snapshot.
+        if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+            render.update({key: value for key, value in updated.items() if key in render})
+        revision = secrets.token_hex(6)
+        for stage in stages:
+            inputs.setdefault(stage, {})["studio_settings_rev"] = revision
+        atomic_write_json(path, manifest)
+    return {"ok": True, "updated": updated}
 
 
 def parse_segment_audio(raw_items: list[str]) -> list[tuple[int, Path]]:
@@ -42,10 +100,12 @@ def apply_pending_stages(
     fail_on_warning: bool = False,
 ) -> tuple[dict[str, Any], int]:
     """Run pending or stale stages after saving an edit or import without overwriting edits."""
-    status = workdir_status(workdir)
-    pending = list(status.get("pending_stages") or [])
-    if skip_video_check:
-        pending = [stage for stage in pending if stage != "qa"]
+    wd, video, settings, manifest = resolve_workdir_context(
+        workdir, config_path=config_path, require_source=False,
+    )
+    status = workdir_status(wd, qa_settings=settings.qa_values())
+    changed = editable_changes(manifest, studio_overrides(config_path))
+    pending = continuation_stages(status, changed, qa=not skip_video_check, strict=fail_on_warning)
     if not pending:
         return {
             "executed": [],
@@ -55,12 +115,9 @@ def apply_pending_stages(
         }, 0
 
     needs_source = any(stage in {"probe", "profile", "vlm", "mix", "render"} for stage in pending)
-    wd, video, settings, manifest = resolve_workdir_context(
-        workdir,
-        config_path=config_path,
-        require_source=needs_source,
-    )
-    pipeline = Pipeline(video, settings, workdir=wd, resume=True, force=False, create_dir=True)
+    if needs_source and not video.is_file():
+        raise ContextError("REEL_WORKDIR_NOT_FOUND", t("error.workdir_no_video", workdir=wd))
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=wd, resume=True, force=False, create_dir=True)
     bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
     if bgm_source:
         pipeline.bgm_source = Path(bgm_source)
@@ -72,6 +129,7 @@ def apply_pending_stages(
             qa=not skip_video_check,
             qa_strict=fail_on_warning,
             only=pending,
+            invalidate_settings_stages=tuple(affected_stages(changed)),
             print_qa=False,
             force_selected=False,
         )
@@ -88,7 +146,7 @@ def edit_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
         config_path=inputs.get("config_path"),
         require_source=False,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, resume=True, force=False, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False, create_dir=False)
     bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
     if bgm_source:
         pipeline.bgm_source = Path(bgm_source)
@@ -137,12 +195,12 @@ def edit_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
 
 def suggest_cuts_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     """Analyze a job and propose read-only cut suggestions."""
-    workdir, video, settings, _ = resolve_workdir_context(
+    workdir, video, settings, manifest = resolve_workdir_context(
         inputs["workdir"],
         config_path=inputs.get("config_path"),
         require_source=False,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, resume=True, force=False, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False, create_dir=False)
     preview = pipeline.suggest_cuts()
     return {"ok": True, **preview}
 
@@ -156,7 +214,7 @@ def import_artifacts_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
         config_path=inputs.get("config_path"),
         require_source=False,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, resume=True, force=False, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False, create_dir=False)
     bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
     if bgm_source:
         pipeline.bgm_source = Path(bgm_source)
@@ -191,12 +249,12 @@ def undo_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     """Undo the most recent edit or import snapshot for a job."""
     preview_only = bool(inputs.get("preview_only"))
     update_video = bool(inputs.get("update_video")) and not preview_only
-    workdir, video, settings, _ = resolve_workdir_context(
+    workdir, video, settings, manifest = resolve_workdir_context(
         inputs["workdir"],
         config_path=inputs.get("config_path"),
         require_source=False,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, resume=True, force=False, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False, create_dir=False)
     result = pipeline.undo_last_edit(dry_run=preview_only)
     if update_video:
         run_result, exit_code = apply_pending_stages(
@@ -216,15 +274,20 @@ def undo_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
 
 def audition_segment_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     """Synthesize a single enabled narration segment for Studio audition."""
+    with workdir_write_lock(Path(inputs["workdir"]).expanduser().resolve()):
+        return _audition_segment_locked(inputs)
+
+
+def _audition_segment_locked(inputs: Mapping[str, Any]) -> dict[str, Any]:
     from ..engines.tts import synthesize_segments
 
     seg_id = int(inputs["segment_id"])
-    workdir, video, settings, _ = resolve_workdir_context(
+    workdir, video, settings, manifest = resolve_workdir_context(
         inputs["workdir"],
         config_path=inputs.get("config_path"),
         require_source=False,
     )
-    pipeline = Pipeline(video, settings, workdir=workdir, resume=True, force=False, create_dir=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False, create_dir=False)
     segments = load_narration_segments(_read_dict_json(workdir / "script.json"))
     found = next(((idx, seg) for idx, seg in enumerate(segments, start=1) if seg.id == seg_id), None)
     if found is None:

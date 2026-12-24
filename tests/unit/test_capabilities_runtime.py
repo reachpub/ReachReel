@@ -14,6 +14,7 @@ from click.testing import CliRunner
 from reachreel.capabilities import FeatureHost, create_runtime
 from reachreel.capabilities.features.diagnostics import plugin as diagnostics_plugin
 from reachreel.i18n import set_language
+from reachreel.pipeline.context import ContextError, job_video
 from reachreel.pipeline.diagnostics import workdir_status
 
 
@@ -77,6 +78,32 @@ class CapabilitiesRuntimeTest(unittest.TestCase):
                 self.runtime.call("reel.job.status", {"workdir": str(missing)})
             self.assertEqual(ctx.exception.code, "REEL_WORKDIR_NOT_FOUND")
             self.assertFalse(missing.exists())
+
+    def test_status_rejects_metadata_symlinks_outside_the_job(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            workdir = Path(tmp) / "job"
+            workdir.mkdir()
+            outside = Path(tmp) / "metadata.json"
+            outside.write_text("{}", encoding="utf-8")
+            for name in ("manifest.json", "scenes.json", "profile.json", "script.json",
+                         "timeline.json", "qa.json", "cuts.json"):
+                with self.subTest(name=name):
+                    link = workdir / name
+                    link.symlink_to(outside)
+                    try:
+                        with self.assertRaises(ModuleError) as ctx:
+                            self.runtime.call("reel.job.status", {"workdir": str(workdir)})
+                        self.assertEqual(ctx.exception.code, "REEL_PATH_ESCAPE")
+                        if name == "scenes.json":
+                            with self.assertRaises(ContextError) as error:
+                                job_video(workdir, {}, {"video": {"path": "clip.mp4"}})
+                            self.assertEqual(error.exception.code, "REEL_PATH_ESCAPE")
+                    finally:
+                        link.unlink()
+            outside.rename(workdir / "metadata.json")
+            (workdir / "scenes.json").symlink_to("metadata.json")
+            result = self.runtime.call("reel.job.status", {"workdir": str(workdir)})
+            self.assertFalse(result["complete"])
 
     def test_doctor_capability_returns_report_with_paths(self) -> None:
         fake_report = {

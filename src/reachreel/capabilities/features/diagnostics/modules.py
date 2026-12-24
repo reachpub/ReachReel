@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 
 from apcore_kit.core import Context, ModuleAnnotations, ModuleExample
 
-from ...errors import make_module_error
+from ...errors import make_module_error, translate_exception
 from .schemas import DoctorInput, DoctorOutput, StatusInput, StatusOutput
 
 
@@ -40,6 +40,7 @@ class StatusModule:
     def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
         from reachreel.i18n import t
         from reachreel.pipeline.diagnostics import workdir_status
+        from reachreel.pipeline.job_settings import studio_status_settings
 
         workdir = Path(inputs["workdir"]).expanduser().resolve()
         if not workdir.is_dir():
@@ -49,9 +50,10 @@ class StatusModule:
                 suggestion="Pass an existing ReachReel job work directory.",
             )
         try:
-            return workdir_status(workdir)
-        except RuntimeError as exc:
-            raise make_module_error("REEL_STAGE_FAILED", str(exc)) from exc
+            configured, qa_settings = studio_status_settings()
+            return workdir_status(workdir, configured=configured, qa_settings=qa_settings)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise translate_exception(exc) from exc
 
 
 class DoctorModule:

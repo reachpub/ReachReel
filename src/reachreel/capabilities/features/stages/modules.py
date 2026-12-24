@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 
 from apcore_kit.core import Context, ModuleAnnotations, ModuleExample
 
-from ...errors import make_module_error, translate_exception
+from ...errors import translate_exception
 from .schemas import (
     AnalyzeInput,
     CheckVideoInput,
@@ -46,7 +46,7 @@ def _build_workdir_pipeline(
         )
     except Exception as exc:
         raise translate_exception(exc) from exc
-    pipeline = Pipeline(video, settings, workdir=workdir, resume=True, force=False)
+    pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False)
     bgm_source = manifest.get("bgm_source") or manifest.get("settings", {}).get("bgm")
     if bgm_source:
         pipeline.bgm_source = Path(bgm_source)
@@ -71,7 +71,7 @@ class AnalyzeModule:
 
         overrides = _collect_overrides(inputs)
         try:
-            workdir, video, settings, _ = resolve_source_context(
+            workdir, video, settings, manifest = resolve_source_context(
                 inputs["source"],
                 config_path=inputs.get("config_path"),
                 overrides=overrides,
@@ -79,7 +79,7 @@ class AnalyzeModule:
                 preview_only=False,
                 require_source=True,
             )
-            pipeline = Pipeline(video, settings, workdir=workdir, force=bool(inputs.get("refresh")))
+            pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, force=bool(inputs.get("refresh")))
             with contextlib.redirect_stdout(sys.stderr):
                 elapsed = pipeline.stage_analyze()
                 suggestions = pipeline.suggest_cuts() if inputs.get("suggest_cuts") else {}
@@ -286,28 +286,12 @@ class CheckVideoModule:
     ]
 
     def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
-        from reachreel.pipeline.context import load_settings, resolve_config_path
-        from reachreel.pipeline.diagnostics import _read_dict_json
-        from reachreel.pipeline.qa import attach_to_manifest, run_qa
+        from reachreel.pipeline.qa import check_video
 
         workdir = Path(inputs["workdir"]).expanduser().resolve()
-        if not workdir.is_dir():
-            raise make_module_error("REEL_WORKDIR_NOT_FOUND", f"Work directory not found: {workdir}")
-        overrides = None
         strict = bool(inputs.get("fail_on_warning"))
         try:
-            resolved_cfg = resolve_config_path(inputs.get("config_path"), use_installed=False)
-            if resolved_cfg is not None:
-                manifest = _read_dict_json(workdir / "manifest.json")
-                settings, _ = load_settings(
-                    config_path=resolved_cfg,
-                    inherited=manifest.get("settings_snapshot"),
-                    use_installed=False,
-                )
-                overrides = settings.qa_values()
-            with contextlib.redirect_stdout(sys.stderr):
-                report = run_qa(workdir, strict=strict, settings_override=overrides)
-                attach_to_manifest(workdir, report)
+            report = check_video(workdir, strict=strict, config_path=inputs.get("config_path"))
         except Exception as exc:
             raise translate_exception(exc) from exc
         data = report.to_dict()

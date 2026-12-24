@@ -1,9 +1,7 @@
 """Pipeline orchestration."""
 from __future__ import annotations
 
-import fcntl
 import math
-import os
 import shlex
 import shutil
 import time
@@ -25,7 +23,7 @@ from ..core.config import (
     public_ollama_url,
     settings_to_dict,
 )
-from ..core.progress import progress
+from ..core.progress import checkpoint_progress, progress
 from ..core.util import (
     LOG,
     atomic_write_json,
@@ -115,7 +113,15 @@ from ..media.subtitles import build_subtitles, validate_srt, write_ass, write_sr
 from ..media.visual_metrics import analyze_keyframe_metrics, format_visual_metrics
 from ..prompts import SUPPORTED_LANGUAGES, load_content, load_prompt
 from .batch_review import editorial_rows
-from .context import ContextError, StaleCutRevisionError, WorkdirBusyError
+from .context import (
+    ContextError,
+    StaleCutRevisionError,
+    WorkdirBusyError,
+    read_job_manifest,
+    read_manifest_for_update,
+    saved_job_settings,
+    workdir_write_lock,
+)
 from .diagnostics import (
     _data_key,
     _read_dict_json,
@@ -125,6 +131,7 @@ from .diagnostics import (
     print_status,  # noqa: F401
     workdir_status,
 )
+from .job_settings import EDITABLE_SETTINGS, previous_mix_loudness
 from .narration_timing import forecast_narration_issues, narration_windows
 from .stage_inputs import (
     NARRATION_OMITTED,
@@ -174,23 +181,22 @@ def settings_changed_stages(
     requested = settings_to_dict(settings)
     fields = requested.keys() if fields is None else fields
     changed = {key for key in fields if requested.get(key) != baseline.get(key)}
-    changed.difference_update(("ui_language", "workspace", "cache_dir", "cache_enabled"))
+    changed.difference_update(("ui_language", "data_root", "workspace", "cache_dir", "cache_enabled"))
     groups = (
-        ("render", ("output_", "subtitle_margin_", "subtitle_box_"),
-         {"burn_subtitles", "quality", "preset", "audio_bitrate", "subtitle_font", "subtitle_size",
-          "subtitle_outline", "subtitle_render"}),
+        ("render", ("output_",), {"preset", "audio_bitrate", "subtitle_font"}),
         ("subtitles", ("subtitle_",), {"subtitle_model"}),
-        ("mix", ("bgm_", "ambient_"), {"loudness", "peak_ceiling", "accurate_loudness", "voice_polish"}),
+        ("mix", ("bgm_", "ambient_"), {"peak_ceiling", "accurate_loudness", "voice_polish"}),
         ("tts", ("tts_",), {"voice", "voice_profile", "say_voice", "kokoro_model", "qwen3_model", "indextts_model"}),
         ("script", ("llm_", "style", "script_"), {"narration_density", "speech_tone", "speech_chars_per_second",
          "start_offset", "tail_padding", "min_gap_seconds", "max_speedup"}),
         ("profile", ("vision_",), {"brief", "content_language"}),
         ("qa", ("qa_",), set()),
     )
-    stages = {
+    stages = {EDITABLE_SETTINGS[key][1] for key in changed.intersection(EDITABLE_SETTINGS)}
+    stages.update(
         next((stage for stage, prefixes, keys in groups if key in keys or key.startswith(prefixes)), "vlm")
-        for key in changed
-    }
+        for key in changed.difference(EDITABLE_SETTINGS)
+    )
     if "style_preset" in changed and (
         _analysis_mode_for_preset(requested.get("style_preset"))
         != _analysis_mode_for_preset(baseline.get("style_preset"))
@@ -206,15 +212,15 @@ def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _R
         # Undo goes through its own locked entry point.
         if kwargs.get("dry_run") or kwargs.get("undo"):
             return method(self, *args, **kwargs)
-        descriptor = os.open(self.workdir, os.O_RDONLY)
-        try:
-            try:
-                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError as exc:
-                raise WorkdirBusyError(t("error.workdir_busy", workdir=self.workdir)) from exc
-            return method(self, *args, **kwargs)
-        finally:
-            os.close(descriptor)
+        with workdir_write_lock(self.workdir):
+            # Settings, BGM and pending stages may have been resolved before a competing write.
+            current = read_job_manifest(self.workdir) or {}
+            if self._expected_manifest is not None and current != self._expected_manifest:
+                raise WorkdirBusyError(t("error.workdir_changed", workdir=self.workdir))
+            result = method(self, *args, **kwargs)
+            if self._expected_manifest is not None:
+                self._expected_manifest = read_job_manifest(self.workdir) or {}
+            return result
 
     return locked
 
@@ -294,7 +300,9 @@ class Pipeline:
         force: bool = False,
         create_dir: bool = True,
         batch_report: Path | None = None,
+        expected_manifest: dict[str, Any] | None = None,
     ) -> None:
+        self._expected_manifest = expected_manifest
         self.video = video.resolve()
         self.settings = settings
         self.force = force
@@ -986,6 +994,7 @@ class Pipeline:
         )
         return self.burned_subtitles
 
+    @_serialize_workdir_write
     def export_edit(
         self,
         *,
@@ -1093,7 +1102,7 @@ class Pipeline:
                 restored.append("cuts.json")
             elif self.cuts_path.is_file():
                 restored.append("cuts.json (removed)")
-        status = workdir_status(self.workdir)
+        status = workdir_status(self.workdir, qa_settings=self.settings.qa_values())
         return {
             "ok": True,
             "dry_run": dry_run,
@@ -1120,10 +1129,27 @@ class Pipeline:
         atomic_write_json(self.script_path, payload)
         self._segments = segments
 
+    def _manifest_for_edit(self) -> dict[str, Any]:
+        manifest = read_manifest_for_update(self.workdir, initialize=True)
+        assert manifest is not None
+        return manifest
+
+    def _checkpoint_import(self, stage: str, **metadata: Any) -> None:
+        """An imported artifact satisfies its own stage, leaving downstream work pending."""
+        manifest = self._manifest_for_edit()
+        manifest.update(metadata)
+        manifest.setdefault("artifact_inputs", {})[stage] = self.stage_inputs.capture(stage)
+        remaining = [s for s in manifest.get("pending_settings_stages", ()) if s != stage]
+        if remaining:
+            manifest["pending_settings_stages"] = remaining
+        else:
+            manifest.pop("pending_settings_stages", None)
+        atomic_write_json(self.manifest_path, manifest)
+
     def _sync_manifest_cuts(self) -> None:
         if not self.manifest_path.is_file():
             return
-        manifest = _read_dict_json(self.manifest_path)
+        manifest = self._manifest_for_edit()
         cuts = self.load_cuts()
         manifest["cuts"] = cuts.to_dict() if cuts is not None else None
         files = manifest.get("files")
@@ -1137,7 +1163,7 @@ class Pipeline:
     def _record_import_audit(self, entries: list[dict[str, Any]]) -> None:
         if not entries:
             return
-        manifest = _read_dict_json(self.manifest_path)
+        manifest = self._manifest_for_edit()
         history = manifest.get("imports")
         if not isinstance(history, list):
             history = []
@@ -1447,27 +1473,11 @@ class Pipeline:
                         )
                     ]
                 save_timeline(self.timeline_path, fallback_segs)
-            # Mark TTS checkpoint up-to-date so resume does not overwrite imported narration.wav,
-            # while subtitles/mix/render detect the new narration.wav hash as stale.
-            manifest = _read_dict_json(self.manifest_path)
-            manifest["narration_source"] = "imported"
-            artifact_inputs = manifest.get("artifact_inputs")
-            if not isinstance(artifact_inputs, dict):
-                artifact_inputs = {}
-            artifact_inputs["tts"] = self.stage_inputs.capture("tts")
-            manifest["artifact_inputs"] = artifact_inputs
-            atomic_write_json(self.manifest_path, manifest)
+            self._checkpoint_import("tts", narration_source="imported")
 
         if parsed_cues is not None:
             write_srt(parsed_cues, self.subtitles_path)
-            # Keep subtitles stage current so resume does not overwrite imported subtitles.srt.
-            manifest = _read_dict_json(self.manifest_path)
-            artifact_inputs = manifest.get("artifact_inputs")
-            if not isinstance(artifact_inputs, dict):
-                artifact_inputs = {}
-            artifact_inputs["subtitles"] = self.stage_inputs.capture("subtitles")
-            manifest["artifact_inputs"] = artifact_inputs
-            atomic_write_json(self.manifest_path, manifest)
+            self._checkpoint_import("subtitles")
 
         if bgm_file is not None:
             self.imports_dir.mkdir(parents=True, exist_ok=True)
@@ -1477,7 +1487,7 @@ class Pipeline:
             shutil.copyfile(src_bgm, dst_bgm)
             self.bgm_source = dst_bgm
             self.bgm_metadata = bgm_metadata(src_bgm)
-            manifest = _read_dict_json(self.manifest_path)
+            manifest = self._manifest_for_edit()
             manifest["bgm_source"] = str(dst_bgm)
             manifest["bgm_metadata"] = self.bgm_metadata
             manifest["no_bgm"] = False
@@ -1493,7 +1503,7 @@ class Pipeline:
             atomic_write_json(self.manifest_path, manifest)
 
         self._record_import_audit(imported_items)
-        status = workdir_status(self.workdir)
+        status = workdir_status(self.workdir, qa_settings=self.settings.qa_values())
         return {
             "ok": True,
             "dry_run": False,
@@ -2013,7 +2023,7 @@ class Pipeline:
             self.cuts_path.unlink()
             self._sync_manifest_cuts()
 
-        status = workdir_status(self.workdir)
+        status = workdir_status(self.workdir, qa_settings=self.settings.qa_values())
         return {
             "ok": True,
             "dry_run": False,
@@ -2102,7 +2112,7 @@ class Pipeline:
     def stage_analyze(self) -> float:
         started = time.time()
         label = stage_label("vlm")
-        with progress(label, path=self.video, completion=label) as report:
+        with checkpoint_progress(), progress(label, path=self.video, completion=label) as report:
             analysis_started = perf_counter()
             profile_inputs = self.stage_inputs.capture("profile")
             self.prepare_profile()
@@ -2428,7 +2438,7 @@ class Pipeline:
             label = stage_label(stage)
             # The renderer reports its own encoding and publication progress.
             scope = nullcontext() if stage == "render" else progress(label, path=self.video, completion=label)
-            with scope as report:
+            with checkpoint_progress(), scope as report:
                 analysis_started = perf_counter() if stage == "vlm" else None
                 if stage == "render":
                     with progress(t("progress.render_preparing"), path=self.video):
@@ -2550,16 +2560,15 @@ class Pipeline:
             self.write_review()
 
         if (explicit and "qa" in stages) or (not explicit and qa and not review_script):
-            from .qa import attach_to_manifest, print_report, run_qa
+            from .qa import print_report, publish_qa_locked
 
             with progress(stage_label("qa"), path=self.video):
-                self.qa_report = run_qa(
+                self.qa_report = publish_qa_locked(
                     self.workdir, strict=qa_strict, settings_override=self.settings.qa_values()
                 )
                 self.executed_stages.append("qa")
                 if print_qa:
                     print_report(self.qa_report)
-                attach_to_manifest(self.workdir, self.qa_report)
         if package:
             self.publishing_package = self._export_publishing_package()
             LOG.info("Publishing package ready: %s", self.publishing_package["metadata"])
@@ -2774,7 +2783,7 @@ class Pipeline:
         qa_strict: bool = False,
     ) -> dict[str, Any]:
         """Build a machine-readable summary for a completed ``run`` invocation."""
-        status = workdir_status(self.workdir)
+        status = workdir_status(self.workdir, qa_settings=self.settings.qa_values())
         exit_code = (
             self.qa_report.exit_code(strict=qa_strict)
             if self.qa_report is not None
@@ -3081,6 +3090,17 @@ class Pipeline:
         active_segments = [s for s in segments if s.enabled]
         render_inputs = (artifact_inputs or {}).get("render")
         output = self.stage_inputs.artifact_path("render", existing) if render_inputs is None else self._render_destination
+        snapshot = settings_to_dict(self.settings)
+        if existing:
+            # A standalone stage cannot relabel artifacts produced by other stages.
+            # Planned changes are checkpointed with their pending stage markers.
+            saved = saved_job_settings(existing)
+            for key, (_, owner, _) in EDITABLE_SETTINGS.items():
+                if owner not in self.refreshed_stages and owner not in self._invalidated_settings_stages:
+                    if key in saved:
+                        snapshot[key] = saved[key]
+                    else:
+                        snapshot.pop(key, None)
         data = {
             **existing,
             "schema_version": MANIFEST_SCHEMA_VERSION,
@@ -3102,7 +3122,7 @@ class Pipeline:
                 ),
                 "burned_subtitles": burned,
             },
-            "settings_snapshot": settings_to_dict(self.settings),
+            "settings_snapshot": snapshot,
             **({"subtitle_engine": self._subtitle_engine} if self._subtitle_engine else {}),
             "bgm_source": (
                 str(self.bgm_source) if self.bgm_source
@@ -3162,6 +3182,12 @@ class Pipeline:
                 }
         if self._no_bgm is not None:
             data["no_bgm"] = self._no_bgm
+        # The requested loudness may be deferred across multiple checkpoints.
+        # Keep the last completed mix independent of the render and requested settings.
+        if artifact_inputs and "mix" in artifact_inputs:
+            data["mix_loudness"] = self.settings.loudness
+        elif existing and self.mix_path.is_file() and "mix_loudness" not in existing:
+            data["mix_loudness"] = previous_mix_loudness(existing)
         if render_inputs is not None:
             if (data.get("rendered_cut_evidence") or {}).get("render_revision") != render_inputs.get("output"):
                 data.pop("rendered_cut_evidence", None)
@@ -3190,7 +3216,7 @@ class Pipeline:
                 "content_language": settings.content_language,
                 "subtitle_text": settings.subtitle_text,
                 "max_speedup": settings.max_speedup,
-                "loudness": settings.loudness,
+                "loudness": data.get("mix_loudness", snapshot.get("loudness", Settings.loudness)),
             }
         if self._segments is None:
             for key in ("narration_segments", "narration_chars", "narration_seconds", "timeline"):
