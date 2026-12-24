@@ -1,7 +1,7 @@
 "use strict";
 
 // Both the assistant and the project menu open the same review before a write.
-window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showProfiles,
+window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showProfiles, openVoices, closeVoices,
                                     loadProfiles, selectPanel, showSidebar, hasDraft}) {
   const steps = ["vlm", "script", "tts", "subtitles", "translate", "youtube", "mix", "render", "qa", "cuts", "post", "licenses"];
   const panels = {script: "segment", tts: "segment", subtitles: "subtitles", mix: "mix", render: "mix", qa: "qa"};
@@ -262,6 +262,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     if (action === "voices") return showProfiles();
     if (action === "voice_design") return design(direction);
     if (!state.job?.tools || $("studio").dataset.view === "start") return;
+    closeVoices();
     if (!visible()) {
       previous = $("desk").dataset.panel;
       wasOpen = $("desk").dataset.sidebar === "open";
@@ -311,20 +312,21 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
   };
 
   const voices = "/api/voice-profiles/";
-  let task = null;
+  let task = null, designing = false;
   function design(direction = "") {
-    if (!task) {
+    if (!designing && (direction || !$("design-prompt").value)) {
       $("design-prompt").value = direction;
       $("design-status").textContent = "";
       $("design-lang").value = state.lang.startsWith("zh") ? "zh" : "en";
     }
-    $("design-dialog").showModal();
+    openVoices("voice-design");
   }
   $("profiles-design").onclick = () => design();
-  $("design-close").onclick = () => $("design-dialog").close();
+  $("design-close").onclick = showProfiles;
   $("design-form").onsubmit = async event => {
     event.preventDefault();
-    if (task) return;
+    if (designing) return;
+    designing = true;
     const status = $("design-status"), name = $("design-name").value;
     const body = {name, design: $("design-prompt").value.trim(), sample_text: $("design-sample").value.trim(),
       voice_engine: $("design-engine").value, content_language: $("design-lang").value,
@@ -343,15 +345,13 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
         if (result.status === "done") {
           await loadProfiles();
           status.textContent = tr("tool_done");
-          if ($("design-dialog").open) {
-            $("design-dialog").close();
-            details(name);
-          }
+          if (!$("voice-workspace").hidden && !$("voice-design").hidden) details(name);
         } else status.textContent = tr(result.status === "canceled" ? "canceled" : "design_failed");
         break;
       }
     } catch (err) { status.textContent = err.message; }
     finally {
+      designing = false;
       task = null;
       controls.forEach(control => { control.disabled = false; });
       $("design-cancel").hidden = true;
@@ -362,35 +362,74 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     catch (err) { $("design-status").textContent = err.message; }
   };
   const view = $("voice-details"), audio = $("voice-reference"), remove = $("voice-delete");
-  $("voice-details-close").onclick = () => view.close();
-  view.onclose = () => { audio.pause(); audio.removeAttribute("src"); };
+  const comparison = $("voice-compare-audio"), pin = $("voice-pin");
+  let detailsRequest = 0, pinnedName = "";
+  function clearComparison() {
+    pinnedName = "";
+    comparison.pause();
+    comparison.removeAttribute("src");
+    comparison.load();
+    $("voice-compare").hidden = true;
+  }
+  $("voice-compare-clear").onclick = clearComparison;
+  audio.onplay = () => comparison.pause();
+  comparison.onplay = () => audio.pause();
+  $("voice-details-close").onclick = () => {
+    detailsRequest++;
+    view.hidden = true;
+    audio.pause();
+    audio.removeAttribute("src");
+    audio.load();
+    $("voice-details-title").textContent = "";
+    $("profiles-create").focus();
+  };
   async function details(name) {
+    const request = ++detailsRequest;
     const url = voices + encodeURIComponent(name), input = $("voice-confirm"), error = $("voice-details-error");
     $("voice-details-title").textContent = name;
     $("voice-data").textContent = input.value = error.textContent = "";
     $("voice-danger").open = false;
-    $("voice-danger").hidden = audio.hidden = remove.disabled = true;
-    view.showModal();
+    $("voice-danger").hidden = audio.hidden = remove.disabled = pin.hidden = true;
+    input.disabled = false;
+    audio.pause();
+    audio.removeAttribute("src");
+    openVoices("voice-details");
     try {
       const {profile, revision, audio: available} = await api(url);
-      if (!view.open || $("voice-details-title").textContent !== name) return;
+      if (request !== detailsRequest) return;
       $("voice-data").textContent = [profile.engine, profile.content_language, profile.source,
         tr("voice_speed") + " " + (profile.speed ?? 1), tr("voice_pitch") + " " + (profile.pitch ?? 0),
         profile.instruct].filter(Boolean).join(" · ");
-      audio.hidden = !available;
+      audio.hidden = pin.hidden = !available;
       if (available) audio.src = authedUrl(url + "/preview/reference.wav");
+      pin.onclick = () => {
+        comparison.pause();
+        comparison.src = audio.src;
+        pinnedName = name;
+        $("voice-compare-name").textContent = name;
+        $("voice-compare").hidden = false;
+      };
       $("voice-danger").hidden = false;
       input.oninput = () => { remove.disabled = input.value !== name; };
       remove.onclick = async () => {
         remove.disabled = input.disabled = true;
         try {
           await api(url + "/delete", {method: "POST", body: {revision, confirm_name: input.value}});
-          view.close();
+          if (pinnedName === name) clearComparison();
+          if (request === detailsRequest) $("voice-details-close").click();
           await loadProfiles();
-        } catch (err) { error.textContent = err.message; }
-        finally { input.disabled = false; }
+        } catch (err) {
+          if (request === detailsRequest) error.textContent = err.message;
+        } finally {
+          if (request === detailsRequest) {
+            input.disabled = false;
+            input.oninput();
+          }
+        }
       };
-    } catch (err) { error.textContent = err.message; }
+    } catch (err) {
+      if (request === detailsRequest) error.textContent = err.message;
+    }
   }
   return {open, update, localize, hide, detailButton: name => button("voice_details", () => details(name))};
 };

@@ -422,6 +422,7 @@
       }
     }
     if (id === state.jobId) {
+      closeVoices();
       selectPanel(false);
       showView("project");
     }
@@ -512,6 +513,7 @@
 
   function bindWorkspace() {
     $("library-toggle").addEventListener("click", () => {
+      closeVoices();
       const open = $("desk").dataset.sidebar !== "open" || $("desk").dataset.panel !== "library"
         || $("studio").dataset.mode === "pro" || (batchMode && $("studio").dataset.view === "start");
       if (open) selectPanel(false);
@@ -1414,6 +1416,7 @@
   let parkedProject = null;
 
   function switchImport(multiple) {
+    closeVoices();
     if (importing) return;
     if (batchMode !== multiple) {
       importDrafts.set(batchMode, {
@@ -1440,6 +1443,10 @@
   }
 
   function renderNavigation() {
+    if ($("studio").dataset.voices === "open") {
+      $("workspace-name").textContent = $("workspace-name").title = tr("profiles_title");
+      return;
+    }
     if ($("studio").dataset.catalog === "open") {
       projectTools?.hide();
       $("workspace-name").textContent = $("workspace-name").title = tr("cat_nav");
@@ -2508,7 +2515,39 @@
       && !$("import-form").hidden && !importing;
   }
 
+  function openVoices(section, trigger = document.activeElement) {
+    if ($("voice-workspace").hidden) {
+      voiceTrigger = trigger;
+      projectTools?.hide();
+      for (const id of ["project-video", "video-player", "cat-video"]) $(id).pause();
+    }
+    $("studio").dataset.voices = "open";
+    $("voice-workspace").hidden = false;
+    $("voice-hub").setAttribute("aria-pressed", "true");
+    for (const id of ["voice-details", "voice-design", "voice-clone"]) {
+      if (id !== section) $(id).querySelector("audio")?.pause();
+      $(id).hidden = id !== section || (id === "voice-details" && !$("voice-details-title").textContent);
+    }
+    renderProfiles();
+    renderNavigation();
+  }
+
+  let voiceTrigger;
+  function closeVoices(restore = false) {
+    if ($("voice-workspace").hidden !== false) return;
+    for (const audio of $("voice-workspace").querySelectorAll("audio")) audio.pause();
+    $("studio").dataset.voices = "";
+    $("voice-workspace").hidden = true;
+    $("voice-hub").setAttribute("aria-pressed", "false");
+    renderNavigation();
+    if (restore) (voiceTrigger?.getClientRects().length ? voiceTrigger : $("voice-hub")).focus();
+  }
+
   function showProfiles() {
+    openVoices("voice-details");
+  }
+
+  function renderProfiles() {
     const list = $("profiles-list");
     list.textContent = "";
     const selectable = canChooseProfile();
@@ -2525,18 +2564,21 @@
         profile.addEventListener("click", () => {
           select.value = option.value;
           $("creation-options").open = true;
-          $("profiles-dialog").close();
+          closeVoices(true);
         });
       }
-      list.appendChild(profile);
-      if (option.value && projectTools) list.appendChild(projectTools.detailButton(option.value));
+      const row = document.createElement("div");
+      row.className = "voice-profile-row";
+      row.appendChild(profile);
+      if (option.value && projectTools) row.appendChild(projectTools.detailButton(option.value));
+      list.appendChild(row);
+
     }
     if (select.options.length === 1) {
       const empty = document.createElement("p");
       empty.textContent = tr($("profiles-error").hidden ? "profiles_empty" : "profiles_error");
       list.appendChild(empty);
     }
-    if (!$("profiles-dialog").open) $("profiles-dialog").showModal();
   }
 
   function addProfile(profile) {
@@ -2557,45 +2599,46 @@
         if (!profiles.some(profile => profile.name === draft.voice)) draft.voice = "";
       }
       $("profiles-error").hidden = true;
-      if ($("profiles-dialog").open) showProfiles();
+      if ($("voice-workspace").hidden === false) renderProfiles();
     } catch {
       $("profiles-error").hidden = false;
+      if ($("voice-workspace").hidden === false) renderProfiles();
     }
   }
 
   function bindProfiles() {
-    const dialog = $("voice-dialog");
     const audio = $("voice-preview");
     let saving = false;
-    $("voice-hub").addEventListener("click", showProfiles);
-    $("profiles-close").addEventListener("click", () => $("profiles-dialog").close());
-    $("profiles-create").addEventListener("click", () => {
-      $("profiles-dialog").close();
-      openClone();
-    });
+    $("voice-hub").addEventListener("click", () => $("voice-workspace").hidden ? showProfiles() : closeVoices(true));
+    $("profiles-close").addEventListener("click", () => closeVoices(true));
+    $("profiles-create").addEventListener("click", openClone);
+    let initialized = false;
     function openClone() {
       $("voice-create").textContent = tr(canChooseProfile() ? "save_voice" : "save_profile_only");
-      $("profile-lang").value = $("video-lang").value || state.importOptions.fixed_language || (state.lang === "en" ? "en" : "zh");
-      dialog.showModal();
+      if (!initialized) {
+        $("profile-lang").value = $("video-lang").value || state.importOptions?.fixed_language || (state.lang === "en" ? "en" : "zh");
+        initialized = true;
+      }
+      openVoices("voice-clone");
     }
     $("clone-btn").addEventListener("click", openClone);
     $("profile-engine").addEventListener("change", () => {
       $("profile-text").required = $("profile-engine").value === "qwen3";
     });
-    $("voice-close").addEventListener("click", () => dialog.close());
-    dialog.addEventListener("cancel", event => { if (saving) event.preventDefault(); });
+    $("voice-close").addEventListener("click", showProfiles);
     function releaseAudio() {
       audio.pause();
       if (audio.src) URL.revokeObjectURL(audio.src);
       audio.removeAttribute("src");
       audio.hidden = true;
     }
-    dialog.addEventListener("close", () => {
+    function resetClone() {
       releaseAudio();
       $("voice-form").reset();
       $("profile-text").required = false;
       $("voice-error").hidden = true;
-    });
+      initialized = false;
+    }
     $("voice-file").addEventListener("change", () => {
       releaseAudio();
       const file = $("voice-file").files[0];
@@ -2608,6 +2651,7 @@
       event.preventDefault();
       const file = $("voice-file").files[0];
       if (!file || saving) return;
+      const importTarget = canChooseProfile() ? {multiple:batchMode, file:selectedVideo, batch} : null;
       const body = {
         name: $("profile-name").value, voice_engine: $("profile-engine").value,
         speed: $("profile-speed").valueAsNumber, pitch: $("profile-pitch").valueAsNumber,
@@ -2633,12 +2677,17 @@
         body.pcm = await fileToBase64(new Blob([pcm]));
         const profile = await api("/api/voice-profiles", {method: "POST", body});
         addProfile(profile);
-        const select = canChooseProfile();
+        const select = importTarget && canChooseProfile() && importTarget.multiple === batchMode &&
+          (batchMode ? importTarget.batch === batch : importTarget.file === selectedVideo);
         if (select) {
           $("voice-profile").value = profile.name;
           $("creation-options").open = true;
         }
-        dialog.close();
+        resetClone();
+        if (!$("voice-workspace").hidden && !$("voice-clone").hidden) {
+          if (select) closeVoices(true);
+          else showProfiles();
+        }
         showToast(tr(select ? "voice_created" : "profile_saved"));
       } catch (error) {
         $("voice-error").textContent = error instanceof DOMException ? tr("voice_invalid") : error.message;
@@ -2671,7 +2720,10 @@
     $("review-first").addEventListener("change", renderImport);
     $("import-form").addEventListener("submit", createProject);
     $("new-btn").addEventListener("click", () => switchImport(false));
-    $("return-btn").addEventListener("click", () => showView("project"));
+    $("return-btn").addEventListener("click", () => {
+      closeVoices();
+      showView("project");
+    });
     $("overview-btn").addEventListener("click", () => switchMode("ai"));
     $("advanced-btn").addEventListener("click", () => switchMode("pro"));
     $("report-btn").addEventListener("click", () => {
@@ -2708,13 +2760,13 @@
       },
     });
     projectTools = window.bindStudioTools?.({
-      $, tr, state, api, authedUrl, loadJob, showProfiles, loadProfiles, selectPanel, showSidebar,
+      $, tr, state, api, authedUrl, loadJob, showProfiles, openVoices, closeVoices, loadProfiles, selectPanel, showSidebar,
       hasDraft: () => !!chat.plan || savedForms.segment !== formValues(segmentFields)
         || savedForms.cues !== JSON.stringify(state.cuesDraft)
         || [...baseline].some(([key, value]) => fieldValue(key) !== value.display),
     });
     const catalog = window.bindStudioCatalog?.({
-      $, state, tr, api, authedUrl, renderNavigation, openProject,
+      $, state, tr, api, authedUrl, renderNavigation, openProject, closeVoices,
       scanStatus: key => taskCenter?.scanStatus(key),
       async refresh() {
         state.jobs = (await api("/api/jobs")).jobs;
@@ -2747,6 +2799,7 @@
       state.lang = state.lang === "zh-CN" ? "en" : "zh-CN";
       applyI18n();
       projectTools?.localize();
+      if ($("voice-workspace").hidden === false) renderProfiles();
       renderImport();
       renderStatusPills();
       if ($("studio").dataset.catalog === "open") catalog.localize();

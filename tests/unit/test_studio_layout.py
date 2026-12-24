@@ -68,6 +68,11 @@ class StudioLayoutTest(unittest.TestCase):
         self.assertIn("cat-player", self.ui.parents["cat-video"])
         self.assertTrue(self.ui.parents["cat-video"].isdisjoint(self.ui.modals))
 
+    def test_voice_workflows_share_one_nonmodal_workspace(self) -> None:
+        for key in ("profiles-list", "voice-form", "design-form", "voice-reference", "voice-compare-audio"):
+            self.assertIn("voice-workspace", self.ui.parents[key])
+            self.assertTrue(self.ui.parents[key].isdisjoint(self.ui.modals))
+
     def test_production_tools_share_the_left_panel(self) -> None:
         self.assertIn("file-area", self.ui.parents["project-tools"])
         for key in ("tool-nav", "tool-inputs", "tool-run", "tool-result"):
@@ -97,7 +102,6 @@ class StudioLayoutTest(unittest.TestCase):
         # Remove IDs as the P1/P2 migrations land. New exceptions need a rationale in section 1.6.
         allowed = {
             "auth-modal",
-            "design-dialog", "voice-details", "profiles-dialog", "voice-dialog",
             "start-guide", "doctor-dialog", "system-dialog",
         }
         self.assertFalse(self.ui.modals - allowed, f"Review new blocking surfaces: {self.ui.modals - allowed}")

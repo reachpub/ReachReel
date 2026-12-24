@@ -857,8 +857,6 @@ html, body {
 #project-error { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 18vh; overflow: auto; }
 #voice-details-error, #voice-error, #profiles-error, .batch-row .problem, #import-error { color: #fda4af; }
 .guide-card { border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
-#voice-dialog { margin: auto; max-width: min(94vw, 510px); color: var(--text); max-height: 92vh; overflow: auto; padding: 24px; }
-#voice-dialog::backdrop { background: rgb(0 0 0 / 65%); }
 #voice-form, #voice-form label, .voice-grid { display: grid; min-width: 0; gap: 8px; }
 #voice-form { gap: 12px; }
 #voice-form :is(h2,p,.guide-actions) { margin: 0; }
@@ -1070,3 +1068,17 @@ article.sys-row { padding: 10px 0; border-top: 1px solid #2d3445; }
 #task-status { margin: 0; overflow-wrap: anywhere; }
 #task-status:empty { display: none; }
 #right-rail textarea { max-height: 18vh; }
+
+#studio[data-voices="open"] :is(#desk,#catalog,#tools-open,#asr-select,#undo-btn) { display: none; }
+#voice-workspace { grid-column: 2; grid-row: 1; min-width: 0; min-height: 0; padding: 8px;
+  display: grid; grid-auto-rows: max-content; align-content: start; gap: 8px; overflow: auto; }
+#voice-workspace > .panel { padding: 12px; gap: 10px; overflow: visible; }
+#voice-workspace .panel-heading { padding: 0; }
+#voice-workspace :is(#voice-form,#design-form) { display: grid; gap: 10px; }
+#voice-workspace label:not(.permission) { display: grid; gap: 4px; min-width: 0; }
+#voice-workspace :is(input:not([type=checkbox]),textarea,select,audio) { max-width: 100%; min-width: 0; }
+#voice-workspace :is(#voice-reference,#voice-compare-audio) { margin: 0; width: 100%; }
+#voice-library :is(#profiles-create,#profiles-design), #voice-pin { align-self: flex-start; }
+#voice-workspace #profiles-list { display: grid; gap: 6px; margin: 0; }
+.voice-profile-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.voice-profile-row > :first-child { flex: 1; overflow-wrap: anywhere; }

@@ -1,5 +1,5 @@
 /* Library drafts stay in this page. The saved index and projects live on disk. */
-window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNavigation, openProject, refresh, scanStatus}) {
+window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNavigation, openProject, closeVoices, refresh, scanStatus}) {
   const el = name => $("cat-" + name);
   const fields = ["theme","preset","quality","orientation","speech","no_people","dedup","limit","mode","basic","review","brief"];
   const filters = fields.slice(0, 8);
@@ -397,6 +397,7 @@ window.bindStudioCatalog = function ({$, state, tr, api, authedUrl, renderNaviga
   }
   function open() {
     if (!state.importOptions) return;
+    closeVoices();
     $("project-video").pause();
     $("video-player").pause();
     $("studio").dataset.catalog = "open";

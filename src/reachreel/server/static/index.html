@@ -68,7 +68,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
         <span data-i18n="nav_projects"></span>
       </button>
-      <button id="voice-hub" type="button" aria-haspopup="dialog">
+      <button id="voice-hub" type="button" aria-controls="voice-workspace" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
         <span data-i18n="nav_voices"></span>
       </button>
@@ -615,6 +615,86 @@
       </section>
 
     </div>
+    <div id="voice-workspace" hidden>
+      <section id="voice-library" class="panel" aria-labelledby="profiles-title">
+        <div class="panel-heading">
+          <h2 id="profiles-title" data-i18n="profiles_title"></h2>
+          <button id="profiles-close" class="btn" data-i18n="dialog_close"></button>
+        </div>
+        <p id="profiles-context"></p>
+        <div id="profiles-list"></div>
+        <button class="btn" id="profiles-design" data-i18n="tool_voice_design"></button>
+        <button class="btn primary" id="profiles-create" data-i18n="clone_voice"></button>
+      </section>
+      <section id="voice-design" class="panel" aria-labelledby="design-title" hidden>
+        <header class="panel-heading">
+          <h2 id="design-title" data-i18n="tool_voice_design"></h2>
+          <button class="btn" id="design-close" data-i18n="dialog_close"></button>
+        </header>
+        <p data-i18n="design_tip"></p>
+        <form id="design-form">
+          <label><span data-i18n="profile_name"></span><input type="text" id="design-name" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="travel-host"></label>
+          <label><span data-i18n="design_label"></span><textarea rows="3" maxlength="500" required id="design-prompt"></textarea></label>
+          <label><span data-i18n="design_sample"></span><textarea id="design-sample" maxlength="500" rows="2"></textarea></label>
+          <div class="voice-grid">
+            <label><span data-i18n="voice_language"></span><select class="select" id="design-lang"><option value="zh" data-i18n="zh_option"></option><option value="en" data-i18n="en_option"></option></select></label>
+            <label><span data-i18n="voice_engine"></span><select id="design-engine" class="select"><option value="qwen3">Qwen3 Base</option><option value="indextts">IndexTTS</option></select></label>
+            <label><span data-i18n="voice_speed"></span><input type="number" id="design-speed" min="0.5" max="2" value="1" step="0.05" required></label>
+            <label><span data-i18n="voice_pitch"></span><input type="number" id="design-pitch" min="-12" max="12" value="0" step="0.5" required></label>
+          </div>
+          <p id="design-status" role="status"></p>
+          <button class="btn primary" id="design-submit" type="submit" data-i18n="design_submit"></button>
+          <button class="btn danger" type="button" id="design-cancel" data-i18n="btn_cancel" hidden></button>
+        </form>
+      </section>
+      <section id="voice-details" class="panel" aria-labelledby="voice-details-title" hidden>
+        <header class="panel-heading"><h2 id="voice-details-title"></h2><button id="voice-details-close" class="btn" data-i18n="dialog_close"></button></header>
+        <p id="voice-data"></p>
+        <button id="voice-pin" class="btn" type="button" data-i18n="voice_compare_pin" hidden></button>
+        <audio controls id="voice-reference"></audio>
+        <details id="voice-danger">
+          <summary data-i18n="voice_delete"></summary>
+          <label><span data-i18n="voice_delete_help"></span><input type="text" autocomplete="off" id="voice-confirm"></label>
+          <button id="voice-delete" class="btn danger" disabled data-i18n="voice_delete"></button>
+        </details>
+        <p id="voice-details-error" role="alert"></p>
+      </section>
+      <section id="voice-clone" class="panel" hidden>
+        <form id="voice-form">
+          <h2 data-i18n="clone_voice"></h2>
+          <p data-i18n="clone_tip"></p>
+          <label><span data-i18n="profile_name"></span>
+            <input id="profile-name" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="my-voice" />
+          </label>
+          <input type="file" id="voice-file" required accept="audio/*" />
+          <audio id="voice-preview" controls hidden></audio>
+          <div class="voice-grid">
+            <label><span data-i18n="voice_engine"></span>
+              <select id="profile-engine" class="select"><option value="indextts">IndexTTS</option><option value="qwen3">Qwen3 Base</option></select>
+            </label>
+            <label><span data-i18n="voice_language"></span>
+              <select id="profile-lang" class="select"><option value="zh" data-i18n="zh_option"></option><option value="en" data-i18n="en_option"></option></select>
+            </label>
+            <label><span data-i18n="voice_speed"></span><input id="profile-speed" type="number" min="0.7" max="1.5" step="0.05" value="1" required /></label>
+            <label><span data-i18n="voice_pitch"></span><input id="profile-pitch" type="number" min="-4" max="4" step="0.5" value="0" required /></label>
+          </div>
+          <label><span data-i18n="voice_transcript"></span><textarea id="profile-text" rows="2" maxlength="500"></textarea></label>
+          <label class="permission"><input type="checkbox" id="voice-permission" required /><span data-i18n="voice_permission"></span></label>
+          <p id="voice-error" role="alert" hidden></p>
+          <div class="guide-actions">
+            <button id="voice-close" type="button" class="btn" data-i18n="btn_cancel"></button>
+            <button id="voice-create" class="btn primary" data-i18n="save_voice"></button>
+          </div>
+        </form>
+      </section>
+      <section id="voice-compare" class="panel" aria-labelledby="voice-compare-name" hidden>
+        <div class="panel-heading">
+          <h2 id="voice-compare-name"></h2>
+          <button id="voice-compare-clear" class="btn" type="button" data-i18n="dialog_close"></button>
+        </div>
+        <audio id="voice-compare-audio" controls preload="none"></audio>
+      </section>
+    </div>
     <div id="rail-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="right-rail"></div>
     <aside id="right-rail">
       <section class="panel" id="ai-dock">
@@ -852,76 +932,6 @@
       <button id="system-reset" class="btn" data-i18n="sys_discard" hidden></button>
       <button id="system-save" class="btn primary" data-i18n="sys_review" hidden></button>
     </footer>
-  </dialog>
-  <dialog id="design-dialog" class="guide-card utility-dialog" aria-labelledby="design-title">
-    <header class="panel-heading">
-      <h2 id="design-title" data-i18n="tool_voice_design"></h2>
-      <button class="btn" id="design-close" data-i18n="dialog_close"></button>
-    </header>
-    <p data-i18n="design_tip"></p>
-    <form id="design-form">
-      <label><span data-i18n="profile_name"></span><input type="text" id="design-name" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="travel-host"></label>
-      <label><span data-i18n="design_label"></span><textarea rows="3" maxlength="500" required id="design-prompt"></textarea></label>
-      <label><span data-i18n="design_sample"></span><textarea id="design-sample" maxlength="500" rows="2"></textarea></label>
-      <div class="voice-grid">
-        <label><span data-i18n="voice_language"></span><select class="select" id="design-lang"><option value="zh" data-i18n="zh_option"></option><option value="en" data-i18n="en_option"></option></select></label>
-        <label><span data-i18n="voice_engine"></span><select id="design-engine" class="select"><option value="qwen3">Qwen3 Base</option><option value="indextts">IndexTTS</option></select></label>
-        <label><span data-i18n="voice_speed"></span><input type="number" id="design-speed" min="0.5" max="2" value="1" step="0.05" required></label>
-        <label><span data-i18n="voice_pitch"></span><input type="number" id="design-pitch" min="-12" max="12" value="0" step="0.5" required></label>
-      </div>
-      <p id="design-status" role="status"></p>
-      <button class="btn primary" id="design-submit" type="submit" data-i18n="design_submit"></button>
-      <button class="btn danger" type="button" id="design-cancel" data-i18n="btn_cancel" hidden></button>
-    </form>
-  </dialog>
-  <dialog id="voice-details" class="guide-card utility-dialog" aria-labelledby="voice-details-title">
-    <header class="panel-heading"><h2 id="voice-details-title"></h2><button id="voice-details-close" class="btn" data-i18n="dialog_close"></button></header>
-    <p id="voice-data"></p>
-    <audio controls id="voice-reference"></audio>
-    <details id="voice-danger">
-      <summary data-i18n="voice_delete"></summary>
-      <label><span data-i18n="voice_delete_help"></span><input type="text" autocomplete="off" id="voice-confirm"></label>
-      <button id="voice-delete" class="btn danger" disabled data-i18n="voice_delete"></button>
-    </details>
-    <p id="voice-details-error" role="alert"></p>
-  </dialog>
-  <dialog id="profiles-dialog" class="guide-card utility-dialog" aria-labelledby="profiles-title">
-    <div class="panel-heading">
-      <h2 id="profiles-title" data-i18n="profiles_title"></h2>
-      <button id="profiles-close" class="btn" data-i18n="dialog_close"></button>
-    </div>
-    <p id="profiles-context"></p>
-    <div id="profiles-list"></div>
-    <button class="btn" id="profiles-design" data-i18n="tool_voice_design"></button>
-    <button class="btn primary" id="profiles-create" data-i18n="clone_voice"></button>
-  </dialog>
-  <dialog id="voice-dialog" class="guide-card">
-    <form id="voice-form">
-      <h2 data-i18n="clone_voice"></h2>
-      <p data-i18n="clone_tip"></p>
-      <label><span data-i18n="profile_name"></span>
-        <input id="profile-name" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="my-voice" />
-      </label>
-      <input type="file" id="voice-file" required accept="audio/*" />
-      <audio id="voice-preview" controls hidden></audio>
-      <div class="voice-grid">
-        <label><span data-i18n="voice_engine"></span>
-          <select id="profile-engine" class="select"><option value="indextts">IndexTTS</option><option value="qwen3">Qwen3 Base</option></select>
-        </label>
-        <label><span data-i18n="voice_language"></span>
-          <select id="profile-lang" class="select"><option value="zh" data-i18n="zh_option"></option><option value="en" data-i18n="en_option"></option></select>
-        </label>
-        <label><span data-i18n="voice_speed"></span><input id="profile-speed" type="number" min="0.7" max="1.5" step="0.05" value="1" required /></label>
-        <label><span data-i18n="voice_pitch"></span><input id="profile-pitch" type="number" min="-4" max="4" step="0.5" value="0" required /></label>
-      </div>
-      <label><span data-i18n="voice_transcript"></span><textarea id="profile-text" rows="2" maxlength="500"></textarea></label>
-      <label class="permission"><input type="checkbox" id="voice-permission" required /><span data-i18n="voice_permission"></span></label>
-      <p id="voice-error" role="alert" hidden></p>
-      <div class="guide-actions">
-        <button id="voice-close" type="button" class="btn" data-i18n="btn_cancel"></button>
-        <button id="voice-create" class="btn primary" data-i18n="save_voice"></button>
-      </div>
-    </form>
   </dialog>
 
   <div id="toast" class="toast hidden"></div>

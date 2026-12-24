@@ -29,6 +29,8 @@
 
 ### Changed
 
+- Studio moves voice profiles, cloning, design and reference comparison into the voice workspace.
+
 - Studio opens production tools in the left panel and previews clips above the library grid. AI and Tasks remain available while reviewing options or picking clips.
 
 - Studio opens in AI Create by default. Switch to Pro workspace for media, fine-tuning and the timeline. Both modes keep chat, progress and video actions together on the right and preserve drafts when switching.

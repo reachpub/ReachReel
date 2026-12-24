@@ -167,7 +167,7 @@ Both AI and manual actions must identify the segment, current project, selection
 
 #### Exceptions and acceptance
 
-Allow `auth-modal` when authentication blocks access. Production tools and library previews are embedded. P1 still moves `design-dialog`, `voice-details`, `profiles-dialog` and `voice-dialog` into the voice workspace. P2 moves `start-guide`, `doctor-dialog` and `system-dialog` into inline onboarding and Settings. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
+Allow `auth-modal` when authentication blocks access. Production tools and library previews are embedded. Voice profiles, cloning and design share a dedicated workspace. P2 moves `start-guide`, `doctor-dialog` and `system-dialog` into inline onboarding and Settings. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
 
 Record ownership, AI and manual paths, confirmation conditions, recovery and results in the PR. Cover English and Chinese, AI and Pro, and applicable single and batch paths. Check long filenames, empty lists, running, failed and completed states at 1100×700 and 1440×900. During playback expand, resize, maximize and restore. Verify playhead, drafts, selection and keyboard focus. Explain omissions.
 
@@ -291,7 +291,7 @@ Production tools and chat open the same left Produce panel in both layouts. The 
 
 Cut suggestions live in `manifest.json` under `studio_cut_preview`. Comparison and application use saved IDs and a proposal revision. The server verifies the source, analysis, cuts and script and recomputes selected suggestions. Application reuses the edit and undo path. Comparison videos, covers and credits come from managed directories. Post preparation creates a local draft. Title and description edits affect only the downloaded text.
 
-Text-based design uses `POST /api/voice-profiles/design` and an isolated worker with status and cancellation by task ID. Details expose selected attributes and reference audio. For deletion, the user retypes the profile name. The server verifies the target revision and grants approval for that single deletion. The model has no delete action.
+Text-based design uses `POST /api/voice-profiles/design` and an isolated worker with status and cancellation by task ID. The voice workspace retains AI and Tasks. Inspect profile properties, pin a reference and open a second profile for comparison. Starting one reference pauses the other. Leaving preserves form drafts and the underlying project. Set speed and pitch before saving a profile. For deletion, the user retypes the profile name. The server verifies the target revision and grants approval for that single deletion. The model has no delete action.
 
 ### 7.3 Settings, plans and inspection
 
