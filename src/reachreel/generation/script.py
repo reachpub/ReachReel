@@ -69,12 +69,18 @@ def resolve_narration_plan(
     else:
         count = max(1, min(10, round(duration / 14)))
     if strategy == "observe":
-        amount *= 0.55
+        amount *= 0.8 if duration < 60 else 0.55
         count = max(1, count // 2)
     elif strategy == "narrate":
         amount *= 0.8
-    # Preserve the legacy budget for existing action workflows.
-    budget = int(available * cps * amount) if strategy != "describe_action" else int(duration * cps * amount)
+    # Leave at least 1 second of breathing room and cap at 80% on short contextual clips.
+    if strategy in {"observe", "narrate"} and duration < 60:
+        max_spoken = max(0.0, min(available * 0.8, duration - 1.0))
+        budget = int(min(max_spoken, available * amount) * cps)
+    elif strategy != "describe_action":
+        budget = int(available * cps * amount)
+    else:
+        budget = int(duration * cps * amount)
     audio = "source_first" if strategy in {"silent", "observe"} else "voice_with_source"
     if not has_audio:
         audio = "picture_only" if strategy == "silent" else "voice_without_source"
