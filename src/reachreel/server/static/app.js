@@ -2316,7 +2316,7 @@
     $("rewrite-empty").disabled = !!chat.plan || chat.busy;
     if (!silent) clearNarration();
     $("manual-open").hidden = !silent || $("manual-narration").hidden === false || !job.scenes?.length;
-    const review = !running && pending[0] === "tts" && !job.has_final && job.segments?.length;
+    const review = !running && pending[0] === "tts" && job.segments?.length;
     $("focus-script").hidden = !job.segments?.length && !job.subtitles?.length;
     $("focus-script").setAttribute?.("aria-expanded", String(scriptOpen ?? !!review));
     const failed = outcome === "failed" || outcome === "interrupted";
