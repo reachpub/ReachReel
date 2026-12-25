@@ -153,6 +153,7 @@ output_fps = 30
 | `llm_model` | `qwen3:30b-instruct` | 写稿模型；可换 `qwen3.5:9b`、`qwen3:8b` | `--llm-model` |
 | `vision_workers` | `2` | 同时分析几个镜头；越大越快，但更吃内存 | `--vision-workers` |
 | `vision_frames_per_shot` | `3` | 每个镜头看几张图 | `--vision-frames` |
+| `long_video_overview` | `false` | 对十分钟及以上、非旅行风格的视频，每个窗口最多选三张图提炼旁白素材。需要动作时间、跟踪或剪切证据时关闭。 | `--long-video-overview` |
 | `cut_completion` | `"auto"` | 已核实切割的完成条件。可在 `analyze` 或 `make` 中用 `--cut-completion` 显式指定 `blade_clear` 或 `piece_separated`。 | `--cut-completion` |
 | `vision_max_width` | `768` | 抽帧长边像素；越小越快、越省内存 | — |
 | `vision_frame_dedup` | `4.0` | 与上一张保留图相比 16×16 灰度差异低于该值就丢弃，减少送进模型的重复图片；`0` 表示全部发送 | `--vision-dedup` |

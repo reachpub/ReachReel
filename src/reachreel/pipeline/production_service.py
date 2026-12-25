@@ -64,6 +64,7 @@ def production_overrides(inputs: Mapping[str, Any]) -> dict[str, Any]:
         "vision_model": "vision_model",
         "vision_workers": "vision_workers",
         "vision_frames": "vision_frames_per_shot",
+        "long_video_overview": "long_video_overview",
         "vision_dedup": "vision_frame_dedup",
         "shot_sensitivity": "shot_sensitivity",
         "cut_completion": "cut_completion",
@@ -358,7 +359,7 @@ def validate_video_header(source: Path) -> None:
 def prepare_video(
     workdir: str, filename: str, content_language: str | None = None, review_script: bool = False,
     video_context: str | None = None, voice_profile: str | None = None,
-    analysis_only: bool = False, batch_id: str | None = None, *, queued: bool = False,
+    analysis_only: bool = False, batch_id: str | None = None, no_bgm: bool = False, *, queued: bool = False,
 ) -> dict[str, Any]:
     """Checkpoint a single trusted upload before the serial worker takes ownership."""
     wd = Path(workdir)
@@ -391,7 +392,7 @@ def prepare_video(
         if not find_ffprobe():
             raise ContextError("REEL_PREREQUISITE_MISSING", t("studio_create.missing_probe")) from exc
         raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.invalid_video")) from exc
-    pipeline.run(only="probe", qa=False)
+    pipeline.run(only="probe", qa=False, no_bgm=no_bgm)
     if analysis_only:
         return {"ok": True, "stages": parse_only("analyze")}
     stages = [stage for stage in STAGE_ORDER if stage != "probe"]

@@ -215,6 +215,50 @@ class StudioImportTest(unittest.TestCase):
         self.assertEqual(resumed.tts_speed, 1.1)
         self.assertEqual(resumed.tts_ref_audio, str(self.work_root / "voices/host/reference.wav"))
 
+    def test_creation_starts_with_a_brief_unless_work_is_pinned_or_active(self):
+        setup = r"""
+get("studio").dataset.view = "start";
+document.createElement = () => Object.assign(node(), {setAttribute(){}, append(){}});
+const original = global.fetch;
+const result = {jobs:[{id:"job",runtime_state:"idle"}],import_options:{
+  translations:{en:{}}, extensions:[".mp4"], max_bytes:1000}};
+global.fetch = async path => path === "/api/jobs"
+  ? {ok:true,json:async()=>result} : original(path);
+"""
+        self.client(setup, r"""
+  assert.equal(get("studio").dataset.focus, "true");
+  assert.equal(get("studio").dataset.view, "start");
+  assert.equal(get("studio").dataset.attached, "false");
+  assert.equal(get("focus-pick").hidden, false);
+  let picked = 0;
+  get("video-file").click = () => picked++;
+  const enter = options => get("video-brief").keydown({key:"Enter", preventDefault(){}, ...options});
+  enter({isComposing:true});
+  enter({shiftKey:true});
+  assert.equal(picked, 0);
+  enter({});
+  assert.equal(picked, 1);
+  get("video-brief").value = "My story";
+  get("focus-options").onclick();
+  get("advanced-btn").click();
+  get("overview-btn").click();
+  assert.equal(get("creation-options").open, true);
+  assert.equal(get("video-brief").value, "My story");
+  get("import-pane").drop({preventDefault(){}, dataTransfer:{files:[{name:"one.mp4",size:20}]}});
+  assert.equal(get("studio").dataset.attached, "true");
+  assert.equal(get("focus-pick").hidden, true);
+  assert.equal(get("generate-btn").disabled, false);
+  get("import-pane").drop({preventDefault(){}, dataTransfer:{files:[
+    {name:"one.mp4",size:20},{name:"two.mp4",size:20}]}});
+  assert.equal(get("studio").dataset.workspace, "batch");
+  assert.equal(get("video-brief").value, "My story");
+  assert.match(get("scan-count").textContent, /2 \/ 2/);
+""")
+        self.client(setup + 'result.pinned_job = "job";', r"""
+  assert.equal(get("studio").dataset.view, "project");
+  assert.equal(get("project-progress").hidden, false);
+""")
+
     def test_browser_sends_file_once_and_opens_the_accepted_project(self):
         self.client(r"""
 const original = global.fetch;
@@ -375,7 +419,7 @@ get("chat-input").value = "";
 get("chat-input").focus = () => {};
 const base = global.fetch;
 global.fetch = async (path, opts) => path === "/api/jobs"
-  ? {ok:true, json:async()=>({jobs:[{id:"job"}],import_options:{
+  ? {ok:true, json:async()=>({jobs:[{id:"job",runtime_state:"running"}],import_options:{
       translations:{en:{line_prompt:"Edit #{id}."}}, extensions:[".mp4"], max_bytes:1000}})}
   : base(path, opts);
 """, r"""
@@ -401,6 +445,10 @@ global.fetch = async (path, opts) => path === "/api/jobs"
   get("advanced-btn").click();
   assert.equal(get("studio").dataset.view, "edit");
   assert.equal(prefs.get("studio.mode"), "pro");
+  preview.currentTime=0;
+  get("overview-btn").click();
+  assert.equal(preview.currentTime,1.5);
+  get("advanced-btn").click();
   player.loadedmetadata();
   assert.equal(player.currentTime,1.5);
   player.currentTime=2;

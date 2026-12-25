@@ -8,28 +8,74 @@ Related docs — [Capability runtime](CAPABILITY_RUNTIME.md) · [Roadmap](ROADMA
 
 ## 1. First video
 
-Launch Studio once. An empty workspace opens the importer. Choose one local video, optionally change its content language and select script review. Start production with one primary action. Keep advanced controls in the existing editor. The result view distinguishes a playable render from a passed quality check.
+After first-use setup, an empty workspace opens the creation composer. Choose one local video, optionally change its content language and select script review. Start production with one primary action. Keep advanced controls in the existing editor. The result view distinguishes a playable render from a passed quality check.
 
 ### 1.1 Desktop workspace
 
-Studio targets a local desktop browser. Portrait and landscape describe the footage. Two modes share the right-hand ReachReel AI panel. It collects the brief at import, shows progress and checks, and offers conversation during review and after production. Put confirmation, retry and file actions beside the current status. When an AI suggestion awaits review, show its actions and hide the competing production button.
+The desktop app and local browser use one creation form, one project conversation and one task list. Switching layouts leaves these controls and the event stream mounted. Show confirmation, retry and download beside the current result. Hide the competing production action while a suggestion awaits review.
 
-- **AI Create** is the default. Show the preview and AI panel, then add narration cards when the script arrives. Keep media, project history, language and voice controls available on demand.
+- **AI Create** starts with a centered brief when idle. A pinned project takes precedence, then active work. Add one video to reveal a preview to the right of the brief, or add multiple videos or a folder to review a batch. Options reveals language, voice and script review. More reveals Batch, Library, Voices and system checks. During production, show the submitted brief, current step and controls in the conversation column. Expand narration for review or by request. The initial brief guides writing. A follow-up queued during production is sent after success.
 
 During visual analysis, the monitor follows the most recently started active scene and displays its existing keyframe. Selecting a different scene or opening the source pauses following. Back to live resumes tracking without changing playback position. Studio reconciles the running job with a fresh snapshot after an event gap, reconnect or a period without events.
-- **Pro workspace** exposes media and fine-tuning tabs on the left. An open project has a central player and a lightweight timeline spanning the left and center below it. Both modes can send the selected line to AI.
+- **Editing workspace** exposes media, production and adjustment tabs on the left. An open project has a central player and a lightweight timeline spanning the left and center below it. Both modes can send the selected line to AI.
 
 Switch modes in place. Keep the current project, event stream, selected line, chat, proposal and draft forms. Pause playback and transfer the playhead between players once metadata is available. Store the mode and media layout separately in browser preferences. If storage is unavailable, keep changes for the current page. Switching projects isolates chats and discards unconfirmed proposals. Reloading clears chat.
 
 During import or in AI Create, the layout selector positions the open media browser beside or below the monitor. Auto stacks these for landscape footage in narrower windows. Preview local files with object URLs and release them on replacement. Use authenticated project media URLs after import.
 
+The project media panel offers **Import video** for a new single-video draft and **Import edits** for the current project. Selecting a new video preserves the return path to the open project. The editing file picker uses a localized button and a separate filename row below the type selector. Changing the type or project clears the previous file and validation result. Preview lists pending stages without saving edits.
+
+User preferences in Settings controls the interface language. The browser stores that preference and uses the server default on first use. Content and caption languages belong to their respective project controls.
+
 #### Right sidebar and tasks
 
-Single, Batch, Library and Pro share the same sidebar. Initially ReachReel AI uses the available height above a task summary. Select Tasks to split the sidebar. Collapse a section by selecting its heading. Maximizing one section leaves the other heading accessible. Restore returns to the last split. Opening Tasks preserves playback, drafts, filters and the current project. Only Open navigates to a project.
+In AI Create, keep Tasks closed until the creator opens it or requests recovery. The navigation indicator reflects background activity. Tasks shares the conversation column without replacing the composer. The editing workspace keeps the resizable right sidebar with AI and Tasks. The library, voice and settings workspaces in AI mode use a separate sidebar state. A maximized task list in the editor cannot hide the creation conversation. Only opening a project changes the target.
 
 Drag the left edge for width or the horizontal divider for height. Store the preferred width in pixels, clamped to the window, and store the split as a ratio. Persist only layout preferences. Fall back to page-local state when storage is unavailable. The sections scroll independently. While production runs, users can draft a request and send it once editing is available.
 
 Batch results reuse `reel.internal.catalog_chat` for keywords and counts. Match analyzed jobs by filename, relative path or scene summary. Confirm selection, adjust manually and confirm production separately. Use Library for advanced filters, deduplication and compilation. Ignore late replies after switching batches. Model output cannot queue a run directly.
+
+#### P0 browser acceptance
+
+**Acceptance beyond ten minutes.** Chrome imported two complete public-domain 640×480 films into Studio. Ollama used `reachreel-qwen3-vl:8b-32k` for vision and `qwen3.5:9b` for writing, with macOS `say` for voiceover. The initial detailed analysis was stopped for runtime. Fresh projects restarted at import with overview enabled, at most 16 windows and shared caching disabled. Each overview project ran in Studio from import through QA. After correcting opening, credit and identity selection, rerun writing through QA via the Studio stage endpoint on saved analysis with unchanged briefs. The table covers those reruns. Rewrite acceptance counts only submitted changes, excluding unchanged lines.
+
+| Footage | Requested | Retained | Rewrites accepted | Seconds narrated | QA pass/warn/fail |
+|---|---|---|---|---|---|
+| [Electromagnetism](https://archive.org/details/electromagnetism), 626.5 s | 10 | 10 | 5/10 | 57.8 | 19/1/0 |
+| [Street parade](https://archive.org/details/cornwall_ny_celebration), 901.5 s | 12 | 12 | 5/8 | 55.0 | 19/1/0 |
+
+The longest gaps between spoken passages were 98.2 s and 135.7 s respectively. Each output had one black-frame warning. The same checks on the originals identified three and two corresponding black intervals respectively. Both runs produced intermittent commentary. The lesson initially matched an absence of apparatus as its opening and later introduced the topic instead. A spot check of the English title card in window 13 found imprecise wording about the voltage and winding ratios. Review technical claims against the source frames. Technical checks cannot measure teaching accuracy or story continuity. Coverage of 20–30 minute originals remains open. The lesson finished before the final posture rule. In a separate documentary draft check, polishing added unsupported parking and seating descriptions. Block new states while allowing omission of incidental poses and lower the editorial pass threshold. The documentary was rerun with these changes. Settings chat previewed the change before confirmation and manual controls restored overview.
+
+**Longer video conversations.** Chrome imported two complete 1080p videos into isolated projects. Local Ollama used `reachreel-qwen3-vl:8b-32k` for vision and `qwen3.5:9b` for writing and chat. Speech used macOS `say`. Both initial imports ran through QA. The following reruns reused visual analysis and regenerated the scripts after selection changes.
+
+| Footage | Brief and result | Conversation check |
+|---|---|---|
+| Travel, 200.4 s, 11 scenes | Six passages in travel order, all six retained | Confirmed production from saved narration through QA with one submission |
+| Pendulum, 158.9 s, eight scenes | Introduce the apparatus and end with the formula without inventing findings, five passages retained | Enabled automatic edits, supplied the first line and changed caption size from 48 to 56 in one save and one submission |
+
+Each conversation submitted one job for voiceover, captions, mix, render and QA. Both final videos passed 20 technical checks with H.264 video, AAC audio, nonempty sidecar SRT and non-silent narration. The first travel run had a loudness warning that did not recur on the final run.
+
+All five experimental paraphrases failed evidence review and reverted to cited observations. A cup still distracted from the experiment and the procedure remained unclear. Passage counts measure coverage only.
+
+**Cross-genre checks.** Chrome imported the original files without caching or a brief, using local Ollama `qwen3-vl:8b-instruct`, `qwen3.5:9b` and macOS `say`. A first-pass success means the initial model result passed evidence and timing checks without compression, substitution or recovery.
+
+| Footage | First run | After changes |
+|---|---|---|
+| Niagara, 17 s | Direct observation of water on the first pass | Narration, captions, MP4 and 20 checks passed |
+| Welding, 18.4 s | Invalid scene IDs, rendered after recovery | Fresh import selected welding a metal frame on the first pass, 20 checks passed |
+| Pendulum, 17 s | Over budget, rejected after compression, no narration and two warnings, failed acceptance | Fresh import selected the pendulum formula and calculations on the first pass, 20 checks passed |
+
+All three final outputs had non-silent narration, nonempty SRT, H.264 video and AAC audio. Each selected one existing observation. Technical checks do not assess longer storytelling or spoken style. A separate writing-only comparison held the original scene evidence, models and briefs from the three historical Niagara runs below fixed. Both blank runs passed directly. The guided run still needed recovery. First-pass results changed from 0/3 to 2/3.
+
+With automatic edits enabled, two consecutive subtitle changes from 48 to 56 to 60 saved and rendered automatically. In a browser connected to the packaged service, dropping the first suggestion request produced two suggestion requests, one save and one job submission. The new size of 52 passed QA.
+
+**Earlier single-clip baseline**
+
+Two Chrome runs used the same 17-second Niagara clip with local Ollama `qwen3-vl:8b-instruct` and `qwen3.5:9b`. Both the blank and single-sentence briefs failed first-draft evidence review. Automatic observation selection recovered both with narration, captions and MP4 output. Each passed 20 QA checks. A queued subtitle request survived a layout switch. Follow-up chat refined the proposed size from 56 to 60 before confirmation and rendering, starting at 48.
+
+A third blank run used the new macOS bundle service and default writer `qwen3:30b-instruct`. It also recovered after evidence review and passed 20 QA checks. All three used macOS `say` with caching disabled. Captions were nonempty and narration audio was non-silent. A single clip cannot establish success rates across genres.
+
+Previously, with the packaged local service, Chrome at 1440×900 processed a 17-second Niagara clip. During analysis the frame and counts advanced. The initial narration failed evidence review. A creator supplied a line, requested a replacement in chat, switched layouts and confirmed the suggestion. The next run started with voiceover and passed all 20 QA checks. A separate subtitle-size suggestion, typed follow-up, manual line draft and playhead survived switching. Chrome and WebKit at 1100×700 covered language switching, folder selection, Library and the editor with a saved maximized task panel. These browser checks leave clean-machine and native-window acceptance open.
 
 ### 1.2 Folders and batches
 
@@ -45,7 +91,17 @@ Batch creates one project per video. Library imports on confirmation and disting
 
 Both layouts share one conversation and controls. The local model receives the request, history, selection count, index state and controls. It can propose bounded choices. Chat and manual controls use `rank_candidates` and `continuous_takes` with theme, defect, rating, orientation, speech, people, duplicate and count filters. Select up to 500 clips at once. Automatic grouping recognizes continuous takes by capture times and shared subject. Unmatched clips produce individual outputs. An explicit compilation preserves the confirmed order. Duration previews sum clip lengths before frame alignment.
 
+A regular scan or reopening a library requests an empty selection with the full index. Only explicit smart selection or a chat pick request ranks candidates. The preview reports the count after filtering and deduplication, before the limit, and gives reasons by clip ID. A manual selection uses the index revision and ordered IDs. Preview controls set bounds from the playhead. Replacing a similar take preserves its position.
+
+The bottom strip in Library holds an ordered list of source ranges. Manual and AI picks share the same editor. Click a thumbnail to preview, drag to reorder, or drag an edge to trim. Use the nearest indexed frame when the range has no thumbnail. Removing a middle section keeps both sides and selects ordered compilation. Undo restores up to 40 edits in this page, including a new selection. Changing the index clears the draft.
+
+The catalog plan identifies a range by its source index and optional zero-based position in the ordered selection. Repeated source IDs require explicit, disjoint ranges. The server validates every endpoint and binds the ordered ranges to the confirmation. Group previews use positions and per-clip durations. The queue remaps positions within each job and saves the ranges for retry. The manifest records the actual frame-aligned sequence.
+
+In the editing workspace, **Video clips** shows the retained footage. **Analysis** shows the model's sampling windows for seeking. A long continuous shot can span several windows. Fit and zoom change only the display scale. The analysis window limit does not introduce cuts.
+
 The isolated queue handles scanning and preparation. On confirmation the server recomputes groups and checks index revision, picks, settings and voice. Each output gets its own project. The worker verifies file and content identities before copying one clip or using `plan_assembly` and `assemble_sources`. Record provenance and the compilation time map before regular production. Reselect a failed group or continue its project. The original folder remains unchanged.
+
+The browser reads selection JSON and matches each video fingerprint and source range uniquely against the current index. External paths are ignored. The server checks the index, selections, source times, order and edit-only choice before dispatch. An edit-only job stops after assembly and exposes the compilation through the source download route. Users can continue with narration.
 
 ### 1.3 CLI and Studio coverage
 
@@ -56,9 +112,9 @@ The 42 executable commands include 28 public capabilities and 14 local commands.
 | `scan` | Index a folder, measure defects and group duplicates. Use --basic to skip semantic analysis. | Partial | Library indexes managed copies with technical checks, duplicates and optional local semantics |
 | `pick` | Filter a catalog by theme, quality, orientation, speech and duplicate groups | Partial | Theme, quality, orientation, speech, people, duplicate groups and limits by chat or hand. No reranking or file handoff |
 | `batch-plan` | Preview the run workflow and join plan | Partial | Library previews groups, order, duration and count. The full CLI execution plan remains separate |
-| `run` | Scan, select and optionally join clips automatically or manually before production | Partial | Separate outputs, automatic continuous takes or ordered compilation. Use CLI for silent edits and precise source ranges |
-| `plan` | Preview make for a video, existing job or batch | Partial | Preview run and skip decisions for one file, checked batch items or saved projects. Use the CLI for external selection JSON. |
-| `make` | Produce a video, resume a job or process a folder or selection JSON | Partial | Individual and queued videos, without selection JSON or CLI batch reports |
+| `run` | Scan, select and optionally join clips automatically or manually before production | Partial | Separate outputs, automatic continuous takes or ordered compilation. Set source ranges and join with original audio only |
+| `plan` | Preview make for a video, existing job or batch | Partial | Preview run and skip decisions for one file, checked batch items or saved projects. Library imports selection JSON matching the current footage. |
+| `make` | Produce a video, resume a job or process a folder or selection JSON | Partial | Individual and queued videos, with matching selection JSON in Library. CLI batch reports remain separate |
 | `analyze` | Analyze one source or job by profile and scene, optionally suggest cuts | Partial | Pause after batch analysis or analyze a project separately with optional cache bypass. Includes probe and profiling. |
 | `script` | Write or refresh narration from the analysis and brief | Partial | Rewrite with a brief, or edit individual lines in chat or by hand. |
 | `voiceover` | Synthesize and place narration | Partial | Choose a local profile and speed, run voiceover separately and audition lines. |
@@ -69,7 +125,7 @@ The 42 executable commands include 28 public capabilities and 14 local commands.
 | `check-video` | Check a render and write the QA report | Partial | Run QA separately, optionally fail on warnings, and read current results and logs. |
 | `status` | Inspect artifacts, stale stages and next steps | Partial | Project state, progress, checks and continuation |
 | `suggest-cuts` | Suggest cuts without applying them | Partial | Request suggestions in chat or tools and inspect ranges and reasons. |
-| `evidence` | Export evidence frames for scenes, proposed cuts or rendered cuts | Partial | Compare suggested cuts in video excerpts. Frame evidence bundles still require the CLI. |
+| `evidence` | Export evidence frames for scenes, proposed cuts or rendered cuts | Partial | Compare suggested cuts in video excerpts. Download source scene evidence images and an index as a ZIP. Rendered cut evidence uses the CLI. |
 | `edit` | Edit narration, voice, placement and ranges or accept cuts | Partial | Fine-tune lines, split manually and confirm selected suggestions. |
 | `import` | Import scripts, captions, audio, cuts or timelines | Partial | Upload editing assets and preview changes |
 | `undo` | Undo an edit or import with optional preview | Partial | Undo button |
@@ -98,7 +154,7 @@ The 42 executable commands include 28 public capabilities and 14 local commands.
 
 ### 1.4 Task navigation and coverage criteria
 
-**The goal is to support every user task in the table.** The left rail selects the task. The top switch controls how to work. AI Create emphasizes preview, conversation and the next decision. Pro workspace exposes media, fine-tuning and the timeline with the same AI suggestions. Keep status and confirmation together in the active task without duplicating actions in a footer.
+**The goal is to support every user task in the table.** The left rail selects the task. The top switch controls how to work. AI Create starts with the conversation and reveals the preview when media is available. Editing workspace exposes media, fine-tuning and the timeline with the same AI suggestions. Keep status and confirmation together in the active task without duplicating actions in a footer.
 
 **Current switching behavior**
 
@@ -141,8 +197,8 @@ Identify the user action and its target first. Give each action one primary home
 | Left panel | Folders, media, projects, filters and adjustments to the selected object | Project edits affect only that project. Defaults belong in Settings |
 | Center | Import, player, keyframes, batch results, media comparison and output inspection | Global task changes must preserve content, project and focus |
 | Below content | Shot-specific storyboard, narration, captions and lightweight timeline | Collapse when empty. Do not duplicate global status or production actions here |
-| Upper right | ReachReel AI, current target, conversation, proposed changes and confirmation | Show beginners one clear next step. Keep the same draft in Pro |
-| Lower right | Global task summary, queue, progress, exceptions, cancellation and recovery | Refresh while collapsed. Only explicit project navigation changes the creative target |
+| Conversation in AI Create or upper right in the editor | Brief, current target, progress, chat, proposed changes and confirmation | Start with the composer. Reveal controls in context and preserve drafts across modes |
+| Below conversation on request or lower right in the editor | Task queue, exceptions, cancellation and recovery | Refresh in the background. Keep the active conversation visible in AI Create |
 
 **Example.** A Japanese caption export belongs in project delivery. Choose the language in caption settings, inspect captions in the center, propose the same plan in AI, monitor export in Tasks and download the result from delivery. For future image-to-video work, preview one shot per §1.5, confirm the set and reuse Tasks.
 
@@ -162,12 +218,12 @@ Both AI and manual actions must identify the segment, current project, selection
 #### Sizing and accessibility
 
 - Design for desktop windows. Portrait footage changes preview fitting only. Collapse secondary explanations, wrap toolbars and scroll sections independently to keep primary actions and input accessible.
-- Default sidebar width is 30% of the window, capped at 460 px. Drag from 312 px to 46% of window width, capped at 660 px. AI starts maximized. The first split is 54 to 46. Resizing the split affects only sidebar height allocation. Maximizing retains the other heading. Restore the last ratio and double-click either divider to reset it.
+- In the editing workspace, default sidebar width is 30% of the window, capped at 460 px. Drag from 312 px to 46% of window width, capped at 660 px. AI starts maximized. The first split is 54 to 46. Resizing the split affects only sidebar height allocation. Maximizing retains the other heading. Restore the last ratio and double-click either divider to reset it. Use a 4 px radius for workspace panels. The vertical divider occupies 1 px with a wider pointer target.
 - Reuse existing buttons, form controls, status colors and spacing. Give icon buttons localized names and hints. Pair status colors with text. Show keyboard focus, support arrow keys on dividers and return focus to the trigger after closing a menu or dialog. Associate errors with their inputs and keep DOM IDs unique.
 
 #### Exceptions and acceptance
 
-Allow `auth-modal` when authentication blocks access. Production tools and library previews are embedded. Voice profiles, cloning and design share a dedicated workspace. P2 moves `start-guide`, `doctor-dialog` and `system-dialog` into inline onboarding and Settings. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
+Allow `auth-modal` when authentication blocks access. Production tools and library previews are embedded. Voice profiles, cloning and design share a dedicated workspace. Settings and Tools has its own workspace with scoped chat and operation status in the right sidebar. P2 still moves `start-guide` and `doctor-dialog`. Never stack dialogs. Justify any new blocking interaction in review and document dismissal and focus restoration.
 
 Record ownership, AI and manual paths, confirmation conditions, recovery and results in the PR. Cover English and Chinese, AI and Pro, and applicable single and batch paths. Check long filenames, empty lists, running, failed and completed states at 1100×700 and 1440×900. During playback expand, resize, maximize and restore. Verify playhead, drafts, selection and keyboard focus. Explain omissions.
 
@@ -273,23 +329,33 @@ Tasks refreshes the project list every four seconds while expanded, active or re
 
 ### 7.1 Conversational editing
 
+The brief is optional. Writing and project chat use the configured Ollama text model. Local Qwen3.5 text requests use `/api/chat` with `think=false`. Short local Qwen3.5 and `qwen3:30b-instruct` text calls use the native endpoint with `num_ctx` set to 16,384 only when the UTF-8 byte count, reply budget and template allowance fit. Longer inputs are preserved. Other models keep the compatible endpoint. When a contextual draft is empty, exceeds timing or fails evidence review, the model can select one of up to 64 observations. Accept only an existing ID and recheck evidence and timing. Respect silence, missing evidence and explicit skips.
+
+Project chat includes the original brief, recent context and pending proposal. Retry transient transport errors within a fixed limit. Retry malformed JSON or a missing reply, lines or settings field once with a larger output budget. Creators can queue one follow-up during production. Send only after refreshed state confirms success for the same project and run. Withdrawal or failure keeps the text. Leaving the project or reloading ends the queue. Changes require confirmation by default. If the browser loses its connection to Studio, retry a read-only suggestion once for the same idle project and revision. Never replay a save or render request automatically.
+
+After a render with no pending stages, the creator can opt into automatic edits for this project. A single request can combine specific narration edits with numeric caption and audio settings. Check the revision and unsaved manual work, use the existing save and conflict checks, record the before and after values, then run pending stages. Keep previews for outstanding proposals and manual drafts. Tools still require confirmation. Switching projects, clearing chat, reloading, a failed save or failed production turns off automatic edits.
+
 The import request sends up to 500 characters of percent-encoded guidance in `X-ReachReel-Brief`. This maps to `video_context` and the existing `brief` setting. Chat is available while the project is idle, including before the first script. A tab keeps up to 24 messages for each of 12 recently left projects and sends six recent context entries. Switching projects drops unconfirmed edits. Clearing a chat affects only the open project. Reloading restores only disk projects.
 
-A follow-up includes a `draft`. Validate the originals, bounds, editable line IDs and settings expectations before projecting draft values into the model input. Merge same-kind edits and compare against disk. Keep the proposal on questions and inference errors. Allow stepping back through up to five previous previews in this project. Discarding a proposal resets its model context.
+A follow-up includes a `draft`. Validate the originals, bounds, editable line IDs and settings expectations before projecting draft values into the model input. Carry both narration and setting changes across turns and compare against disk. Keep the proposal on questions and inference errors. Allow stepping back through up to five previous previews in this project. Discarding a proposal resets its model context.
 
 Ask AI to edit inserts the selected line ID into the composer. The creator can refine the request before sending. Switching panels preserves manual drafts and chat. If a proposed change overlaps a manual draft, ask the creator to save the draft and request a fresh suggestion before applying.
 
 The read-only suggestion capability reads enabled narration without replacement audio and editable controls from disk. It sends text and numbers only to the loopback Ollama writing model selected by trusted configuration. The service validates structured output. It accepts line IDs and text, bounded caption, audio and output values, or one predefined action for review. The preview lists actual differences and projected stages. The model cannot select paths, dispatch capabilities or start jobs.
 
-On confirmation the narration writer compares originals under lock, takes one undo snapshot and writes atomically. Settings reuse the existing endpoint with `_expected`. A conflict requires a fresh read and suggestion. If the user chooses generation, the serial workers continue from the saved state.
+A `combined` proposal retains original lines and expected settings. Under one project lock, check editable IDs, original wording, bounds, fixed configuration and saved values. One snapshot covers both changes. Script and manifest writes are individually atomic. A manifest write error restores the script. The two files do not share an atomic transaction. Undo checks for intervening changes to the relevant settings. Settings alone still use the existing endpoint with `_expected`.
+
+For a request to rebuild through final output from the saved script, `produce` accepts only voiceover, subtitles, mix, subtitles plus mix, or render as starting points. Accept a full list from the model only when it exactly matches a built-in sequence. Reclassify a rebuild containing narration edits once and reject persistent contradictions. The server recomputes dependencies, checks the project revision and queues the serial stages through QA. Stop if analysis or a new script is needed. Tool options, translation, publishing preparation, exports and destructive operations remain outside automatic execution. Preview steps by default. Run directly only with project opt-in and no pending manual edits. See [long-form narration](VIDEO_ANALYSIS_AND_CUTTING.md#long-form-narration).
 
 Use `narration_status` to distinguish insufficient evidence from intentional silence. Identify projects without narration in the project and task center. Offer to rewrite through the existing `script` tool with its evidence checks or continue without narration.
 
 ### 7.2 Standalone production and delivery
 
-Production tools and chat open the same left Produce panel in both layouts. The step selector leads to prerequisites, parameters and results. Fine adjustments switches to the relevant inspector tab. Opening or closing the panel preserves playback and chat. Switching projects clears old previews and ignores late submissions from the previous project. Text and numeric edits show a diff. The model can propose one action with a brief, speech speed, profile name, caption timing, analysis refresh or strict QA. After confirmation, `POST /api/jobs/{id}/tools` checks the project revision and bounded inputs. The runner checks the revision again before dispatch. Ordinary tools queue one action. YouTube captions queues a confirmed sequence of optional realignment, one translation per target, `selectable` rendering and QA. Accept up to eight target tags. The serial runner stops on failure. Completed SRTs remain downloadable while the source matches. No upload occurs. Analysis includes probing and profiling. Writing may refresh analysis. Continue still runs pending stages.
+Production tools and chat open the same left Produce panel in both layouts. The step selector leads to prerequisites, parameters and results. Adjust switches to the relevant inspector tab. Opening or closing the panel preserves playback and chat. Switching projects clears old previews and ignores late submissions from the previous project. Text and numeric edits show a diff. The model can propose one action with a brief, speech speed, profile name, caption timing, analysis refresh or strict QA. After confirmation, `POST /api/jobs/{id}/tools` checks the project revision and bounded inputs. The runner checks the revision again before dispatch. Ordinary tools queue one action. YouTube captions queues a confirmed sequence of optional realignment, one translation per target, `selectable` rendering and QA. Accept up to eight target tags. The serial runner stops on failure. Completed SRTs remain downloadable while the source matches. No upload occurs. Analysis includes probing and profiling. Writing may refresh analysis. Continue still runs pending stages.
 
 Cut suggestions live in `manifest.json` under `studio_cut_preview`. Comparison and application use saved IDs and a proposal revision. The server verifies the source, analysis, cuts and script and recomputes selected suggestions. Application reuses the edit and undo path. Comparison videos, covers and credits come from managed directories. Post preparation creates a local draft. Title and description edits affect only the downloaded text.
+
+Scene evidence uses reel.job.evidence for a source scene. Downloads package the matching index and listed JPEGs only when the source and analysis revisions still match.
 
 Text-based design uses `POST /api/voice-profiles/design` and an isolated worker with status and cancellation by task ID. The voice workspace retains AI and Tasks. Inspect profile properties, pin a reference and open a second profile for comparison. Starting one reference pauses the other. Leaving preserves form drafts and the underlying project. Set speed and pitch before saving a profile. For deletion, the user retypes the profile name. The server verifies the target revision and grants approval for that single deletion. The model has no delete action.
 
@@ -348,22 +414,27 @@ Verify UTF-8 process output, long and non-ASCII paths, packaged FFmpeg and FFpro
 
 Listen on loopback by default. Restrict previews to allowed artifacts. Resolve managed sources under the job directory. LAN access is outside this release.
 
-## 11. Planned desktop distribution
+## 11. macOS desktop distribution
 
-| Layer | Choice |
-|---|---|
-| Shell | **Tauri** (v2): one frontend, artifacts `.dmg` / NSIS `.exe` / `.AppImage`; the shell is 10–20 MB |
-| Python | python-build-standalone, dependencies installed into the interpreter's own `site-packages` (**do not ship a venv**; venvs contain absolute paths) |
-| Dependencies | per-platform extras: MLX on mac, onnx + faster-whisper on Win/Linux |
-| FFmpeg | bundled (libass required on all three platforms), `FFMPEG_FULL` points to `<resources>/bin/ffmpeg` |
-| Fonts | bundled subsetted Chinese font (OFL) to guarantee consistent subtitle rendering on all three platforms |
-| Updates | Early desktop builds use the release installer. An in-app updater is a later milestone, subject to the release and consent gates in [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md). Model and Ollama installation remain separate. |
+The local test build targets Apple Silicon and macOS 14 or later. The native AppKit and WebKit host lives in `desktop/macos/` because the Python server cannot own macOS window, file picker, download and application lifecycle events. It displays the shared Studio frontend. Windows and Linux packaging remain planned.
 
-Size targets (after removing torch): macOS arm64 **450–600 MB**, Windows x64 **550–700 MB**, Linux x64 **550–700 MB**.
-Do not bundle CUDA; GPU users install `onnxruntime-gpu` themselves.
+### 11.1 Installation and lifecycle
 
-Signing: macOS uses Developer ID + `notarytool` (requires the `com.apple.security.cs.allow-jit` and `com.apple.security.cs.disable-library-validation` entitlements); Windows uses Authenticode; Linux publishes AppImage + checksum.
-**No App Store** (GPL FFmpeg, external Ollama, runtime model downloads).
+Build with a standalone CPython 3.12, uv, the macOS command-line tools and Homebrew ffmpeg-full. Run `python scripts/build_macos.py --output /path/to/new/build` from the repository. Use `--offline` when the wheel build requirements and locked dependencies are cached. The script creates a fresh application, installs the wheel and locked dependencies in its own interpreter, relocates the FFmpeg and FFprobe libraries and checks libass. It builds the app icon from the repository logo and produces a drag-to-install DMG with an Applications shortcut. The local test build uses ad hoc signing. Verify the app and disk image before copying.
+
+The host and its stage workers disable Python bytecode writes with `-B`. Verify the application signature again after processing a video. The host starts `reachreel.server.desktop` with an ephemeral loopback port. A private pipe carries the port and token to the native window. The token stays out of the command line and token file. The web view accepts only the local origin. Native panels handle file choice, confirmation and downloads. On quit or parent pipe closure the service closes its queue, terminates active worker groups and releases the runtime. Projects and settings follow the standard user paths. An isolated test may set `REACHREEL_DESKTOP_CONFIG` at launch.
+
+### 11.2 First use
+
+The macOS application menu opens Settings with Command-comma. Help opens the same guide as the Studio toolbar. Both preserve the current project.
+
+The desktop host remembers the interface language and first-use dismissal. Language priority is the user preference, explicitly configured language, system language and English. An empty workspace shows setup on first use. The **Setup** button reopens it. The authenticated setup request checks the video tools, local Ollama service and exact model tags. The host opens the installed Ollama app or its official macOS download page. Missing model downloads require confirmation and use the existing serial queue. The optional light profile uses `qwen3-vl:4b-instruct` and `qwen3.5:9b`. The user can switch to the system voice through the versioned configuration save.
+
+For a new single video, the desktop defaults to segment-timed captions and no background music. The offline compilation path uses a basic scan, ordered selection and original sound. If the model leaves the narration empty, the user can write a line in Studio. Saving it uses the existing script import and undo history. Continuing production reruns pending stages.
+
+### 11.3 Release boundary
+
+The local DMG is for development and acceptance. Distribution requires a Developer ID Application identity, hardened runtime verification, notarization, stapling, a clean-machine check and a review of redistribution terms for bundled dependencies. The current package includes the locked Python dependencies, including torch, and uses macOS system fonts. A separate Ollama installation and model downloads may be needed. Future updates follow [Extensions and distribution](EXTENSIONS_AND_DISTRIBUTION.md).
 
 ---
 
@@ -371,4 +442,4 @@ Signing: macOS uses Developer ID + `notarytool` (requires the `com.apple.securit
 
 1. **P0 Studio.** Test an empty workspace, duplicate names, malformed media, interrupted upload, a complete single-video run, script review, cancellation, reconnect, retry and playback. Preserve CLI and existing editor behavior.
 2. **P0 onboarding.** Guide missing model and dependency repairs. Test first-time use against [roadmap targets](ROADMAP.md).
-3. **P1 desktop.** Validate signed macOS packaging and lifecycle before extending platform support. Extend folder selection, presets and the model manager later. Multi-track editing and remote service hosting are out of scope.
+3. **P1 desktop.** Validate the signed and notarized macOS release on a clean Mac before expanding platform support.

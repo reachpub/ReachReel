@@ -31,6 +31,25 @@ class SystemToolsTest(unittest.TestCase):
             self.assertGreaterEqual(code, 400, raw[:300])
         return json.loads(raw)
 
+    def test_desktop_setup_checks_exact_models_and_does_not_change_settings(self):
+        self.call("setup", success=False)
+        self.state.desktop = True
+        before = self.config.read_bytes()
+        checks = [{"id": "ollama", "ok": True, "required": True}]
+        with patch.object(self.state, "call_capability", return_value={"checks": checks}), patch(
+            "reachreel.server.system_tools.ollama_models",
+            return_value={"models": [{"name": "qwen3-vl:4b-instruct"}, {"name": "qwen3:30b-instruct"}]},
+        ):
+            setup = self.call("setup")
+            self.assertEqual([model["ready"] for model in setup["models"]], [False, True])
+            self.assertTrue(setup["can_use_system_voice"])
+            self.assertEqual(self.config.read_bytes(), before)
+            self.call("setup", {"name": "unexpected"}, success=False)
+        checks[0]["ok"] = False
+        with patch.object(self.state, "call_capability", return_value={"checks": checks}):
+            self.assertFalse(self.call("setup")["online"])
+        self.assertEqual(self.config.read_bytes(), before)
+
     def test_draft_settings_are_atomic_scoped_and_check_saved_version(self):
         code, _, _ = self._req("POST", "/api/system/config", body={})
         self.assertEqual(code, 401)
@@ -112,6 +131,15 @@ class SystemToolsTest(unittest.TestCase):
             self.call("describe", {"command": "reel.internal.prepare_video"}, success=False)
             self.call("validate", {"command": "reel.job.make", "inputs": {}}, success=False)
             self.call("plan", {"job": "../demo_job"}, success=False)
+
+    def test_overview_settings_chat_requests_direct_output_and_waits_for_confirmation(self):
+        original = self.config.read_bytes()
+        with patch("reachreel.engines.vlm.OllamaClient") as model:
+            model.return_value.chat.return_value = '{"section":"config","direction":"long_video_overview=true"}'
+            answer = self.call("chat", {"section": "config", "message": "Enable long video overview"})
+            self.assertTrue(model.call_args.kwargs["direct_answer"])
+            self.assertEqual(answer["direction"], "long_video_overview=true")
+            self.assertEqual(self.config.read_bytes(), original)
 
     def test_assistant_only_proposes_and_model_download_requires_explicit_confirmation(self):
         original = self.config.read_bytes()

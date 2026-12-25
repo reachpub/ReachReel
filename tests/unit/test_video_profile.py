@@ -210,6 +210,80 @@ class ProfileScriptTests(unittest.TestCase):
         self.assertEqual(segments, [])
         fallback.assert_not_called()
 
+    def test_short_observation_cites_a_fitting_line_on_first_request(self) -> None:
+        profile = VideoProfile(genre="scenery", narration_strategy="observe")
+        for brief in ("", "Describe the fountain"):
+            client = _StubClient('[{"evidence_id":"1:1"}]')
+            with patch.object(client, "chat", wraps=client.chat) as send:
+                result = generate_script(_scenes(), duration=10, client=client, style="", profile=profile,
+                                         brief=brief, content_language="en", cps=20)
+            self.assertEqual([s.text for s in result], [_scenes()[0].summary])
+            send.assert_called_once()
+            if brief:
+                self.assertNotIn("response_schema", send.call_args.kwargs)
+            else:
+                schema = send.call_args.kwargs["response_schema"]
+                self.assertEqual(schema["items"]["properties"]["evidence_id"]["enum"], ["1:1"])
+
+    def test_action_selection_is_scoped_to_short_automatic_drafts(self) -> None:
+        profile = VideoProfile(genre="craft", narration_strategy="describe_action")
+        for duration, style, constrained in [(18, "", True), (24, "", False), (18, "Explain it", False)]:
+            client = _StubClient('[{"evidence_id":"1:1"}]')
+            with patch.object(client, "chat", wraps=client.chat) as send:
+                generate_script(_scenes(), duration=duration, client=client, style=style, profile=profile,
+                                content_language="en", cps=15)
+            self.assertEqual("response_schema" in send.call_args_list[0].kwargs, constrained)
+
+    def test_short_demonstration_selects_one_concept_without_rewriting(self) -> None:
+        profile = VideoProfile(genre="education", narration_strategy="inform")
+        client = _StubClient('[{"evidence_id":"1:1"}]')
+        result = generate_script(_scenes(), duration=17, client=client, style="", profile=profile,
+                                 content_language="en", cps=15)
+        self.assertIn("main concept", client.prompts[0])
+        self.assertEqual(len(client.prompts), 1)
+        self.assertEqual(result[0].text, _scenes()[0].summary)
+
+    def test_editorial_recovery_only_selects_existing_fitting_observations(self) -> None:
+        profile = VideoProfile(genre="scenery", narration_strategy="observe")
+        for pick, accepted in [("1:1", True), ("9:9", False), (1, False), ("skip", False)]:
+            client = _StubClient("", json.dumps({"pick": pick}))
+            result = generate_script(_scenes(), duration=10, client=client, style="", profile=profile,
+                                     content_language="en", oral_polish=False, cps=20)
+            self.assertEqual([s.text for s in result], [_scenes()[0].summary] if accepted else [])
+            self.assertEqual(len(client.prompts), 2)
+
+    def test_small_local_writer_context_never_truncates_long_requests(self) -> None:
+        from reachreel.engines.vlm import OllamaClient
+
+        with patch("urllib.request.urlopen") as send:
+            send.return_value.__enter__.return_value.read.return_value = (
+                b'{"message":{"content":"ok"},"choices":[{"message":{"content":"ok"}}]}'
+            )
+            client = OllamaClient("http://localhost:11434", "qwen3:30b-instruct", direct_answer=True)
+            for size, compact in [(50, True), (18000, False)]:
+                client.chat([{"role": "user", "content": "x" * size}])
+                body = json.loads(send.call_args.args[0].data)
+                self.assertEqual(body.get("options", {}).get("num_ctx"), 16384 if compact else None)
+                self.assertEqual(len(body["messages"][0]["content"]), size)
+                self.assertNotIn("think", body)
+
+    def test_native_text_request_uses_configured_ollama_model_without_thinking(self) -> None:
+        from reachreel.engines.vlm import OllamaClient
+
+        with patch("urllib.request.urlopen") as send:
+            send.return_value.__enter__.return_value.read.return_value = (
+                b'{"message":{"content":"{}"},"done_reason":"stop"}'
+            )
+            client = OllamaClient("http://localhost:11434", "qwen3.5:9b", direct_answer=True)
+            schema = {"type": "object"}
+            self.assertEqual(client.chat([{"role": "user", "content": "Test"}], response_schema=schema), "{}")
+            req = send.call_args.args[0]
+            self.assertEqual(req.full_url, "http://localhost:11434/api/chat")
+            body = json.loads(req.data)
+            self.assertIs(body["think"], False)
+            self.assertEqual(body["model"], client.model)
+            self.assertEqual(body["format"], schema)
+
     def test_scenic_plan_uses_less_of_the_speaking_time(self) -> None:
         timing = {"duration": 60, "cps": 14.5, "density": 0.62, "start_offset": 0.7, "tail_padding": 0.8}
         observation = resolve_narration_plan(VideoProfile(narration_strategy="observe"), **timing)

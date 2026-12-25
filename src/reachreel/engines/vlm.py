@@ -8,6 +8,7 @@ import math
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -248,7 +249,11 @@ class OllamaEndpointError(OllamaError):
 
 
 class OllamaClient:
-    def __init__(self, base_url: str, model: str, timeout: float = 300.0) -> None:
+    def __init__(self, base_url: str, model: str, timeout: float = 300.0, *, direct_answer: bool = False) -> None:
+        # A thinking model can exhaust a short writing budget before emitting any answer.
+        self._local_writer = direct_answer and urllib.parse.urlsplit(base_url).hostname in {
+            "127.0.0.1", "localhost", "::1",
+        }
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -279,8 +284,24 @@ class OllamaClient:
                 "type": "json_schema",
                 "json_schema": {"name": "visual_evidence", "schema": response_schema},
             }
+        text_only = self._local_writer and all(isinstance(row.get("content"), str) for row in messages)
+        direct = self.model.split(":")[0].lower() == "qwen3.5"
+        # Avoid reserving the full 262K context for a short local writing request.
+        # Count UTF-8 bytes conservatively and leave room for the template and reply.
+        compact = (text_only and (direct or self.model.lower() == "qwen3:30b-instruct")
+                   and len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + max_tokens + 1024 <= 16384)
+        native = text_only and (direct or compact)
+        if native:
+            options = {"temperature": temperature, "num_predict": max_tokens}
+            if compact:
+                options["num_ctx"] = 16384
+            payload = {"model": self.model, "messages": messages, "stream": False, "options": options}
+            if direct:
+                payload["think"] = False
+            if response_schema is not None:
+                payload["format"] = response_schema
         body = json.dumps(payload).encode("utf-8")
-        url = f"{self.base_url}/v1/chat/completions"
+        url = self.base_url + ("/api/chat" if native else "/v1/chat/completions")
         last_error: Exception | None = None
         for attempt in range(1, retries + 1):
             request = urllib.request.Request(
@@ -295,9 +316,9 @@ class OllamaClient:
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     data = json.loads(response.read().decode("utf-8", errors="replace"))
-                choice = data["choices"][0]
+                choice = data if native else data["choices"][0]
                 content = (choice["message"].get("content") or "").strip()
-                reason = choice.get("finish_reason")
+                reason = choice.get("done_reason" if native else "finish_reason")
                 if reason in ("stop", "length", "tool_calls", "content_filter", "function_call"):
                     self.last_finish_reason = reason
                 return content
@@ -310,7 +331,7 @@ class OllamaClient:
                 if exc.code in {400, 422}:
                     break
             except (urllib.error.URLError, HTTPException, ConnectionError, TimeoutError,
-                    gaierror, KeyError, ValueError) as exc:
+                    gaierror, KeyError, ValueError, IndexError, TypeError, AttributeError) as exc:
                 last_error = exc
             if attempt < retries:
                 wait = min(2 ** attempt, 15)
@@ -3696,6 +3717,32 @@ def analyze_travel_arc(
     return arc, results
 
 
+def _overview_scene(
+    client: OllamaClient, scene: Scene, *, max_width: int, context: str, content_language: str,
+) -> dict[str, Any]:
+    """Describe representative images without assigning continuous motion or event timing."""
+    if not scene.frames:
+        raise ValueError("No overview frames")
+    frames = scene.frames
+    if len(frames) > 3:
+        frames = [frames[0], frames[len(frames) // 2], frames[-1]]
+    content = _encode_frames_content(frames, max_width)
+    content.append({"type": "text", "text": load_prompt(content_language, "vlm_overview")
+                    + json.dumps({"brief": context}, ensure_ascii=False)})
+    raw = client.chat([{"role": "user", "content": content}], temperature=0, max_tokens=512,
+                      response_schema={"type": "object", "required": ["summary", "details"],
+                                       "additionalProperties": False, "properties": {
+                                           "summary": {"type": "string"},
+                                           "details": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+                                       }})
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or not isinstance(data.get("summary"), str) or not data["summary"].strip()
+            or not isinstance(data.get("details"), list) or not all(isinstance(d, str) for d in data["details"])):
+        raise ValueError("Invalid overview response")
+    return {"summary": data["summary"].strip()[:300], "details": [d[:300] for d in data["details"][:4]],
+            "actions": [], "timed_actions": [], "entities": [], "frame_facts": []}
+
+
 def analyze_scene_travel(
     client: OllamaClient,
     scene: Scene,
@@ -4196,6 +4243,9 @@ def settings_key(
         endpoint = ("", sha1_text(base_url), "")
     else:
         endpoint = (url.scheme, url.netloc.rsplit("@", 1)[-1].lower(), url.path)
+    if analysis_mode == "overview":
+        return sha1_text(json.dumps(["overview-1", endpoint, content_language, model, max_width, frame_dedup,
+                                     context, load_prompt(content_language, "vlm_overview")], ensure_ascii=False))
     if analysis_mode == "travel":
         travel_settings = {
             "endpoint": endpoint,
@@ -4723,6 +4773,9 @@ def analyze_scenes(
                     focus(scene.id)
             client = OllamaClient(base_url, model)
             try:
+                if analysis_mode == "overview":
+                    return _overview_scene(client, scene, max_width=max_width, context=context,
+                                           content_language=content_language)
                 if is_travel:
                     return analyze_scene_travel(
                         client, scene, max_width=max_width, context=context, content_language=content_language,
@@ -4769,7 +4822,7 @@ def analyze_scenes(
                 if cache_path and completed % 3 == 0:
                     _save_scene_cache(cache_path, settings_key_value, scene_cache)
     boundary_review_failures: dict[int, int] = {}
-    if not is_travel and sample_frames is not None and crop_frame is not None and decode_rgb is not None:
+    if analysis_mode == "action" and sample_frames is not None and crop_frame is not None and decode_rgb is not None:
         if total > 1:
             report(t("progress.scene_review"))
         boundary_client = OllamaClient(base_url, model)

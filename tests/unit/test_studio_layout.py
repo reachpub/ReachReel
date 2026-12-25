@@ -63,10 +63,41 @@ class StudioLayoutTest(unittest.TestCase):
         self.assertNotIn("task-dock", parents["ai-dock"])
         self.assertNotIn("ai-dock", parents["task-dock"])
 
+    def test_import_controls_are_available_in_project_media_and_use_localized_pickers(self) -> None:
+        for key in ("import-media", "import-edits"):
+            self.assertIn("library", self.ui.parents[key])
+            self.assertNotIn("library-fields", self.ui.parents[key])
+        for key in ("import-file", "seg-audio-file", "voice-file"):
+            self.assertIn("hidden", self.ui.attributes[key])
+            button = self.ui.attributes[key + "-pick"]
+            self.assertEqual(button["data-i18n"], "pick_file")
+            self.assertEqual(button["aria-describedby"], key + "-name")
+        self.assertIn("tab-mix", self.ui.parents["import-file-pick"])
+        self.assertNotIn("import-kind", self.ui.parents["import-file-pick"])
+
     def test_catalog_preview_stays_inside_the_board(self) -> None:
         self.assertIn("catalog", self.ui.parents["cat-player"])
         self.assertIn("cat-player", self.ui.parents["cat-video"])
+        self.assertIn("cat-player", self.ui.parents["cat-trim"])
+        self.assertIn("cat-trim", self.ui.parents["cat-remove-range"])
+        self.assertIn("cat-arrange", self.ui.parents["cat-order"])
+        self.assertIn("cat-arrange", self.ui.parents["cat-undo"])
+        self.assertEqual(self.ui.attributes["cat-order"]["aria-labelledby"], "cat-order-summary")
+        self.assertIn("catalog", self.ui.parents["cat-import"])
+        limit = self.ui.attributes["cat-limit"]
+        self.assertEqual((limit["min"], limit["max"], limit["step"]), ("1", "500", "1"))
+        self.assertNotIn("value", limit)
+        self.assertEqual(limit["aria-describedby"], "cat-limit-help")
+        self.assertIn("ai-dock", self.ui.parents["cat-edit-only"])
         self.assertTrue(self.ui.parents["cat-video"].isdisjoint(self.ui.modals))
+
+    def test_settings_use_the_workspace_and_shared_ai_rail(self) -> None:
+        self.assertIn("guided", self.ui.parents["system-workspace"])
+        self.assertIn("system-workspace", self.ui.parents["system-panel"])
+        self.assertIn("user-preferences", self.ui.parents["ui-language"])
+        self.assertNotIn("lang-btn", self.ui.parents)
+        self.assertIn("ai-dock", self.ui.parents["system-message"])
+        self.assertTrue(self.ui.parents["system-panel"].isdisjoint(self.ui.modals))
 
     def test_voice_workflows_share_one_nonmodal_workspace(self) -> None:
         for key in ("profiles-list", "voice-form", "design-form", "voice-reference", "voice-compare-audio"):
@@ -102,6 +133,6 @@ class StudioLayoutTest(unittest.TestCase):
         # Remove IDs as the P1/P2 migrations land. New exceptions need a rationale in section 1.6.
         allowed = {
             "auth-modal",
-            "start-guide", "doctor-dialog", "system-dialog",
+            "start-guide", "doctor-dialog",
         }
         self.assertFalse(self.ui.modals - allowed, f"Review new blocking surfaces: {self.ui.modals - allowed}")

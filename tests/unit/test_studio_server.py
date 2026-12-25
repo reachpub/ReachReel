@@ -498,6 +498,13 @@ class StudioServerTest(unittest.TestCase):
         self.assertTrue(imp_res["dry_run"])
         self.assertEqual(imp_res["affected_stages"], ["render", "qa"])
 
+    def test_runner_preserves_desktop_bytecode_policy(self) -> None:
+        item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
+        for disabled in (True, False):
+            with self.subTest(disabled=disabled), patch("sys.dont_write_bytecode", disabled):
+                cmd = self.state.runner._build_stage_command(item, "vlm")
+                self.assertEqual("-B" in cmd[1:-2], disabled)
+
     def test_runner_uses_existing_job_directory_for_analysis(self) -> None:
         item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
         cmd = self.state.runner._build_stage_command(item, "vlm")

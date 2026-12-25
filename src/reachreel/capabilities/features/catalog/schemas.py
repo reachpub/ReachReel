@@ -72,7 +72,7 @@ class CatalogControls(ReachReelInput):
 
 
 class CatalogIntent(CatalogControls):
-    action: Literal["scan", "pick", "produce", "adjust", "ask"]
+    action: Literal["scan", "pick", "produce", "adjust", "ask", "edit_only"]
     reply: str = Field(min_length=1, max_length=1200)
 
 
@@ -90,12 +90,21 @@ class CatalogScanInput(ReachReelInput):
     basic: bool = False
 
 
+class ClipTrim(ReachReelInput):
+    index: int = Field(ge=0, strict=True)
+    position: int | None = Field(default=None, ge=0, lt=500, strict=True)
+    start: float = Field(ge=0, allow_inf_nan=False, strict=True)
+    end: float = Field(gt=0, allow_inf_nan=False, strict=True)
+
+
 class CatalogPlanInput(ReachReelInput):
     workdir: str
     controls: CatalogControls
     selection: list[int] | None = Field(default=None, max_length=500)
     revision: str | None = None
     include_items: bool = False
+    trims: list[ClipTrim] = Field(default_factory=list, max_length=500)
+    edit_only: bool = Field(default=False, strict=True)
 
 
 class CatalogPrepareInput(ReachReelInput):
@@ -104,5 +113,7 @@ class CatalogPrepareInput(ReachReelInput):
     revision: str
     selection: list[int] = Field(min_length=1, max_length=500)
     controls: CatalogControls
+    trims: list[ClipTrim] = Field(default_factory=list, max_length=500)
+    edit_only: bool = Field(default=False, strict=True)
     batch_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     voice_profile: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")

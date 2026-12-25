@@ -161,6 +161,8 @@ window.bindStudioTasks = function ({$, tr, state, api, jobStatus, loadJob, syncB
     const output = $("task-summary");
     if (output.textContent !== label) output.textContent = label;
     output.dataset.warning = String(stale || !!stopped);
+    $("focus-tasks").dataset.active = String(!!(scan || stale || running || count("queued")));
+    $("focus-tasks").title = label;
   }
   function update() {
     rail.localize();
@@ -244,9 +246,13 @@ window.bindStudioTasks = function ({$, tr, state, api, jobStatus, loadJob, syncB
     if (panel.hidden) rail.showTasks();
     else update();
   }
+  $("focus-tasks").onclick = () => {
+    if (panel.hidden) rail.showTasks();
+    else rail.collapseTasks();
+  };
   $("recover-task").onclick = () => open(state.jobId);
   panel.onkeydown = event => {
-    if (event.key === "Escape") { rail.collapseTasks(); $("tasks-open").focus(); }
+    if (event.key === "Escape") { rail.collapseTasks(); $($("studio").dataset.focus === "true" ? "focus-tasks" : "tasks-open").focus(); }
   };
   window.addEventListener("online", refresh);
   $("task-refresh").onclick = refresh;
@@ -256,7 +262,7 @@ window.bindStudioTasks = function ({$, tr, state, api, jobStatus, loadJob, syncB
     draw();
   };
   $("task-retry").onclick = () => submit(chosen(), false);
-  return {open, hint, welcome, start, refresh, update,
+  return {open, hint, welcome, start, refresh, update, setWorkspace:rail.setWorkspace,
     scanStatus(key) { scan = key; summary(); },
   };
 };

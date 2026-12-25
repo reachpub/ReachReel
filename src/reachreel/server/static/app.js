@@ -20,10 +20,10 @@
       btn_delete_cut: "Delete Clip",
       btn_reset_cuts: "Reset Cuts",
       track_ruler: "Time",
-      track_cuts: "Video Cuts",
-      track_scenes: "Scenes",
+      track_cuts: "Video clips",
+      track_scenes: "Analysis",
       track_narration: "Narration",
-      timeline_hint: "Drag narration blocks horizontally to lock start time. Click ruler or scenes to seek.",
+      timeline_hint: "Click analysis frames to seek. Split and delete apply to video clips.",
       tab_segment: "Segment",
       tab_subtitles: "Subtitles",
       tab_mix: "Mix & I/O",
@@ -56,9 +56,8 @@
       cancel_idle: "No active job to cancel.",
       configured_setting: "Set by the active configuration.",
       invalid_setting_number: "Enter a valid number in the highlighted field.",
-      import_heading: "Import Artifact / NLE Timeline",
+      import_heading: "Import edited files",
       import_kind: "Import Type",
-      import_file: "Select File",
       btn_dry_run: "Dry Run",
       btn_import: "Import",
       export_heading: "Export to External NLE",
@@ -94,15 +93,15 @@
       preview_source: "原片预览",
       player_empty: "暂无可播放视频，请先渲染或切换到原片预览。",
       live_sub_overlay: "实时字幕叠加",
-      timeline_title: "微调时间轴",
+      timeline_title: "时间轴",
       btn_split_cut: "在播放头切分",
       btn_delete_cut: "删除选中片段",
       btn_reset_cuts: "重置裁剪",
       track_ruler: "时间标尺",
-      track_cuts: "画面裁剪",
-      track_scenes: "镜头抽帧",
+      track_cuts: "视频片段",
+      track_scenes: "画面分析",
       track_narration: "旁白段落",
-      timeline_hint: "左右拖动旁白块可锁定出现时间；点击标尺或镜头缩略图可跳转画面。",
+      timeline_hint: "画面分析仅用于定位。切分和删除作用于视频片段。",
       tab_segment: "旁白段",
       tab_subtitles: "字幕",
       tab_mix: "混音与导入",
@@ -135,9 +134,8 @@
       cancel_idle: "没有可取消的任务。",
       configured_setting: "此项由当前配置指定。",
       invalid_setting_number: "请在当前选中的字段中输入有效数字。",
-      import_heading: "导入外部产物 / 剪辑时间线",
+      import_heading: "导入编辑文件",
       import_kind: "导入类型",
-      import_file: "选择文件",
       btn_dry_run: "预览校验",
       btn_import: "立即导入",
       export_heading: "导出到剪辑软件",
@@ -174,6 +172,7 @@
     selectedSegId: null,
     selectedCutIndex: null,
     pxPerSec: 18,
+    timelineScale: null,
     eventSource: null,
     loadVersion: 0,
     eventSeq: 0,
@@ -186,7 +185,8 @@
     cuesDraft: [],
   };
 
-  let projectTools, systemTools, taskCenter;
+  let projectTools, systemTools, taskCenter, desktop;
+  const languagePreference = "reachreel.ui.language";
   const $ = (id) => document.getElementById(id);
 
   function tr(key) {
@@ -198,11 +198,14 @@
       const key = el.getAttribute("data-i18n");
       if (key) el.textContent = tr(key);
     });
+    for (const id of ["timeline-more", "timeline-less"]) {
+      $(id).ariaLabel = $(id).title = tr(id.replace("-", "_") + "_label");
+    }
+    for (const id of filePickers) renderFilePicker(id);
     $("project-search").placeholder = $("project-search").ariaLabel = tr("project_search");
     $("workspaces").ariaLabel = tr("workspace_nav");
-    $("new-btn").title = tr("single_mode");
     $("quick-batch").title = tr("folder_workspace");
-    $("video-brief").placeholder = tr("brief_example");
+    localizeComposer();
     $("refresh-btn").title = tr("refresh_projects");
     $("seg-instruct").placeholder = tr("segment_delivery");
     if ($("seg-voice").options?.length) $("seg-voice").options[0].textContent = tr("segment_default");
@@ -210,7 +213,8 @@
     $("chat-input").ariaLabel = tr("chat_title");
     $("batch-input").ariaLabel = $("batch-input").placeholder = tr("batch_ai_hint");
     taskCenter?.update();
-    $("lang-btn").textContent = state.lang === "zh-CN" ? "EN" : "中文";
+    $("ui-language").value = state.lang;
+    document.documentElement.lang = state.lang;
   }
 
   let toastTimer = null;
@@ -303,12 +307,21 @@
     state.token = readInitialToken();
     try {
       const health = await fetch("/api/health").then((r) => r.json());
+      state.desktop = health.desktop === true;
       if (health.default_lang && I18N[health.default_lang]) {
         state.lang = health.default_lang;
       }
     } catch {
       // Ignore health error on startup.
     }
+    try {
+      const preferred = localStorage.getItem(languagePreference);
+      if (preferred && Object.hasOwn(I18N, preferred)) state.lang = preferred;
+    } catch {
+      // Continue with the server default when browser storage is unavailable.
+    }
+    const preference = window.reachreelDesktop?.language;
+    if (state.desktop && preference && Object.hasOwn(I18N, preference)) state.lang = preference;
     applyI18n();
     bindEvents();
 
@@ -337,16 +350,25 @@
         $("video-file").accept = $("batch-files").accept = state.importOptions.extensions.join(",");
         loadProfiles();
         $("video-lang").disabled = Boolean(state.importOptions.fixed_language);
+        if (state.desktop) $("asr-select").value = "none";
         applyI18n();
         renderImport();
       }
       renderJobSelector(jobsRes.pinned_job);
       taskCenter?.start();
-      if (state.jobs.length > 0) {
+      if (state.desktop && !desktop) {
+        desktop = window.bindDesktop({$, tr, state, api, switchImport, closeVoices,
+          closeSettings: () => systemTools?.close()});
+        if (!state.jobs.length && !window.reachreelDesktop?.started) desktop.open();
+      }
+      // Keep explicit project links and live work visible. Let idle desktop sessions start fresh.
+      const active = state.jobs.find(job => ["running", "queued"].includes(job.runtime_state));
+      if (state.jobs.length && (jobsRes.pinned_job || active || $("studio").dataset.mode === "pro"
+          || !jobsRes.import_options)) {
         const preferred =
           jobsRes.pinned_job && state.jobs.some((j) => j.id === jobsRes.pinned_job)
             ? jobsRes.pinned_job
-            : state.jobs[0].id;
+            : active?.id || state.jobs[0].id;
         await loadJob(preferred);
         showView("project");
       }
@@ -395,6 +417,7 @@
     showSidebar(!!tools || $("desk").dataset.sidebar === "open");
     $("show-library").setAttribute?.("aria-pressed", String(!tools));
     $("show-tools").setAttribute?.("aria-pressed", String(tools === true));
+    if (!tools) $("project-caption").hidden = true;
   }
 
   function jobStatus(card) {
@@ -404,6 +427,7 @@
     if (["failed", "canceled", "interrupted"].includes(card.task?.outcome)) return card.task.outcome === "interrupted" ? "task_interrupted" : card.task.outcome;
     const status = card.status || card;
     if (!status.qa?.stale && status.qa?.status === "fail") return "qa_fail";
+    if (card.edit_only && !card.has_final && card.video?.exists) return "cat_edit_ready";
     if (status.complete) return "ready";
     if (status.narration_status && !status.pending_stages?.includes("script")) return "task_silent";
     if (status.pending_stages?.[0] === "script" && !card.has_final) return "analyzed";
@@ -423,6 +447,7 @@
     }
     if (id === state.jobId) {
       closeVoices();
+      systemTools?.close();
       selectPanel(false);
       showView("project");
     }
@@ -470,7 +495,7 @@
   function renderScript() {
     const lines = $("project-script");
     const segments = state.job?.segments || [];
-    $("desk").dataset.script = segments.length ? "ready" : "empty";
+    $("desk").dataset.script = segments.length || state.job?.subtitles?.length ? "ready" : "empty";
     lines.hidden = !segments.length;
     const scroll = lines.scrollLeft;
     lines.textContent = "";
@@ -505,6 +530,7 @@
           for (const item of lines.children) item.setAttribute("aria-pressed", String(item === button));
         }
         seekVideo(start);
+        if (state.job.runtime_state === "idle") showAdjustment("segment");
       });
       lines.appendChild(button);
     }
@@ -512,8 +538,11 @@
   }
 
   function bindWorkspace() {
+    $("import-media").addEventListener("click", () => $("video-file").click());
+    $("import-edits").addEventListener("click", () => openEditImport());
     $("library-toggle").addEventListener("click", () => {
       closeVoices();
+      systemTools?.close();
       const open = $("desk").dataset.sidebar !== "open" || $("desk").dataset.panel !== "library"
         || $("studio").dataset.mode === "pro" || (batchMode && $("studio").dataset.view === "start");
       if (open) selectPanel(false);
@@ -598,9 +627,9 @@
     const switching = jobId !== state.jobId;
     if (switching) {
       switchConversation(jobId);
-      $("import-file").value = "";
-      $("import-result").classList.add("hidden");
-      $("import-result").textContent = "";
+      scriptOpen = null;
+      clearEditFile();
+      clearNarration();
       $("export-status").textContent = "";
       selectPanel(false);
       state.jobId = jobId;
@@ -665,7 +694,7 @@
     state.job = detail;
     const card = state.jobs.find(item => item.id === detail.id);
     if (card) Object.assign(card, {
-      queue: detail.queue, task: detail.task, active_run_id: detail.active_run_id, active_stage: detail.active_stage, runtime_state: detail.runtime_state, video: detail.video, has_final: detail.has_final,
+      edit_only: detail.edit_only, queue: detail.queue, task: detail.task, active_run_id: detail.active_run_id, active_stage: detail.active_stage, runtime_state: detail.runtime_state, video: detail.video, has_final: detail.has_final,
       narration_status: detail.status?.narration_status, pending_stages: detail.status?.pending_stages, complete: detail.status?.complete, qa: detail.status?.qa,
       thumbnail: detail.scenes?.[0]?.frame_urls?.[0] || card.thumbnail,
     });
@@ -692,9 +721,19 @@
       renderCues();
     }
     refreshSettings(detail, preserve, saved.settings);
+    updateSubtitleOverlay();
     renderQAInspector();
     renderLogs(detail.events);
     projectTools?.update(detail.runtime_state !== "idle", true);
+    if (authoritative && fromLoad && chat.queued && detail.runtime_state === "idle") {
+      const pending = chat.queued;
+      const task = detail.task;
+      cancelQueuedChat();
+      if (task?.outcome === "done" && task.run_id === pending.run && pending.job === detail.id
+          && $("chat-input").value === pending.message && $("studio").dataset.view !== "start") {
+        $("chat-form").requestSubmit();
+      }
+    }
     return true;
   }
 
@@ -791,23 +830,40 @@
     updateSubtitleOverlay();
   }
 
+  function showAdjustment(tab) {
+    selectPanel(true);
+    document.querySelector('.tab-btn[data-tab="' + tab + '"]')?.click();
+  }
+
+  function openCaption() {
+    if (!state.job || state.job.runtime_state !== "idle") return;
+    showAdjustment("subtitles");
+    const time = activeVideo().currentTime || 0;
+    const index = state.cuesDraft.findIndex(cue => time >= cue.start && time < cue.end);
+    const card = $("cues-list").children?.[Math.max(0, index)];
+    card?.scrollIntoView({block:"nearest"});
+    if (index >= 0) card?.querySelector(".cue-text").focus({preventScroll:true});
+    else $("set-sub-size").focus?.();
+    updateSubtitleOverlay();
+  }
+
   function updateSubtitleOverlay() {
-    const overlay = $("subtitle-overlay");
-    if (!$("overlay-toggle").checked || !state.job) {
-      overlay.innerHTML = "";
-      return;
-    }
-    const t = $("video-player").currentTime || 0;
-    const cue = state.cuesDraft.find((c) => t >= c.start && t <= c.end);
-    const s = state.job.settings || {};
-    const renderMode = s.subtitle_render || "outline";
-    overlay.className = `subtitle-overlay style-${renderMode}`;
-    const scaledSize = Math.max(13, Math.min(34, Math.round((Number(s.subtitle_size) || 48) * 0.42)));
-    overlay.style.fontSize = `${scaledSize}px`;
-    if (!cue) {
-      overlay.innerHTML = "";
-      return;
-    }
+    const ai = $("studio").dataset.view === "project";
+    const overlay = $(ai ? "project-caption" : "subtitle-overlay");
+    const editing = $("desk").dataset.panel === "tools" && $("tab-subtitles").classList.contains?.("active");
+    const enabled = state.job && (ai ? editing || (!state.job.has_final && state.job.runtime_state === "idle")
+      : $("overlay-toggle").checked);
+    const time = activeVideo().currentTime || 0;
+    const cue = enabled && state.cuesDraft.find(c => time >= c.start && time < c.end);
+    overlay.hidden = !cue;
+    if (!cue) return;
+    const settings = state.job.settings || {};
+    const renderMode = $("set-sub-render").value || settings.subtitle_render || "outline";
+    overlay.className = "subtitle-overlay style-" + renderMode;
+    const size = Number($("set-sub-size").value) || settings.subtitle_size || 48;
+    const scale = activeVideo().clientHeight / (settings.output_height || state.job.video?.height || 1080);
+    overlay.style.fontSize = Math.max(12, Math.round(size * (scale || 0.42))) + "px";
+    if (overlay.textContent === cue.text) return;
     const span = document.createElement("span");
     span.textContent = cue.text;
     overlay.innerHTML = "";
@@ -817,10 +873,21 @@
   function renderTimeline() {
     const job = state.job;
     if (!job) return;
-    const dur = Math.max(1, effectiveDuration());
-    const containerW = Math.max(680, $("timeline-scroll").clientWidth - 108);
-    state.pxPerSec = Math.max(14, Math.min(60, containerW / dur));
-    const laneWidth = Math.ceil(dur * state.pxPerSec + 40);
+    if (state.timelineJob !== job.id) {
+      state.timelineJob = job.id;
+      state.timelineScale = null;
+      $("timeline-scroll").scrollLeft = 0;
+    }
+    const dur = Math.max(0.01, effectiveDuration());
+    const containerW = Math.max(100, $("timeline-scroll").clientWidth - 108);
+    const fit = Math.min(60, containerW / dur);
+    state.pxPerSec = Math.max(fit, state.timelineScale ?? fit);
+    if (state.pxPerSec === fit) state.timelineScale = null;
+    $("timeline-less").disabled = state.pxPerSec <= fit;
+    $("timeline-more").disabled = state.pxPerSec >= 240;
+    $("timeline-fit").disabled = state.pxPerSec === fit;
+    $("playhead").style.left = `${96 + (activeVideo().currentTime || 0) * state.pxPerSec}px`;
+    const laneWidth = Math.ceil(dur * state.pxPerSec + 10);
 
     ["ruler-track", "cuts-track", "scenes-track", "segments-track"].forEach((id) => {
       $(id).style.width = `${laneWidth}px`;
@@ -828,13 +895,14 @@
     });
 
     // 1. Ruler ticks
-    const step = state.pxPerSec >= 35 ? 2 : state.pxPerSec >= 20 ? 5 : 10;
+    const step = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, 3600]
+      .find(seconds => seconds * state.pxPerSec >= 64) || Math.ceil(64 / state.pxPerSec);
     const ruler = $("ruler-track");
     for (let t = 0; t <= dur; t += step) {
       const tick = document.createElement("div");
       tick.className = "ruler-tick";
       tick.style.left = `${t * state.pxPerSec}px`;
-      tick.textContent = `${t}s`;
+      tick.textContent = t < 60 ? `${t}s` : formatTime(t).split(".")[0];
       ruler.appendChild(tick);
     }
 
@@ -844,13 +912,13 @@
     const clips = job.cuts && job.cuts.clips ? job.cuts.clips : [{ id: 1, start: 0, end: srcDur, label: "full" }];
     let cursor = 0;
     clips.forEach((clip, idx) => {
-      const clipDur = Math.max(0.05, clip.end - clip.start);
+      const clipDur = clip.end - clip.start;
       const el = document.createElement("div");
       el.className = "cut-block" + (state.selectedCutIndex === idx ? " selected" : "");
       el.style.left = `${cursor * state.pxPerSec}px`;
-      el.style.width = `${Math.max(24, clipDur * state.pxPerSec - 2)}px`;
+      el.style.width = `${Math.max(1, clipDur * state.pxPerSec - 2)}px`;
       el.textContent = `#${idx + 1} [${clip.start.toFixed(1)}-${clip.end.toFixed(1)}s]`;
-      el.title = `Source ${clip.start.toFixed(2)}s -> ${clip.end.toFixed(2)}s`;
+      el.title = `${formatTime(clip.start)} – ${formatTime(clip.end)}`;
       const seekAt = cursor;
       el.addEventListener("click", () => {
         state.selectedCutIndex = idx;
@@ -866,11 +934,11 @@
     // 3. Scenes strip
     const scenesLane = $("scenes-track");
     for (const sc of job.scenes || []) {
-      const scDur = Math.max(0.3, sc.end - sc.start);
+      const scDur = sc.end - sc.start;
       const el = document.createElement("div");
       el.className = "scene-block";
       el.style.left = `${sc.start * state.pxPerSec}px`;
-      el.style.width = `${Math.max(28, scDur * state.pxPerSec - 2)}px`;
+      el.style.width = `${Math.max(1, scDur * state.pxPerSec - 2)}px`;
       if (sc.frame_urls && sc.frame_urls.length) {
         const img = document.createElement("img");
         img.src = authedUrl(sc.frame_urls[0]);
@@ -879,7 +947,8 @@
       }
       const cap = document.createElement("span");
       cap.className = "scene-cap";
-      cap.textContent = `S${sc.id} ${sc.summary || ""}`;
+      cap.textContent = `${sc.id} · ${sc.summary || ""}`;
+      el.title = `${formatTime(sc.start)} – ${formatTime(sc.end)} · ${sc.summary || ""}`;
       el.appendChild(cap);
       el.addEventListener("click", () => seekVideo(sc.start));
       scenesLane.appendChild(el);
@@ -897,7 +966,7 @@
         (seg.start_override !== null && seg.start_override !== undefined ? " locked" : "") +
         (!seg.enabled ? " disabled" : "");
       el.style.left = `${start * state.pxPerSec}px`;
-      el.style.width = `${Math.max(40, segDur * state.pxPerSec)}px`;
+      el.style.width = `${Math.max(1, segDur * state.pxPerSec)}px`;
 
       const badges = [];
       if (seg.start_override !== null && seg.start_override !== undefined) badges.push("🔒");
@@ -955,6 +1024,7 @@
           $("ask-line").disabled = seg.enabled === false || !!seg.audio_override;
         }
         seekVideo(initialStart);
+        if (state.job.runtime_state === "idle") showAdjustment("segment");
         return;
       }
       const previousStart = $("seg-start").value;
@@ -981,21 +1051,33 @@
     return $($("studio").dataset.view === "project" ? "project-video" : "video-player");
   }
 
+  let pendingSeek = null;
+  function playbackPosition() {
+    const video = activeVideo();
+    return pendingSeek?.video === video && pendingSeek.src === video.src && pendingSeek.job === state.jobId
+      ? pendingSeek.time : video.currentTime || 0;
+  }
+
   function seekVideo(sec) {
     const video = activeVideo();
-    const src = video.src;
+    const request = {video, src:video.src, time:sec, job:state.jobId};
+    pendingSeek = request;
     const apply = () => {
-      if (video !== activeVideo() || src !== video.src) return;
+      if (request !== pendingSeek) return;
+      pendingSeek = null;
+      if (video !== activeVideo() || request.src !== video.src || request.job !== state.jobId) return;
       video.currentTime = Math.max(0, Math.min(video.duration || sec, sec));
       updateTimecode();
     };
     if (video.readyState >= 1) apply();
-    else if (src) video.addEventListener("loadedmetadata", apply, { once: true });
+    else if (request.src) video.addEventListener("loadedmetadata", apply, { once: true });
+    else pendingSeek = null;
   }
 
   function renderSegmentInspector() {
     if (savedForms.jobId !== state.jobId || savedForms.segmentId !== state.selectedSegId) {
       $("seg-audio-file").value = "";
+      renderFilePicker("seg-audio-file");
       $("seg-audio-player").pause?.();
       $("seg-audio-player").removeAttribute("src");
     }
@@ -1404,7 +1486,7 @@
         const result = String(reader.result || "");
         resolve(result.includes(",") ? result.split(",", 2)[1] : result);
       };
-      reader.onerror = () => reject(new Error("Failed to read file."));
+      reader.onerror = () => reject(new Error(tr("read_file_failed")));
       reader.readAsDataURL(file);
     });
   }
@@ -1417,7 +1499,9 @@
 
   function switchImport(multiple) {
     closeVoices();
+    systemTools?.close();
     if (importing) return;
+    cancelQueuedChat();
     if (batchMode !== multiple) {
       importDrafts.set(batchMode, {
         brief: $("video-brief").value, review: $("review-first").checked,
@@ -1432,7 +1516,7 @@
     }
     if (state.job && $("studio").dataset.view !== "start") {
       parkedProject = {
-        id: state.jobId, time: activeVideo().currentTime || 0,
+        id: state.jobId, time: playbackPosition(),
         tools: $("desk").dataset.panel === "tools", mode: state.previewMode,
         revision: state.job.final_revision, hasFinal: state.job.has_final,
       };
@@ -1442,7 +1526,24 @@
     showView("start");
   }
 
+  function localizeComposer() {
+    const focus = $("studio").dataset.focus === "true";
+    $("video-brief").placeholder = tr(focus ? "focus_placeholder" : "brief_example");
+    $("setup-heading").textContent = tr(focus ? batchMode ? "focus_batch" : "focus_title" : "brief_label");
+    $("new-btn").title = tr(focus ? "focus_new" : "single_mode");
+    $("focus-add").ariaLabel = tr("focus_media");
+  }
+
   function renderNavigation() {
+    const ui = $("studio").dataset;
+    const focus = ui.mode === "ai" && ![ui.catalog, ui.settings, ui.voices].includes("open");
+    ui.focus = String(focus);
+    taskCenter?.setWorkspace(focus ? "conversation" : ui.mode);
+    localizeComposer();
+    if ($("studio").dataset.settings === "open") {
+      $("workspace-name").textContent = $("workspace-name").title = tr("sys_title");
+      return;
+    }
     if ($("studio").dataset.voices === "open") {
       $("workspace-name").textContent = $("workspace-name").title = tr("profiles_title");
       return;
@@ -1529,20 +1630,23 @@
     $("overview-btn").setAttribute?.("aria-pressed", String(!pro));
     $("advanced-btn").setAttribute?.("aria-pressed", String(pro));
     $(pro ? "timeline-ask" : "story-ask").appendChild($("ask-line"));
-    $("creation-options").open = pro;
+    $("creation-options").open = pro || $("studio").dataset.options === "open";
     $("cat-more").open = pro;
     showSidebar(pro || batchMode);
   }
 
+  let lastProPanel = "tools";
   function switchMode(mode) {
     if ($("studio").dataset.mode === mode) return;
     const editing = state.job && $("studio").dataset.view !== "start";
-    const production = $("desk").dataset.panel === "production";
-    const position = editing ? activeVideo().currentTime || 0 : 0;
+    const panel = $("desk").dataset.panel;
+    if (editing && mode === "ai") lastProPanel = panel;
+    const position = editing ? playbackPosition() : 0;
     setMode(mode);
     workspacePreference("mode", mode);
+    renderNavigation();
     if (!editing) return;
-    selectPanel(production ? "production" : mode === "pro");
+    if (panel !== "production") selectPanel(mode === "pro" ? lastProPanel === "tools" : false);
     showView("project");
     seekVideo(position);
   }
@@ -1559,14 +1663,18 @@
     const showImage = active && !state.analysisSource;
     const select = $("analysis-scene");
     $("analysis-controls").hidden = !active;
-    $("analysis-preview").hidden = !showImage;
     $("analysis-live").hidden = !paused;
     if (!active) {
+      $("analysis-preview").hidden = true;
       resetAnalysisPreview();
       return;
     }
     const scene = state.analysisSelection ?? state.focusScene;
     const frame = frames.find(item => item.id === scene);
+    // Keep the actual source visible while the first keyframe is being extracted.
+    const preview = $("analysis-preview");
+    if (preview.hidden && showImage && frame) $("project-video").pause?.();
+    preview.hidden = !showImage || (!frame && !!state.job.source_url);
     const image = $("analysis-frame");
     const key = frame ? state.job.id + "/" + frame.url : "";
     if (image.dataset.frame !== key) {
@@ -1652,6 +1760,7 @@
     $("project-video").pause?.();
     renderNavigation();
     $("show-tools").disabled = view === "start";
+    $("project-imports").hidden = view === "start";
     if (view === "start") selectPanel(false);
     renderLibrary();
     if (view !== "start") renderStatusPills();
@@ -1675,6 +1784,8 @@
   function renderImport() {
     const file = batchMode ? batch.find(item => item.preview)?.file : selectedVideo;
     taskCenter?.welcome(!!file || batchMode);
+    $("studio").dataset.attached = String(!!file);
+    $("focus-pick").hidden = !!file || batchMode;
     $("batch-pane").hidden = !batchMode;
     $("desk").dataset.results = "false";
     $("batch-views").hidden = $("batch-next").hidden = $("analyze-btn").hidden = $("batch-results").hidden = true;
@@ -1692,6 +1803,7 @@
     $("import-status").textContent = tr(importing ? "importing" : "batch_mode");
     $("library-fields").disabled = $("new-btn").disabled = $("refresh-btn").disabled = importing;
     $("show-tools").disabled = $("studio").dataset.view === "start";
+    $("import-media").disabled = importing;
     $("return-btn").disabled = importing;
     $("queue-btn").hidden = !batch.length;
     if ($("studio").dataset.view === "start") updateMonitor(file, null);
@@ -2150,7 +2262,9 @@
     for (const [button, input] of [["choose-folder","folder-files"], ["choose-many","batch-files"]]) {
       $(button).addEventListener("click", () => $(input).click());
       $(input).addEventListener("change", event => {
-        if (event.target.files.length) scanFiles(event.target.files);
+        if (event.target.files.length) {
+          attachBatch(event.target.files);
+        }
         event.target.value = "";
       });
     }
@@ -2164,34 +2278,50 @@
     });
   }
 
+  let scriptOpen = null;
+  function canAutoEdit() {
+    const job = state.job;
+    return !!job?.status?.artifacts?.output && !job.status.pending_stages?.length
+      && !["failed", "interrupted", "canceled"].includes(job.task?.outcome);
+  }
+
   function renderProject(running) {
     const job = state.job;
     const status = job.status || {};
     const canChat = !running && !!(status.artifacts?.script || job.tools);
     $("chat-panel").hidden = false;
     $("chat-clear").hidden = !canChat;
+    $("chat-auto-option").hidden = !canAutoEdit() || !!chat.plan;
     $("chat-hint").hidden = !canChat;
-    $("chat-send").disabled = !canChat || chat.busy;
+    if (running && chat.queued && chat.queued.run !== state.runId) cancelQueuedChat();
+    renderChatSend();
     $("chat-prompts").hidden = !canChat;
     $("chat-pending").hidden = canChat;
-    $("chat-pending").textContent = tr(running ? "chat_pending" : "chat_no_script");
+    $("chat-pending").textContent = tr(chat.queued ? "chat_queued" : running ? "chat_pending" : "chat_no_script");
     $("saved-brief").hidden = !job.settings?.brief;
     $("saved-brief").textContent = job.settings?.brief || "";
     const selection = job.segments?.find(seg => seg.id === state.selectedSegId);
     $("ask-line").hidden = !canChat || !selection;
     $("ask-line").disabled = selection?.enabled === false || !!selection?.audio_override;
     for (const id of ["tab-segment", "tab-subtitles", "tab-mix"]) $(id).inert = running;
+    $("import-edits").disabled = running;
     if (running && chat.plan) dropDraft();
     const last = job.events.at(-1);
     const outcome = job.task?.outcome || (last?.type === "job_end" && last.status);
     const pending = status.pending_stages || [];
+    const editOnly = !running && job.edit_only && !job.has_final && job.has_source;
     const analyzed = !running && !job.has_final && pending[0] === "script";
     const silent = !running && status.narration_status && !pending.includes("script");
     $("import-empty").hidden = $("rewrite-empty").hidden = !silent || !projectTools;
     $("rewrite-empty").disabled = !!chat.plan || chat.busy;
+    if (!silent) clearNarration();
+    $("manual-open").hidden = !silent || $("manual-narration").hidden === false || !job.scenes?.length;
     const review = !running && pending[0] === "tts" && !job.has_final && job.segments?.length;
+    $("focus-script").hidden = !job.segments?.length && !job.subtitles?.length;
+    $("focus-script").setAttribute?.("aria-expanded", String(scriptOpen ?? !!review));
     const failed = outcome === "failed" || outcome === "interrupted";
     const recovery = !running && (failed || outcome === "canceled");
+    if (recovery) $("chat-auto").checked = false;
     $("recover-task").hidden = !recovery;
     const ready = !running && job.has_final && !pending.length;
     const qa = !status.qa?.stale && job.qa && status.qa?.status;
@@ -2199,18 +2329,26 @@
     const step = state.stage ? tr("step_" + state.stage) : "";
     const counter = state.progress;
     const count = counter ? " · " + counter.done + (counter.total ? " / " + counter.total : "") : "";
+    $("story-captions").hidden = $("timeline-captions").hidden = running || !job.subtitles?.length;
+    if (state.cuesDraft.length) $("desk").dataset.script = "ready";
     $("tune-voice").hidden = running || !job.segments?.length;
     updateMonitor(null, job, ready);
     renderAnalysisPreview(running);
+    updateSubtitleOverlay();
     $("project-title").textContent = tr(running ? (job.queue?.canceling ? "task_canceling" : queued ? "waiting" : "working")
       : outcome === "interrupted" ? "task_interrupted" : failed ? "failed" : outcome === "canceled" ? "canceled" : ready ? "ready" : silent ? "task_silent" : analyzed ? "analyzed" : review ? "review_ready" : "paused");
     $("project-note").textContent = tr(running ? "keep_open" : failed
       ? (["profile","vlm","script"].includes(pending[0]) ? "retry_analysis" : "retry_tip")
       : ready ? (qa === "pass" ? "qa_ok" : qa === "warn" ? "qa_warn" : qa === "fail" ? "qa_fail" : "qa_unknown")
       : analyzed ? "analysis_tip" : review ? "review_tip" : job.has_final && outcome !== "canceled" ? "chat_saved" : "retry_tip");
+    if (silent && ready && !recovery) $("project-title").textContent = tr("ready_silent");
     if (silent && !ready) $("project-note").textContent = tr("task_silent_choice");
     if (recovery) $("project-note").textContent = taskCenter?.hint(job) || $("project-note").textContent;
-    $("project-note").hidden = !!review && !recovery;
+    if (editOnly) {
+      $("project-title").textContent = tr("cat_edit_ready");
+      $("project-note").textContent = tr("cat_edit_tip");
+    }
+    $("project-note").hidden = (!!review && !recovery) || (running && state.desktop && !queued);
     const progress = $("project-progress");
     progress.hidden = !running;
     if (counter?.total) {
@@ -2221,13 +2359,15 @@
     const now = queued && job.queue?.position ? tr("task_position") + " #" + job.queue.position
       : step + count + (elapsed ? " · " + tr("task_elapsed") + " " + formatTime(elapsed).split(".")[0] : "");
     $("project-step").textContent = running ? now : silent
-      ? tr(silent === "no_grounded_narration" ? "task_no_evidence" : "task_planned") : "";
+      ? tr(status.narration_status === "no_grounded_narration" ? "task_no_evidence" : "task_planned") : "";
     $("project-details").hidden = running || !failed || !last?.error;
     $("project-error").textContent = failed ? last?.error || "" : "";
     $("project-pane").dataset.state = running ? "busy" : failed || qa === "fail" ? "failed" : ready && qa === "pass" ? "done" : "idle";
     $("continue-btn").disabled = !!chat.plan || chat.busy;
     $("continue-btn").hidden = running || (recovery && !!job.task?.revision) || (!pending.length && qa !== "fail");
     $("continue-btn").textContent = tr(silent && pending.length ? "task_original" : review ? "approve" : "continue_job");
+    $("download-edit").hidden = !editOnly;
+    if (editOnly) $("download-edit").href = authedUrl(job.source_url);
     $("report-btn").hidden = running || !["fail", "warn"].includes(qa);
     const download = $("download-video");
     download.hidden = $("locate-btn").hidden = $("output-path").hidden = !ready;
@@ -2241,16 +2381,21 @@
     }
   }
 
+  function manualChangesPending() {
+    return !!$("manual-line").value?.trim() || savedForms.segment !== formValues(segmentFields)
+      || savedForms.cues !== JSON.stringify(state.cuesDraft)
+      || [...baseline].some(([key, value]) => fieldValue(key) !== value.display);
+  }
+
   function mayLeave() {
     if (!state.job) return true;
-    const dirty = !!chat.plan || !!$("chat-input").value?.trim() || savedForms.segment !== formValues(segmentFields) || savedForms.cues !== JSON.stringify(state.cuesDraft)
-      || [...baseline].some(([key, value]) => fieldValue(key) !== value.display);
+    const dirty = manualChangesPending() || !!chat.plan || !!$("chat-input").value?.trim();
     return !dirty || window.confirm(tr("discard"));
   }
 
   // Conversation is optional, scoped to this tab and never a source of project state.
   const conversations = new Map();
-  const chat = { previous: [], stages: [], number: 0, turns: [], history: [], plan: null, version: 0, busy: false, linePrefix: "" };
+  const chat = { queued: null, previous: [], stages: [], number: 0, turns: [], history: [], plan: null, version: 0, busy: false, linePrefix: "" };
 
   function discardPlan() {
     chat.plan = null;
@@ -2258,16 +2403,35 @@
     chat.stages = [];
     chat.number = 0;
     $("continue-btn").disabled = $("rewrite-empty").disabled = chat.busy;
+    $("chat-save").hidden = false;
     $("chat-proposal").hidden = true;
+    $("chat-auto-option").hidden = !canAutoEdit();
     $("chat-diff").textContent = "";
     $("chat-info").textContent = "";
+  }
+
+  function renderChatSend() {
+    const button = $("chat-send");
+    const idle = state.job?.runtime_state === "idle";
+    const available = idle ? state.job?.status?.artifacts?.script || state.job?.tools : state.runId;
+    const empty = !($("chat-input").value || "").trim();
+    button.disabled = chat.busy || (!chat.queued && (!available || (!idle && empty)));
+    button.textContent = tr(chat.queued ? "chat_unqueue" : idle ? "chat_send" : "chat_queue");
+    $("chat-input").readOnly = !!chat.queued;
+  }
+
+  function cancelQueuedChat() {
+    if (!chat.queued) return;
+    chat.queued = null;
+    $("chat-pending").textContent = tr("chat_pending");
+    renderChatSend();
   }
 
   function chatBusy(busy) {
     chat.busy = busy;
     $("continue-btn").disabled = $("rewrite-empty").disabled = !!chat.plan || busy;
     for (const id of ["chat-save","chat-render","chat-discard","chat-clear","chat-back"]) $(id).disabled = busy;
-    $("chat-send").disabled = busy || state.job?.runtime_state !== "idle" || !(state.job?.status?.artifacts?.script || state.job?.tools);
+    renderChatSend();
   }
 
   function switchConversation(jobId) {
@@ -2292,6 +2456,8 @@
   }
 
   function clearChat() {
+    $("chat-auto").checked = false;
+    cancelQueuedChat();
     chat.version++;
     chat.turns = [];
     chat.history = [];
@@ -2322,6 +2488,19 @@
     chat.history = chat.history.slice(-6);
   }
 
+  function editSummary(plan, saved = false) {
+    const parts = plan.kind === "combined" ? [plan.lines, plan.settings] : [plan];
+    return parts.flatMap(part => Object.entries(part.after).map(([key, value]) => {
+      const line = part.kind === "lines";
+      const label = line ? tr("chat_line") + " #" + key : tr("chat_" + key);
+      const display = n => !line && key.endsWith("_volume") ? Math.round(n * 100) + "%" : n;
+      const original = display(part.before[key]);
+      if (saved) return label + " · " + original + " → " + display(value);
+      return label + "\n" + tr("chat_before") + " · " + original
+        + "\n" + tr("chat_after") + " · " + display(value);
+    })).join(saved ? "\n" : "\n\n");
+  }
+
   function previewPlan(result, restore = false) {
     const plan = result.proposal;
     if (!plan) return;
@@ -2336,43 +2515,58 @@
     chat.stages = result.stages;
     $("chat-version").textContent = tr("draft_label") + " " + chat.number;
     $("chat-back").hidden = !chat.previous.length;
-    const changes = [];
-    for (const [key, value] of Object.entries(plan.after)) {
-      const line = plan.kind === "lines";
-      const label = line ? tr("chat_line") + " #" + key : tr("chat_" + key);
-      const display = n => !line && key.endsWith("_volume") ? Math.round(n * 100) + "%" : n;
-      changes.push(label + "\n" + tr("chat_before") + " · " + display(plan.before[key])
-        + "\n" + tr("chat_after") + " · " + display(value));
-    }
-    $("chat-diff").textContent = changes.join("\n\n");
+    const produce = plan.kind === "produce";
+    $("chat-save").hidden = produce;
+    $("chat-diff").textContent = produce ? tr("chat_rebuild") : editSummary(plan);
     $("chat-stages").textContent = tr("chat_stages") + " · " + result.stages.map(s => tr("step_" + s)).join(" → ");
     $("chat-proposal").hidden = false;
+    $("chat-auto-option").hidden = true;
     $("chat-scroll").scrollTop = Math.max(0, $("chat-proposal").offsetTop - 12);
-    chat.history.push(("preview: " + JSON.stringify(plan.after)).slice(0, 2000));
+    chat.history.push(("preview: " + JSON.stringify(plan.after ?? (produce ? result.stages : {lines:plan.lines.after, settings:plan.settings.after}))).slice(0, 2000));
     chat.history = chat.history.slice(-6);
   }
 
   async function askStudio(event) {
     event.preventDefault();
+    if (chat.queued) return cancelQueuedChat();
     const message = $("chat-input").value.trim();
     if (!message || !state.jobId || chat.busy || $("chat-send").disabled) return;
+    if (state.job.runtime_state !== "idle") {
+      if (!state.runId) return;
+      chat.queued = {job:state.jobId, run:state.runId, message:$("chat-input").value};
+      $("chat-pending").textContent = tr("chat_queued");
+      renderChatSend();
+      return;
+    }
     const id = state.jobId;
     const version = ++chat.version;
     const history = chat.history.slice(-6);
     const revision = state.job?.tools?.revision;
-    const draft = chat.plan;
+    const draft = chat.plan?.kind === "produce" ? null : chat.plan;
+    const auto = !chat.plan && $("chat-auto").checked && canAutoEdit();
     chatMessage("user", message);
     $("chat-input").value = "";
     $("chat-info").textContent = tr("chat_thinking");
     chatBusy(true);
     try {
-      const result = await api("/api/jobs/" + encodeURIComponent(id) + "/chat", {
+      const request = () => api("/api/jobs/" + encodeURIComponent(id) + "/chat", {
         method: "POST", body: {message, history, ui_language: state.lang, ...(draft ? {draft} : {})},
       });
+      let result;
+      try {
+        result = await request();
+      } catch (error) {
+        // Only replay a read-only suggestion after a lost connection, never a write.
+        if (!(error instanceof TypeError) || chat.version !== version || state.jobId !== id
+            || state.job?.runtime_state !== "idle" || state.job?.tools?.revision !== revision) throw error;
+        result = await request();
+      }
       if (version !== chat.version) return;
       $("chat-info").textContent = "";
       if (state.job?.runtime_state !== "idle" || state.job?.tools?.revision !== revision) {
         $("chat-info").textContent = tr("draft_stale");
+        if (!$("chat-input").value) $("chat-input").value = message;
+        chat.history = history;
         return;
       }
       if (result.reset_draft) return dropDraft();
@@ -2387,7 +2581,16 @@
         else projectTools.open(result.action, result.direction, result.revision, result.options);
         return;
       }
+      const apply = auto && $("chat-auto").checked && result.proposal && state.jobId === id
+        && canAutoEdit() && $("studio").dataset.view !== "start";
+      if (apply && !manualChangesPending()) {
+        previewPlan(result);
+        chatBusy(false);
+        await applyPlan(true, true);
+        return;
+      }
       chatMessage("assistant", result.proposal ? tr("chat_proposed") : result.reply);
+      if (apply) $("chat-info").textContent = tr("chat_manual");
       if (state.job?.runtime_state === "idle") previewPlan(result);
     } catch (error) {
       if (version !== chat.version) return;
@@ -2399,17 +2602,44 @@
     }
   }
 
-  async function applyPlan(render) {
+  async function applyPlan(render, automatic = false) {
     if (!chat.plan || chat.busy || state.job?.runtime_state !== "idle") return;
-    const {kind, before, after, expected} = chat.plan;
-    const conflict = kind === "lines"
-      ? Object.hasOwn(after, state.selectedSegId) && savedForms.segment !== formValues(segmentFields)
-      : Object.keys(after).some(key => baseline.has(key) && fieldValue(key) !== baseline.get(key).display);
-    if (conflict) {
+    const plan = chat.plan;
+    if (plan.kind === "produce") {
+      if (!render || manualChangesPending()) {
+        $("chat-info").textContent = tr("chat_manual");
+        return;
+      }
+      const id = state.jobId, version = ++chat.version;
+      chatBusy(true);
+      try {
+        const result = await api("/api/jobs/" + encodeURIComponent(id) + "/stages", {
+          method:"POST", body:{stages:"produce", start:plan.start, revision:plan.revision, asr:$("asr-select").value},
+        });
+        if (version !== chat.version || state.jobId !== id) return;
+        discardPlan();
+        chatMessage("assistant", result.stages.map(stage => tr("step_" + stage)).join(" → "));
+        await loadJob(id, {keepSelection:true, automatic:true});
+      } catch (error) {
+        if (chat.version === version) {
+          $("chat-auto").checked = false;
+          $("chat-info").textContent = error.message;
+        }
+      } finally {
+        if (chat.version === version) chatBusy(false);
+      }
+      return;
+    }
+    const lines = plan.kind === "lines" ? plan : plan.lines;
+    const settings = plan.kind === "settings" ? plan : plan.settings;
+    const lineConflict = lines && Object.hasOwn(lines.after, state.selectedSegId)
+      && savedForms.segment !== formValues(segmentFields);
+    const dirtyKeys = Object.keys(settings?.after ?? {}).filter(key =>
+      baseline.has(key) && fieldValue(key) !== baseline.get(key).display);
+    if (lineConflict || dirtyKeys.length) {
       $("chat-info").textContent = tr("save_draft");
       selectPanel(true);
-      const tab = kind === "lines" ? "segment" : Object.keys(after).some(key =>
-        Object.hasOwn(styleFields, key) && fieldValue(key) !== baseline.get(key).display) ? "subtitles" : "mix";
+      const tab = lineConflict ? "segment" : dirtyKeys.some(key => Object.hasOwn(styleFields, key)) ? "subtitles" : "mix";
       document.querySelector('.tab-btn[data-tab="' + tab + '"]').click();
       return;
     }
@@ -2418,16 +2648,26 @@
     const path = "/api/jobs/" + encodeURIComponent(state.jobId);
     chatBusy(true);
     try {
-      const result = kind === "lines"
-        ? await api(path + "/revise-narration", {method: "POST", body: {before, after}})
-        : await api(path + "/settings", {method: "PUT", body: {...after, _expected: expected}});
+      const result = lines
+        ? await api(path + "/revise-narration", {method: "POST", body: {
+            before: lines.before, after: lines.after,
+            ...(settings ? {changes: settings.after, expected: settings.expected} : {}),
+          }})
+        : await api(path + "/settings", {method: "PUT", body: {...settings.after, _expected: settings.expected}});
       if (chat.version !== version) return;
+      const summary = editSummary(plan, true);
       discardPlan();
-      setJobDetail(result.job);
-      chatMessage("assistant", tr(render ? "chat_applied" : "chat_continue"));
+      if (!setJobDetail(result.job) || state.job?.runtime_state !== "idle") {
+        $("chat-auto").checked = false;
+        $("chat-info").textContent = tr("draft_stale");
+        return;
+      }
+      chatMessage("assistant", automatic ? tr("chat_saved_diff") + "\n" + summary
+        : tr(render ? "chat_applied" : "chat_continue"));
       if (render) $("apply-btn").click();
     } catch (error) {
       if (chat.version === version) {
+        $("chat-auto").checked = false;
         $("chat-info").textContent = error.message;
       }
     } finally {
@@ -2436,6 +2676,7 @@
   }
 
   function bindChat() {
+    $("chat-input").addEventListener("input", renderChatSend);
     $("chat-form").addEventListener("submit", askStudio);
     $("chat-input").addEventListener("keydown", event => {
       if (event.key !== "Enter" || event.isComposing || event.shiftKey) return;
@@ -2516,6 +2757,7 @@
   }
 
   function openVoices(section, trigger = document.activeElement) {
+    systemTools?.close();
     if ($("voice-workspace").hidden) {
       voiceTrigger = trigger;
       projectTools?.hide();
@@ -2635,11 +2877,13 @@
     function resetClone() {
       releaseAudio();
       $("voice-form").reset();
+      renderFilePicker("voice-file");
       $("profile-text").required = false;
       $("voice-error").hidden = true;
       initialized = false;
     }
     $("voice-file").addEventListener("change", () => {
+      $("voice-error").hidden = true;
       releaseAudio();
       const file = $("voice-file").files[0];
       if (!file) return;
@@ -2650,7 +2894,13 @@
     $("voice-form").addEventListener("submit", async event => {
       event.preventDefault();
       const file = $("voice-file").files[0];
-      if (!file || saving) return;
+      if (saving) return;
+      if (!file) {
+        $("voice-error").textContent = tr("recording_required");
+        $("voice-error").hidden = false;
+        $("voice-file-pick").focus();
+        return;
+      }
       const importTarget = canChooseProfile() ? {multiple:batchMode, file:selectedVideo, batch} : null;
       const body = {
         name: $("profile-name").value, voice_engine: $("profile-engine").value,
@@ -2699,11 +2949,213 @@
     });
   }
 
+  const filePickers = ["import-file", "seg-audio-file", "voice-file"];
+  const editFormats = {
+    timeline: ".xml,.fcpxml", subtitles: ".srt", script: ".json,.md", cuts: ".json",
+    narration: "audio/*", bgm: "audio/*",
+  };
+  let importingEdit = false;
+
+  function renderFilePicker(id) {
+    const input = $(id);
+    const file = input.files?.[0];
+    const label = $(id + "-name");
+    label.textContent = file?.name || tr("no_file");
+    label.title = file?.name || "";
+    $(id + "-pick").parentElement?.classList.toggle("has-file", !!file);
+    if (id === "import-file") {
+      $("import-dryrun-btn").disabled = $("import-run-btn").disabled = !file || importingEdit;
+      $("import-kind").disabled = $("import-file-pick").disabled = importingEdit;
+    }
+    if (id === "seg-audio-file") $("seg-upload-audio-btn").disabled = !file;
+  }
+
+  function showImportResult(value, error = false) {
+    const box = $("import-result");
+    box.hidden = !value;
+    box.textContent = value;
+    box.classList.toggle("problem", error);
+  }
+
+  function clearEditFile() {
+    $("import-file").value = "";
+    $("import-file").accept = editFormats[$("import-kind").value] || "";
+    showImportResult("");
+    renderFilePicker("import-file");
+  }
+
+  function openEditImport(kind) {
+    showAdjustment("mix");
+    if (kind && kind !== $("import-kind").value) {
+      $("import-kind").value = kind;
+      clearEditFile();
+    }
+    $("import-heading").scrollIntoView({block:"start"});
+    $(kind ? "import-file-pick" : "import-kind").focus({preventScroll:true});
+  }
+
+  function clearNarration() {
+    $("manual-narration").hidden = true;
+    $("manual-line").value = "";
+    $("manual-error").textContent = "";
+  }
+
+  async function submitNarration(event) {
+    event.preventDefault();
+    const text = $("manual-line").value.trim(), job = state.job;
+    if (!text || !job?.status?.narration_status || !job.scenes?.length || importingEdit) return;
+    const segments = [{id:1, scene_ids:job.scenes.map(scene => scene.id), text}];
+    const payload = JSON.stringify({segments});
+    importingEdit = $("manual-save").disabled = true;
+    $("manual-error").textContent = "";
+    try {
+      const result = await api(`/api/jobs/${encodeURIComponent(job.id)}/import`, {
+        method:"POST", body:{kind:"script", filename:"script.json", dry_run:false,
+          content_base64:await fileToBase64(new Blob([payload], {type:"application/json"}))},
+      });
+      if (state.jobId !== job.id) return;
+      clearNarration();
+      setJobDetail(result.job, {keepSelection:true});
+      $("continue-btn").focus();
+    } catch (error) {
+      if (state.jobId === job.id) $("manual-error").textContent = error.message;
+    } finally {
+      importingEdit = $("manual-save").disabled = false;
+      renderFilePicker("import-file");
+    }
+  }
+
+  async function runImport(dryRun) {
+    const file = $("import-file").files?.[0];
+    const jobId = state.jobId, kind = $("import-kind").value;
+    if (!file || !jobId || importingEdit) return;
+    const format = editFormats[kind];
+    if (format && format !== "audio/*" && !format.split(",").some(ext => file.name.toLowerCase().endsWith(ext))) {
+      showImportResult(tr("import_type_error"), true);
+      return;
+    }
+    importingEdit = true;
+    renderFilePicker("import-file");
+    showImportResult(tr(dryRun ? "import_checking" : "import_saving"));
+    try {
+      const content_base64 = await fileToBase64(file);
+      if (state.jobId !== jobId) return;
+      const res = await api(`/api/jobs/${encodeURIComponent(jobId)}/import`, {
+        method: "POST", body: {kind, filename:file.name, content_base64, dry_run:dryRun},
+      });
+      if (state.jobId !== jobId) return;
+      if (!dryRun && res.job) {
+        setJobDetail(res.job, {keepSelection:true});
+        clearEditFile();
+      }
+      const pending = (res.affected_stages || []).map(stage => tr("step_" + stage));
+      const lines = [tr(dryRun ? "import_checked" : "import_done") + " · " + file.name];
+      if (pending.length) lines.push(tr("import_pending") + " · " + pending.join(" → "));
+      showImportResult([...lines, ...(res.warnings || [])].join("\n"));
+    } catch (err) {
+      if (state.jobId === jobId) showImportResult(err.message, true);
+    } finally {
+      importingEdit = false;
+      renderFilePicker("import-file");
+    }
+  }
+
+  function bindFilePickers() {
+    for (const id of filePickers) {
+      $(id + "-pick").addEventListener("click", () => $(id).click());
+      $(id).addEventListener("change", () => {
+        if (id === "import-file") showImportResult("");
+        renderFilePicker(id);
+      });
+    }
+    $("import-kind").addEventListener("change", clearEditFile);
+    $("import-file").accept = editFormats[$("import-kind").value] || "";
+    $("import-dryrun-btn").addEventListener("click", () => runImport(true));
+    $("import-run-btn").addEventListener("click", () => runImport(false));
+  }
+
+  function attachBatch(files) {
+    if (importing) return;
+    if (!batchMode) {
+      const brief = $("video-brief").value;
+      switchImport(true);
+      if (!$("video-brief").value) $("video-brief").value = brief;
+    }
+    scanFiles(files);
+  }
+
+  function bindComposer() {
+    const pane = $("import-pane"), media = $("focus-media");
+    function expandMedia(open) {
+      media.hidden = !open;
+      $("focus-add").setAttribute?.("aria-expanded", String(open));
+    }
+    $("focus-more").onclick = () => {
+      const more = $("focus-more");
+      more.setAttribute("aria-expanded", String(more.getAttribute("aria-expanded") !== "true"));
+    };
+    $("focus-add").onclick = () => expandMedia(media.hidden);
+    $("focus-options").onclick = () => {
+      const open = $("studio").dataset.options !== "open";
+      $("studio").dataset.options = open ? "open" : "";
+      $("focus-options").setAttribute?.("aria-expanded", String(open));
+      $("creation-options").open = open;
+      expandMedia(false);
+    };
+    $("focus-script").onclick = () => {
+      scriptOpen = $("focus-script").getAttribute("aria-expanded") !== "true";
+      $("focus-script").setAttribute("aria-expanded", String(scriptOpen));
+    };
+    for (const [id, target] of Object.entries({
+      "focus-pick":"video-file", "focus-single":"video-file", "focus-many":"batch-files",
+      "focus-folder":"folder-files", "focus-catalog":"catalog-open",
+    })) $(id).onclick = () => {
+      expandMedia(false);
+      $(target).click();
+    };
+    $("video-brief").addEventListener("keydown", event => {
+      // Batch writers require an explicit choice between analysis and production.
+      if (batchMode || $("studio").dataset.mode !== "ai") return;
+      if (event.isComposing || event.key !== "Enter" || event.shiftKey || importing) return;
+      event.preventDefault();
+      if (!$("generate-btn").disabled) $("import-form").requestSubmit();
+      else if (!selectedVideo) $("video-file").click();
+    });
+    pane.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !media.hidden) {
+        expandMedia(false);
+        $("focus-add").focus();
+      }
+    });
+    pane.addEventListener("dragover", event => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      pane.classList.add("dragging");
+    });
+    pane.addEventListener("dragleave", event => {
+      if (!pane.contains(event.relatedTarget)) pane.classList.remove("dragging");
+    });
+    pane.addEventListener("drop", event => {
+      const files = event.dataTransfer.files;
+      if (!files.length) return;
+      event.preventDefault();
+      pane.classList.remove("dragging");
+      if (importing) return;
+      expandMedia(false);
+      if (batchMode || files.length > 1) attachBatch(files);
+      else selectVideo(files);
+    });
+  }
+
   function bindImport() {
+    bindComposer();
     const drop = $("drop-video");
     drop.addEventListener("click", () => $(batchMode ? "batch-files" : "video-file").click());
     $("video-file").addEventListener("change", event => {
-      if (event.target.files.length) selectVideo(event.target.files);
+      if (event.target.files.length) {
+        if (batchMode || $("studio").dataset.view !== "start") switchImport(false);
+        selectVideo(event.target.files);
+      }
       event.target.value = "";
     });
     drop.addEventListener("dragover", event => {
@@ -2722,6 +3174,7 @@
     $("new-btn").addEventListener("click", () => switchImport(false));
     $("return-btn").addEventListener("click", () => {
       closeVoices();
+      systemTools?.close();
       showView("project");
     });
     $("overview-btn").addEventListener("click", () => switchMode("ai"));
@@ -2736,21 +3189,25 @@
       $("seg-voice").focus();
     });
     $("locate-btn").addEventListener("click", () => $("reveal-btn").click());
-    $("import-empty").addEventListener("click", () => {
-      selectPanel(true);
-      document.querySelector('.tab-btn[data-tab="mix"]').click();
-      $("import-kind").value = "script";
-      $("import-file").value = "";
-      $("import-file").scrollIntoView({block:"center"});
-      $("import-file").focus();
+    $("manual-open").addEventListener("click", () => {
+      $("manual-open").hidden = true;
+      $("manual-narration").hidden = false;
+      $("manual-line").focus();
     });
+    $("manual-cancel").addEventListener("click", () => {
+      clearNarration();
+      $("manual-open").hidden = false;
+      $("manual-open").focus();
+    });
+    $("manual-narration").addEventListener("submit", submitNarration);
+    $("import-empty").addEventListener("click", () => openEditImport("script"));
     $("rewrite-empty").addEventListener("click", () => projectTools?.open("script"));
     $("continue-btn").addEventListener("click", () => $("apply-btn").click());
   }
 
   function bindEvents() {
     systemTools = window.bindSystemTools?.({
-      $, tr, state, api, loadJob, uploadVideo,
+      $, tr, state, api, loadJob, uploadVideo, renderNavigation,
       current: () => {
         if ($("studio").dataset.catalog === "open") return [];
         if ($("studio").dataset.view !== "start") return state.jobId ? [{id: state.jobId}] : [];
@@ -2766,7 +3223,7 @@
         || [...baseline].some(([key, value]) => fieldValue(key) !== value.display),
     });
     const catalog = window.bindStudioCatalog?.({
-      $, state, tr, api, authedUrl, renderNavigation, openProject, closeVoices,
+      $, state, tr, api, authedUrl, renderNavigation, openProject, closeVoices: () => { closeVoices(); systemTools?.close(); },
       scanStatus: key => taskCenter?.scanStatus(key),
       async refresh() {
         state.jobs = (await api("/api/jobs")).jobs;
@@ -2786,6 +3243,7 @@
     bindProfiles();
     bindDiagnostics();
     bindImport();
+    bindFilePickers();
     bindChat();
     $("auth-submit-btn").addEventListener("click", async () => {
       const tok = $("auth-token-input").value.trim();
@@ -2795,10 +3253,15 @@
       await bootstrap();
     });
 
-    $("lang-btn").addEventListener("click", () => {
-      state.lang = state.lang === "zh-CN" ? "en" : "zh-CN";
+    $("ui-language").addEventListener("change", event => {
+      const language = event.target.value;
+      if (!Object.hasOwn(I18N, language) || language === state.lang) return;
+      state.lang = language;
+      if (state.desktop) window.webkit?.messageHandlers.desktop.postMessage({language});
+      try { localStorage.setItem(languagePreference, language); } catch {}
       applyI18n();
       projectTools?.localize();
+      systemTools?.localize();
       if ($("voice-workspace").hidden === false) renderProfiles();
       renderImport();
       renderStatusPills();
@@ -2833,6 +3296,7 @@
         const target = btn.getAttribute("data-tab");
         document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
         document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === `tab-${target}`));
+        updateSubtitleOverlay();
       });
     });
 
@@ -2851,6 +3315,13 @@
     $("rate-select").addEventListener("change", (e) => {
       video.playbackRate = parseFloat(e.target.value) || 1;
     });
+    for (const id of ["story-captions","timeline-captions","project-caption","subtitle-overlay"]) {
+      $(id).addEventListener("click", openCaption);
+    }
+    $("project-video").addEventListener("timeupdate", updateSubtitleOverlay);
+    $("project-video").addEventListener("loadedmetadata", updateSubtitleOverlay);
+    $("set-sub-size").addEventListener("input", updateSubtitleOverlay);
+    $("set-sub-render").addEventListener("change", updateSubtitleOverlay);
     $("overlay-toggle").addEventListener("change", updateSubtitleOverlay);
     $("mode-final-btn").addEventListener("click", () => {
       state.previewMode = "final";
@@ -2862,6 +3333,16 @@
     });
 
     // Ruler seek
+    for (const [id, scale] of [["timeline-fit", null], ["timeline-less", 0.5], ["timeline-more", 2]]) {
+      $(id).addEventListener("click", () => {
+        if (!state.job) return;
+        state.timelineScale = scale === null ? null : Math.min(240, state.pxPerSec * scale);
+        renderTimeline();
+        const scroll = $("timeline-scroll");
+        scroll.scrollLeft = scale === null ? 0 : Math.max(0,
+          activeVideo().currentTime * state.pxPerSec - (scroll.clientWidth - 96) / 2);
+      });
+    }
     $("ruler-track").addEventListener("click", (e) => {
       const rect = e.currentTarget.getBoundingClientRect();
       const t = Math.max(0, (e.clientX - rect.left) / state.pxPerSec);
@@ -3023,7 +3504,11 @@
           },
         });
         setJobDetail(res.job, { keepSelection: true });
-        if (state.jobId === jobId) showToast(`Replaced segment #${selectedSegId} audio`);
+        if (state.jobId === jobId && state.selectedSegId === selectedSegId) {
+          $("seg-audio-file").value = "";
+          renderFilePicker("seg-audio-file");
+          showToast(tr("import_done") + " · " + file.name);
+        }
       } catch (err) {
         if (state.jobId === jobId) showToast(err.message);
       }
@@ -3087,50 +3572,7 @@
       }
     });
 
-    // Import & Export
-    async function runImport(dryRun) {
-      const file = $("import-file").files && $("import-file").files[0];
-      if (!file || !state.jobId) {
-        showToast("Select a file first.");
-        return;
-      }
-      const jobId = state.jobId, kind = $("import-kind").value;
-      try {
-        const b64 = await fileToBase64(file);
-        if (state.jobId !== jobId) return;
-        const res = await api(`/api/jobs/${encodeURIComponent(state.jobId)}/import`, {
-          method: "POST",
-          body: {
-            kind,
-            filename: file.name,
-            content_base64: b64,
-            dry_run: dryRun,
-          },
-        });
-        if (state.jobId !== jobId) return;
-        const box = $("import-result");
-        box.classList.remove("hidden");
-        box.textContent = JSON.stringify(
-          {
-            dry_run: res.dry_run,
-            imported: res.imported,
-            warnings: res.warnings,
-            affected_stages: res.affected_stages,
-          },
-          null,
-          2
-        );
-        if (!dryRun && res.job) {
-          setJobDetail(res.job, { keepSelection: true });
-          showToast("Import complete");
-        }
-      } catch (err) {
-        if (state.jobId === jobId) showToast(err.message);
-      }
-    }
-    $("import-dryrun-btn").addEventListener("click", () => runImport(true));
-    $("import-run-btn").addEventListener("click", () => runImport(false));
-
+    // Export
     $("export-btn").addEventListener("click", async () => {
       const { jobId } = state;
       if (!jobId) return;

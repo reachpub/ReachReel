@@ -59,11 +59,16 @@ from ..pipeline.diagnostics import STATUS_ARTIFACT_FILES, qa_report_summary
 from ..pipeline.job_settings import EDITABLE_SETTING_NAMES, studio_overrides
 from ..pipeline.orchestrator import EDIT_FORMATS, _load_segments, review_stages
 from ..pipeline.production_service import configured_video_language, validate_video_header
-from ..pipeline.stage_inputs import LEGACY_RENDER_NAME, continuation_stages, resolve_rendered_output
+from ..pipeline.stage_inputs import (
+    LEGACY_RENDER_NAME,
+    continuation_stages,
+    production_stages,
+    resolve_rendered_output,
+)
 from ..pipeline.studio_tools_service import project_results, project_revision, translated_files
 from .catalog import abandon_upload, accept_file, get_catalog, post_catalog
 from .events import MAX_EVENT_SEQ, stream_id, task_snapshot
-from .project_tools import StudioApproval, queue_tool, voice_get, voice_post
+from .project_tools import StudioApproval, queue_tool, scene_bundle, voice_get, voice_post
 from .runner import JobRunner, expand_stage_dependencies
 from .system_tools import system_request
 
@@ -158,12 +163,14 @@ class StudioState:
         config_path: Path | None = None,
         token: str | None = None,
         default_lang: str = "zh-CN",
+        desktop: bool = False,
     ) -> None:
         self.work_root = work_root.expanduser().resolve()
         self.pinned_workdir = pinned_workdir.expanduser().resolve() if pinned_workdir else None
         self.config_path = config_path.expanduser().resolve() if config_path else None
         self.token = token or secrets.token_urlsafe(24)
         self.default_lang = default_lang
+        self.desktop = desktop
         self.fixed_language = configured_video_language(self.config_path)
         self.create_labels = {lang: translated_section("studio_create", lang) for lang in supported_languages()}
         self.runner = JobRunner()
@@ -276,7 +283,8 @@ class StudioState:
         imported = _read_dict(workdir / "manifest.json").get("studio_import")
         batch = {}
         if isinstance(imported, dict) and re.fullmatch(r"[a-f0-9]{32}", str(imported.get("batch_id", ""))):
-            batch = {"batch_id": imported["batch_id"], "review_script": imported.get("review_script") is True}
+            batch = {"batch_id": imported["batch_id"], "review_script": imported.get("review_script") is True,
+                     "edit_only": imported.get("edit_only") is True}
             if not any(stage in status["pending_stages"] for stage in ("probe", "profile", "vlm")):
                 scenes = _read_dict(workdir / "scenes.json").get("scenes")
                 if isinstance(scenes, list):
@@ -374,6 +382,7 @@ class StudioState:
 
         scenes_out: list[dict[str, Any]] = []
         analysis_frames: list[dict[str, Any]] = []
+        evidence_scenes: list[dict[str, Any]] = []
 
         def frame_urls(scene: Scene) -> list[str]:
             urls = []
@@ -386,6 +395,7 @@ class StudioState:
         if (workdir / "scenes.json").is_file():
             try:
                 info, raw_scenes = load_scenes(workdir / "scenes.json")
+                evidence_scenes = [{"id": scene.id, "start": scene.start} for scene in raw_scenes]
                 if active_stage == "vlm":
                     analysis_frames = [
                         {"id": scene.id, "start": scene.start, "url": urls[0]}
@@ -429,6 +439,7 @@ class StudioState:
         return {
             "id": job_id,
             "workdir": str(workdir),
+            "edit_only": isinstance(manifest.get("studio_import"), dict) and manifest["studio_import"].get("edit_only") is True,
             "status": status,
             "tools": project_results(workdir, manifest),
             "task": self.task_info(workdir, status, runtime_state),
@@ -448,6 +459,7 @@ class StudioState:
             else None,
             "scenes": scenes_out,
             "analysis_frames": analysis_frames,
+            "evidence_scenes": evidence_scenes,
             "segments": merged_segments,
             "cuts": cuts_obj.to_dict() if cuts_obj is not None else None,
             "subtitles": cues,
@@ -723,6 +735,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         "version": __version__,
                         "platform": host_platform(),
                         "default_lang": state.default_lang,
+                        "desktop": state.desktop,
                         "work_root": str(state.work_root),
                         "pinned_job": state.pinned_workdir.name if state.pinned_workdir else None,
                         **state.runner.status_summary(),
@@ -845,6 +858,21 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
                 if sub == "preview" and len(parts) >= 5:
                     rel = "/".join(parts[4:])
+                    match = re.fullmatch(r"scene-([1-9][0-9]{0,8})[.]zip", rel)
+                    if match:
+                        try:
+                            data = scene_bundle(workdir, int(match[1]))
+                        except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+                            self._send_error_json(HTTPStatus.NOT_FOUND, "preview_not_found", "Evidence unavailable.")
+                            return
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/zip")
+                        self.send_header("Content-Disposition", f'attachment; filename="{rel}"')
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
                     target = _is_allowed_preview_path(workdir, rel)
                     if target is None:
                         self._send_error_json(
@@ -1194,9 +1222,11 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                             "workdir": str(wd), "filename": filename, "content_language": language,
                             "review_script": review == "1", "video_context": brief or None, "voice_profile": profile,
                             "analysis_only": analysis == "1", "batch_id": batch_id,
+                            "no_bgm": state.desktop,
                         })
                         info = state.runner.enqueue(
                             wd.name, wd, prepared["stages"], config_path=state.config_path, run_id=self.run_id,
+                            asr_engine="none" if state.desktop else "mlx-whisper",
                         )
                 if plan:
                     self._send_json(200, result)
@@ -1278,7 +1308,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
             if chat:
                 preview = parts[3] == "chat"
-                allowed = {"message", "history", "ui_language", "draft"} if preview else {"before", "after"}
+                allowed = {"message", "history", "ui_language", "draft"} if preview else {"before", "after", "changes", "expected"}
                 if not body.keys() <= allowed:
                     self._send_error_json(400, "invalid_chat", t("studio_create.chat_invalid"))
                     return
@@ -1465,6 +1495,13 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                             imported = _read_dict(workdir / "manifest.json").get("studio_import")
                             if isinstance(imported, dict) and imported.get("review_script") is True:
                                 stages = review_stages(stages)
+                    elif raw_stages == "produce":
+                        if (set(body) - {"stages", "start", "revision", "asr"}
+                                or body.get("revision") != project_revision(workdir)):
+                            self._send_error_json(409, "task_changed", t("studio_create.task_changed"))
+                            return
+                        status = state.call_capability("reel.job.status", {"workdir": str(workdir)})
+                        stages = production_stages(status, body.get("start", ""))
                     elif isinstance(raw_stages, list):
                         stages = expand_stage_dependencies(
                             [str(s) for s in raw_stages],
@@ -1481,7 +1518,8 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         run_id=self.run_id,
                         asr_engine=asr_engine,
                         resume_run=task["run_id"] if raw_stages == "resume" else "",
-                        resume_revision=task["revision"] if raw_stages == "resume" else "",
+                        resume_revision=(task["revision"] if raw_stages == "resume"
+                                         else body["revision"] if raw_stages == "produce" else ""),
                         no_qa=no_qa,
                         qa_strict=qa_strict,
                         config_path=state.config_path,
@@ -1531,6 +1569,7 @@ def create_server(
     token: str | None = None,
     default_lang: str = "zh-CN",
     write_token_file: bool = True,
+    desktop: bool = False,
 ) -> tuple[ThreadingHTTPServer, StudioState]:
     """Create a configured ReachReel Studio HTTP server without blocking."""
     state = StudioState(
@@ -1539,6 +1578,7 @@ def create_server(
         config_path=config_path,
         token=token,
         default_lang=default_lang,
+        desktop=desktop,
     )
     if write_token_file:
         _write_token_file(state.token)

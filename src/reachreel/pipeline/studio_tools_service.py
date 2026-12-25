@@ -12,7 +12,7 @@ from .context import job_video, validate_job_paths
 from .diagnostics import _data_key
 from .stage_inputs import STAGE_ARTIFACTS, StageInputs, resolve_rendered_output
 
-PROJECT_ACTIONS = ("vlm", "script", "tts", "subtitles", "translate", "mix", "render", "qa", "cuts", "post", "licenses")
+PROJECT_ACTIONS = ("vlm", "script", "tts", "subtitles", "translate", "mix", "render", "qa", "cuts", "post", "licenses", "scene_evidence")
 
 
 def project_revision(wd: Path) -> str:
@@ -42,6 +42,33 @@ def check_destinations(wd: Path, action: str) -> None:
         raise ValueError(t("error.studio_path_escape"))
 
 
+def scene_evidence_indices(wd: Path, manifest: dict) -> dict[int, Path]:
+    """Resolve saved scene reports only for the current source and analysis."""
+    entries = manifest.get("analysis_evidence")
+    if not isinstance(entries, dict) or not entries:
+        return {}
+    scenes = wd / "scenes.json"
+    source = job_video(wd, manifest).get("path")
+    if not source or not scenes.is_file() or scenes.resolve() != scenes:
+        return {}
+    source_key = StageInputs(wd, Path(source)).source_key()
+    if not source_key:
+        return {}
+    analysis = sha1_text(scenes.read_text(encoding="utf-8"))
+    result = {}
+    for key, entry in entries.items():
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", key) or not isinstance(entry, dict):
+            continue
+        if entry.get("source_revision") != source_key or entry.get("analysis_revision") != analysis:
+            continue
+        index = Path(str(entry.get("index", "")))
+        if (index.parent.parent == wd / "evidence" and index.name == "index.json"
+                and re.fullmatch(f"scene-{int(key):04d}-[a-f0-9]{{12}}", index.parent.name)
+                and index.resolve() == index and index.is_file()):
+            result[int(key)] = index
+    return result
+
+
 def project_results(wd: Path, manifest: dict) -> dict:
     """Read only fixed output locations and hide outdated proposals."""
     result = {"revision": project_revision(wd)}
@@ -55,6 +82,7 @@ def project_results(wd: Path, manifest: dict) -> dict:
 
 def _add_results(result: dict, wd: Path, manifest: dict) -> None:
     result["translations"] = translated_files(wd, manifest)
+    result["evidence"] = sorted(scene_evidence_indices(wd, manifest))
     saved = manifest.get("studio_cut_preview")
     post = manifest.get("publishing_package")
     licenses = wd / "licenses.md"

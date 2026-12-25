@@ -236,10 +236,10 @@ def system_suggestion(message: str, section: str, language: str, focus: str = ""
     content = {"request": message, "section": section, "selected_setting": focus if focus in settings_fields() else "",
                "settings": sorted(settings_fields().keys() - _HOST_FIELDS)}
     try:
-        raw = OllamaClient(trusted.ollama_url, trusted.llm_model, timeout=60).chat([
+        raw = OllamaClient(trusted.ollama_url, trusted.llm_model, timeout=60, direct_answer=True).chat([
             {"role": "system", "content": load_prompt(language.split("-")[0], "system_chat")},
             {"role": "user", "content": json.dumps(content, ensure_ascii=False)},
-        ], response_schema=schema, temperature=0.1, retries=1, max_tokens=420)
+        ], response_schema=schema, temperature=0.1, retries=2, max_tokens=420)
         data = json.loads(raw)
         if (not isinstance(data, dict) or set(data) != {"section", "direction"}
                 or data["section"] not in SYSTEM_SECTIONS or not isinstance(data["direction"], str)

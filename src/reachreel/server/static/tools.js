@@ -3,7 +3,7 @@
 // Both the assistant and the project menu open the same review before a write.
 window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showProfiles, openVoices, closeVoices,
                                     loadProfiles, selectPanel, showSidebar, hasDraft}) {
-  const steps = ["vlm", "script", "tts", "subtitles", "translate", "youtube", "mix", "render", "qa", "cuts", "post", "licenses"];
+  const steps = ["vlm", "script", "tts", "subtitles", "translate", "youtube", "mix", "render", "qa", "cuts", "scene_evidence", "post", "licenses"];
   const panels = {script: "segment", tts: "segment", subtitles: "subtitles", mix: "mix", render: "mix", qa: "qa"};
   const nav = $("tool-nav");
   const visible = () => $("desk").dataset.panel === "production";
@@ -118,6 +118,15 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
         root.append(link);
       }
     }
+    if (step === "scene_evidence") {
+      for (const id of tools.evidence || []) {
+        const link = el("a", tr("tool_download_zip") + " · " + tr("tool_scene_label") + " " + id);
+        link.className = "btn";
+        link.href = preview("scene-" + id + ".zip");
+        link.download = "scene-" + id + ".zip";
+        root.append(link);
+      }
+    }
     if (step === "qa") {
       if (status.qa?.stale || !qa?.checks?.length) root.append(el("p", tr("qa_pending")));
       else for (const row of qa.checks) {
@@ -140,7 +149,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     nav.value = step;
     $("tool-hint").textContent = tr("tool_hint_" + step);
     const inputs = {script: ["vlm"], tts: ["script"], subtitles: ["tts"], mix: ["tts"],
-      translate: ["subtitles"], youtube: ["tts", "mix"], render: ["mix", "subtitles"], qa: ["render"], cuts: ["vlm"], post: ["vlm"]};
+      translate: ["subtitles"], youtube: ["tts", "mix"], render: ["mix", "subtitles"], qa: ["render"], cuts: ["vlm"], scene_evidence: ["vlm"], post: ["vlm"]};
     const needs = (inputs[step] || []).filter(input =>
       state.job.status.stages?.some(s => s.stage === input && s.status !== "ok"));
     $("tool-needs").textContent = needs.length
@@ -150,6 +159,15 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     step = action;
     localize();
     $("tool-note").textContent = "";
+    $("tool-scene-row").hidden = step !== "scene_evidence";
+    if (step === "scene_evidence") {
+      const scene = $("tool-scene");
+      scene.replaceChildren();
+      for (const item of state.job.evidence_scenes || []) {
+        scene.add(new Option("#" + item.id + " · " + item.start.toFixed(2) + " s", String(item.id)));
+      }
+      if (direction) scene.value = direction;
+    }
     $("tool-refresh-row").hidden = step !== "vlm";
     $("tool-brief-row").hidden = !["script", "post"].includes(step);
     $("tool-brief").value = direction;
@@ -175,6 +193,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     $("tool-timing").value = $("asr-select").value === "none" ? "segments" : "speech";
     $("tool-strict").checked = $("tool-refresh").checked = false;
     $("tool-adjust").hidden = !panels[step];
+    if (panels[step]) $("tool-adjust").textContent = tr("tool_adjust") + " · " + tr("tab_" + panels[step]);
     $("tool-body").scrollTop = 0;
     results();
   }
@@ -188,7 +207,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       return;
     }
     const locked = running || submitting || (pending && !fresh);
-    $("tool-run").disabled = locked;
+    $("tool-run").disabled = locked || (step === "scene_evidence" && !$("tool-scene").value);
     $("tool-cancel").hidden = !running;
     $("tool-nav").inert = $("tool-inputs").inert = $("tool-result").inert = locked;
     const note = $("tool-note");
@@ -198,7 +217,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
       revision = state.job.tools.revision;
       const event = state.job.events.at(-1);
       const targets = $("youtube-tags").value;
-      choose(step);
+      choose(step, step === "scene_evidence" ? $("tool-scene").value : "");
       if (step === "youtube") $("youtube-tags").value = targets;
       const empty = step === "script" && state.job.status.narration_status;
       note.textContent = event?.status === "done" ? tr(empty ? "task_silent_choice" : "tool_done") :
@@ -216,6 +235,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     if (hasDraft()) { note.textContent = tr("tool_draft"); note.scrollIntoView(); return; }
     const body = {action, revision};
     if (selection) Object.assign(body, {selection, cut_revision: state.job.tools.cuts.revision});
+    if (step === "scene_evidence") body.scene = Number($("tool-scene").value);
     if (step === "vlm") body.refresh = $("tool-refresh").checked;
     if (step === "qa") body.strict = $("tool-strict").checked;
     if (step === "translate") body.direction = $("tool-language").value.trim();
@@ -300,7 +320,7 @@ window.bindStudioTools = function ({$, tr, state, api, authedUrl, loadJob, showP
     showSidebar(wasOpen || $("studio").dataset.mode === "pro");
     $("tools-open").focus();
   }
-  nav.onchange = () => choose(nav.value);
+  nav.onchange = () => { choose(nav.value); update(state.job.runtime_state !== "idle"); };
   $("tools-open").onclick = () => visible() ? close() : open();
   $("show-production").onclick = () => open();
   $("tools-close").onclick = close;

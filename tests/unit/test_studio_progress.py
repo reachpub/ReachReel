@@ -28,7 +28,7 @@ const get = id => {
   if (!nodes.has(id)) nodes.set(id, node());
   return nodes.get(id);
 };
-global.document = { ...node(), createElement: node, getElementById: get, querySelectorAll: () => [] };
+global.document = { ...node(), documentElement:{}, createElement: node, getElementById: get, querySelectorAll: () => [] };
 global.window = { ...node(), location: {} };
 global.sessionStorage = { getItem: () => "token" };
 global.setTimeout = () => 0;
@@ -245,6 +245,7 @@ global.fetch=async(url,options)=>{
 };
 """, r"""
   const rail=get("right-rail"), split=get("rail-split"), grip=get("rail-grip");
+  get("advanced-btn").click();
   const press=(target,key)=>target.onkeydown({key,preventDefault(){}});
   get("chat-input").value="draft";
   assert.equal(rail.dataset.mode,"ai");
@@ -255,6 +256,14 @@ global.fetch=async(url,options)=>{
   get("task-size").onclick();
   assert.equal(rail.dataset.mode,"tasks");
   assert.equal(get("assistant-heading")["aria-expanded"],"false");
+  get("overview-btn").click();
+  assert.equal(rail.dataset.mode,"ai");
+  assert.equal(get("task-panel").hidden,true);
+  get("focus-tasks").onclick();
+  assert.equal(rail.dataset.mode,"split");
+  assert.equal(JSON.parse(prefs.get("reachreel.rail.split")).mode,"tasks");
+  get("advanced-btn").click();
+  assert.equal(rail.dataset.mode,"tasks");
   get("task-size").onclick();
   assert.equal(split["aria-valuenow"],"44");
   press(grip,"ArrowLeft");
@@ -325,13 +334,144 @@ Object.assign(snapshot, {runtime_state:"idle", tools:{}, events:[], segments:[],
   get("rewrite-empty").click();
   assert.equal(get("desk").dataset.panel, "production");
   assert.equal(get("tool-nav").value, "script");
-  assert.equal(get("tool-nav").options.length, 12);
+  assert.equal(get("tool-nav").options.length, 13);
   assert.equal(get("tool-brief-row").hidden, false);
   get("tool-brief").value = "Keep the opening short";
   get("show-library").click();
   get("show-production").onclick();
   assert.equal(get("tool-brief").value, "Keep the opening short");
   assert.equal(get("project-title").textContent, "task_silent");
+""")
+
+    def test_empty_narration_can_be_written_without_importing_a_file(self) -> None:
+        self.client("""
+Object.assign(snapshot, {runtime_state:"idle", events:[], segments:[], scenes:[{id:1,start:0,end:5}],
+  status:{pending_stages:[], narration_status:"no_grounded_narration"}});
+get("manual-line").focus = get("continue-btn").focus = () => {};
+global.FileReader = class {
+  async readAsDataURL(blob) {
+    this.result = "data:application/json;base64," + Buffer.from(await blob.text()).toString("base64");
+    this.onload();
+  }
+};
+""", """
+  assert.equal(get("manual-open").hidden, false);
+  get("manual-open").click();
+  get("manual-line").value = "Waterfall";
+  global.fetch = async (url, opts) => {
+    assert.equal(url, "/api/jobs/job/import");
+    const data = JSON.parse(opts.body);
+    assert.equal(data.kind, "script");
+    const content = JSON.parse(Buffer.from(data.content_base64, "base64").toString());
+    assert.deepEqual(content.segments, [{id:1,scene_ids:[1],text:"Waterfall"}]);
+    return {ok:true,json:async()=>({job:{...snapshot,segments:content.segments,status:{pending_stages:["tts"]}}})};
+  };
+  await get("manual-narration").submit({preventDefault(){}});
+  assert.equal(get("manual-narration").hidden, true);
+  assert.equal(get("continue-btn").hidden, false);
+  assert.equal(get("manual-line").value, "");
+""")
+
+    def test_queued_chat_requires_same_successful_run_and_explicit_submission(self) -> None:
+        for outcome, run_id, expected in [("done", "active", 1), ("failed", "active", 0), ("done", "other", 0)]:
+            self.client(r"""
+snapshot.active_run_id = "active";
+""", r"""
+  const field = get("chat-input"), form = get("chat-form");
+  let sends = 0;
+  form.requestSubmit = () => sends++;
+  field.value = "Try a shorter line";
+  field.input();
+  assert.equal(field.readOnly, false);
+  await form.submit({preventDefault(){}});
+  assert.equal(field.readOnly, true);
+  await form.submit({preventDefault(){}});
+  assert.equal(field.readOnly, false);
+  await form.submit({preventDefault(){}});
+  Object.assign(snapshot,{runtime_state:"idle", tools:{}, active_run_id:null,
+    task:{run_id:"RUN",outcome:"OUTCOME"}});
+  snapshot.events.push({seq:11,type:"job_end",run_id:"active",status:"OUTCOME"});
+  source.send("job_end",11,{status:"OUTCOME"});
+  await new Promise(setImmediate);
+  assert.equal(field.readOnly, false);
+  assert.equal(sends, COUNT);
+""".replace("OUTCOME", outcome).replace("RUN", run_id).replace("COUNT", str(expected)))
+
+    def test_auto_edit_retries_only_reads_and_protects_manual_work(self) -> None:
+        self.client(r"""
+Object.assign(snapshot, {runtime_state:"idle", tools:{revision:"r"}, events:[],
+  status:{artifacts:{output:"movie.mp4"}}});
+document.createElement = () => ({...node(), append(){}});
+""", r"""
+  let reads = 0, writes = 0, renders = 0;
+  get("apply-btn").click = () => renders++;
+  global.fetch = async (url, opts) => {
+    if (url.endsWith("/chat")) {
+      if (++reads === 1) throw new TypeError("connection lost");
+      return {ok:true, json:async () => ({stages:["subtitles"], proposal:{
+        kind:"settings", before:{subtitle_size:48}, after:{subtitle_size:56},
+        expected:{subtitle_size:48}
+      }})};
+    }
+    assert.ok(url.endsWith("/settings"));
+    if (++writes > 1) throw new TypeError("lost write response");
+    return {ok:true, json:async () => ({job:snapshot})};
+  };
+  const ask = async () => {
+    get("chat-input").value = "Larger subtitles";
+    await get("chat-form").submit({preventDefault(){}});
+  };
+  get("chat-auto").checked = true;
+  await ask();
+  assert.deepEqual([reads,writes,renders], [2,1,1]);
+  get("manual-line").value = "Unsaved";
+  await ask();
+  assert.equal(get("chat-proposal").hidden, false);
+  assert.equal(writes,1);
+  get("chat-discard").click();
+  get("manual-line").value = "";
+  await ask();
+  assert.equal(get("chat-auto").checked,false);
+  assert.deepEqual([reads,writes,renders], [4,2,1]);
+""")
+
+    def test_auto_combined_commit_queues_one_continuation_and_one_explicit_chain(self) -> None:
+        self.client(r"""
+Object.assign(snapshot, {runtime_state:"idle", tools:{revision:"r"}, events:[],
+  status:{artifacts:{output:"movie.mp4"}}});
+document.createElement = () => ({...node(), append(){}});
+""", r"""
+  let saves = 0, queued = 0, stages = 0;
+  const lines = {kind:"lines", before:{"1":"original"}, after:{"1":"saved"}};
+  const settings = {kind:"settings", before:{subtitle_size:48}, after:{subtitle_size:52},
+    expected:{subtitle_size:48}};
+  get("apply-btn").click = () => queued++;
+  const order = ["tts","subtitles","mix","render","qa"];
+  global.fetch = async (url, opts) => {
+    if (url.endsWith("/chat")) return {ok:true,json:async () => ({
+      stages:order, proposal:saves ? {kind:"produce", start:"tts", revision:"r"} : {kind:"combined",lines,settings}
+    })};
+    if (url.endsWith("/revise-narration")) {
+      assert.deepEqual(JSON.parse(opts.body), {before:lines.before, after:lines.after,
+        changes:settings.after, expected:settings.expected});
+      saves++;
+    }
+    if (url.endsWith("/stages")) {
+      const body = JSON.parse(opts.body);
+      assert.equal(body.stages, "produce");
+      assert.equal(body.start, "tts");
+      assert.equal(body.revision, "r");
+      stages++;
+      return {ok:true, json:async () => ({stages:order})};
+    }
+    return {ok:true,json:async () => url.endsWith("/job") ? snapshot : {job:snapshot}};
+  };
+  get("chat-auto").checked = true;
+  for (const text of ["New line and subtitles", "Rebuild from narration"]) {
+    get("chat-input").value = text;
+    await get("chat-form").submit({preventDefault(){}});
+  }
+  assert.deepEqual([saves,queued,stages],[1,1,1]);
 """)
 
     def test_follow_up_keeps_last_preview_and_can_restore_it_without_writing(self) -> None:
@@ -449,6 +589,27 @@ snapshot.subtitles = [{start:0,end:1,text:"original"}];
   assert.equal(get("seg-text").value, "draft");
 """)
 
+    def test_timeline_scale_does_not_change_clip_or_analysis_boundaries(self) -> None:
+        self.client("""
+get("timeline-scroll").clientWidth = 908;
+snapshot.video = {duration:120};
+snapshot.scenes = [{id:1,start:0,end:60},{id:2,start:60,end:120}];
+const clips = [], scenes = [];
+get("cuts-track").appendChild = el => clips.push(el);
+get("scenes-track").appendChild = el => scenes.push(el);
+""", """
+  const fullWidth = parseFloat(clips.at(-1).style.width);
+  assert.equal(fullWidth, 798);
+  assert.equal(scenes.length, 2);
+  get("timeline-more").click();
+  assert.equal(parseFloat(clips.at(-1).style.width), 1598);
+  assert.equal(scenes.at(-1).style.left, "800px");
+  get("timeline-fit").click();
+  assert.equal(parseFloat(clips.at(-1).style.width), fullWidth);
+  assert.equal(get("timeline-scroll").scrollLeft, 0);
+  assert.equal(snapshot.scenes.length, 2);
+""")
+
     def test_segment_draft_stays_with_its_owner_during_drag(self) -> None:
         self.client("""
 get("timeline-scroll").clientWidth = 970;
@@ -479,6 +640,38 @@ get("segments-track").appendChild = el => blocks.push(el);
   assert.equal(writes[2][1].text, "one modified");
   assert.equal(Number(writes[2][1].start_override), 1);
   assert.equal(snapshot.segments[1].text, "two");
+""")
+
+    def test_import_picker_preserves_preview_and_clears_stale_results_on_type_change(self) -> None:
+        self.client("""
+get("import-kind").value = "subtitles";
+global.FileReader = class {
+  readAsDataURL(){this.result = "data:text/plain;base64,dGVzdA=="; this.onload();}
+};
+""", """
+  const requests = [];
+  global.fetch = async (url, opts) => {
+    requests.push(JSON.parse(opts.body));
+    return {ok:true,json:async()=>({dry_run:true,affected_stages:["render"],warnings:[]})};
+  };
+  const input = get("import-file");
+  assert.equal(input.accept, ".srt");
+  assert.equal(get("import-run-btn").disabled, true);
+  input.files = [{name:"captions.srt"}];
+  input.change();
+  assert.equal(get("import-file-name").textContent, "captions.srt");
+  assert.equal(get("import-run-btn").disabled, false);
+  await get("import-dryrun-btn").click();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].dry_run, true);
+  assert.equal(requests[0].kind, "subtitles");
+  assert.match(get("import-result").textContent, /captions.srt/);
+  get("import-kind").value = "timeline";
+  input.files = [];
+  get("import-kind").change();
+  assert.equal(input.accept, ".xml,.fcpxml");
+  assert.equal(get("import-result").hidden, true);
+  assert.equal(get("import-run-btn").disabled, true);
 """)
 
     def test_switching_projects_discards_old_files_and_late_audio_and_export_results(self) -> None:
@@ -678,9 +871,11 @@ get("segments-track").appendChild = el => blocks.push(el);
   const display = () => get("runtime-pill").textContent;
   assert.match(display(), /5\s*\/\s*21/);
   const old = display();
-  get("lang-btn").click();
+  get("ui-language").change({target:{value:"zh-CN"}});
   assert.notEqual(display(), old);
-  get("lang-btn").click();
+  assert.equal(document.documentElement.lang, "zh-CN");
+  get("ui-language").change({target:{value:"en"}});
+  assert.equal(document.documentElement.lang, "en");
   source.send("progress", 10, {done:7});
   source.send("progress", 11, {run_id:"previous", done:7});
   source.send("progress", 12, {stage:"vlm", done:7});

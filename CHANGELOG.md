@@ -6,6 +6,28 @@
 
 ### Added
 
+- Plan long narration across batches and double-check spoken rewrites. Enable overview sampling in Studio Settings or with `--long-video-overview`.
+
+- Draft chronological long-form narration with per-line review. Combine line, subtitle and volume edits in Studio chat or rebuild from saved narration through QA.
+
+- Select grounded observations on the first pass for short scenic narration. Opt into automatic chat edits and rendering per project, with previews when manual changes are pending.
+
+- Recover rejected contextual drafts from observed details and queue a follow-up for local Ollama after successful production.
+
+- AI Create opens with a centered brief. Add footage to preview it, follow progress in the conversation and switch to the editor without losing drafts or playback position.
+
+- Add Settings and User Guide to the macOS application menu.
+
+- Add an Apple Silicon Studio test app and DMG builder with first-launch checks, model setup, system speech and offline compilation. Enter narration directly when the generated script is empty.
+
+- Studio exposes video and editing file imports in the project media panel. Localized file pickers display the filename separately and show validation results before import.
+
+- Studio adds a horizontal thumbnail strip for manual and AI picks. Drag to reorder or trim, remove a middle section and undo edits. The editing workspace separates video clips from analysis windows and adds timeline zoom.
+
+- Studio opens the library with no clips selected. Preview and select clips directly, set boundaries from playback and replace similar takes in place. Smart selection shows match counts and reasons.
+
+- Studio imports matching selection JSON, trims clips, joins with original audio only and exports source scene evidence ZIPs. Select narration or captions to open adjustments.
+
 - Studio shares a resizable sidebar between AI and Tasks. Collapse, maximize or restore sections while keeping the preview and drafts. Filter batch results in chat and confirm selections manually.
 
 - Studio follows scene keyframes during visual analysis, can pause and resume following, and recovers progress after a silent event stream.
@@ -29,6 +51,12 @@
 
 ### Changed
 
+- Studio moves the interface language to User preferences and remembers the selection in the current browser.
+
+- Studio reduces the gap at the right sidebar and uses smaller workspace panel corners.
+
+- Studio opens Settings and Tools in a dedicated workspace and keeps settings chat and Tasks in the right sidebar.
+
 - Studio moves voice profiles, cloning, design and reference comparison into the voice workspace.
 
 - Studio opens production tools in the left panel and previews clips above the library grid. AI and Tasks remain available while reviewing options or picking clips.
@@ -41,6 +69,8 @@
 - Show stage counts for the current Studio run and resume the event stream after a disconnect. Legacy workers still stream logs.
 
 ### Fixed
+
+- Studio workers now honor the desktop host’s bytecode policy so processing a video preserves the macOS app signature.
 
 - Studio displays voice cloning and voice detail errors in their respective forms.
 

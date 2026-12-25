@@ -1,14 +1,15 @@
 "use strict";
 
-window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadVideo}) {
+window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadVideo, renderNavigation}) {
   const sections = ["config", "models", "cache", "plan", "inspect"];
+  const tabs = ["preferences", ...sections];
   const modelKeys = ["vision_model", "llm_model", "tts_engine", "subtitle_model",
-    "kokoro_model", "qwen3_model", "indextts_model", "vision_workers"];
+    "kokoro_model", "qwen3_model", "indextts_model", "vision_workers", "long_video_overview"];
   const basics = ["content_language", "ui_language", "quality", "output_height", "output_fps",
     "style_preset", "subtitle_size", "tts_speed", "bgm_volume", "cache_enabled"];
-  const dialog = $("system-dialog"), panel = $("system-panel"), status = $("system-status");
+  const workspace = $("system-workspace"), panel = $("system-panel"), status = $("system-status");
   const changes = new Map();
-  let section, config, focus, version = 0, task, saving = false;
+  let section, config, focus, version = 0, task, trigger, saving = false;
   const request = (action, body = {}) => api("/api/system/" + action + "?ui_language=" + state.lang,
     {method: "POST", body});
   function node(tag, text, cls) {
@@ -61,7 +62,7 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
       return fieldName(key) + "   " + previous + " → " + (value ?? tr("sys_restore"));
     });
     if (saving || !window.confirm([tr(init ? "sys_confirm_init" : "sys_confirm"), config.path, ...diff].join("\n"))) return;
-    dialog.inert = saving = true;
+    workspace.inert = saving = true;
     try {
       config = await request("save", {init, changes: Object.fromEntries(changes), revision: config.revision, confirm: "save"});
       changes.clear();
@@ -73,7 +74,7 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
       await show(section, focus);
       status.textContent = tr("sys_saved");
     } catch (err) { status.textContent = err.message; }
-    finally { dialog.inert = saving = false; }
+    finally { workspace.inert = saving = false; }
   }
   function split() {
     const side = node("div", null, "sys-side"), body = node("div", null, "sys-body");
@@ -100,6 +101,7 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
       body.replaceChildren(node("h3", fieldName(key)), node("code", key));
       body.append(node("p", tr("sys_effective") + " · " + String(value || (value === "" ? tr("sys_auto") : value)) +
         "  (" + tr("sys_" + owner) + ")"));
+      if (key === "long_video_overview") body.append(node("p", tr("sys_overview_help")));
       const draft = changes.has(key) ? changes.get(key) : value;
       const options = typeof value === "boolean" ? ["true", "false"] : choices;
       const fieldInput = options.length ? node("select") : input("sys_value");
@@ -244,7 +246,7 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
       results.replaceChildren();
       let count = 0;
       for (const item of selected) {
-        if (generation !== version || !dialog.open) return;
+        if (generation !== version || workspace.hidden) return;
         status.textContent = tr("sys_loading") + " " + (++count) + "/" + selected.length;
         const row = node("details");
         row.open = selected.length === 1;
@@ -318,12 +320,17 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
     draw();
   }
   async function show(next, direction = "") {
-    if (!sections.includes(next)) return;
+    if (!tabs.includes(next)) return;
     section = next;
     const active = ++version;
-    status.textContent = tr("sys_loading");
-    panel.replaceChildren();
+    const preferences = section === "preferences";
+    $("user-preferences").hidden = !preferences;
+    panel.hidden = preferences;
+    $("system-foot").hidden = preferences;
     for (const tab of $("system-tabs").children) tab.setAttribute("aria-pressed", String(tab.dataset.section === section));
+    status.textContent = preferences ? "" : tr("sys_loading");
+    panel.replaceChildren();
+    if (preferences) return;
     try {
       if (["config", "models"].includes(section) && (!config || !changes.size)) {
         const snapshot = await request("config");
@@ -339,17 +346,24 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
       if (section === "inspect") inspect(data.commands, direction);
     } catch (err) { if (active === version) status.textContent = err.message; }
   }
-  function open(name = "config", direction = "") {
+  function open(name, direction = "") {
+    if (workspace.hidden) trigger = document.activeElement;
+    workspace.hidden = false;
+    $("studio").dataset.settings = "open";
+    $("system-open").setAttribute("aria-pressed","true");
+    renderNavigation();
     $("system-tabs").replaceChildren();
-    for (const section of sections) {
-      const tab = button(tr("tool_" + section), () => show(section));
+    for (const section of tabs) {
+      const tab = button(tr(section === "preferences" ? "user_preferences" : "tool_" + section), () => show(section));
       tab.dataset.section = section;
       $("system-tabs").append(tab);
     }
     $("system-message").placeholder = $("system-message").ariaLabel = tr("sys_prompt");
-    dialog.showModal();
     markDrafts();
-    show(name, direction);
+    if (name || !section || section === "plan") show(name || section || "preferences", direction);
+    else for (const tab of $("system-tabs").children) {
+      tab.setAttribute("aria-pressed", String(tab.dataset.section === section));
+    }
   }
   $("system-chat").onsubmit = async event => {
     event.preventDefault();
@@ -359,18 +373,30 @@ window.bindSystemTools = function ({$, tr, state, api, loadJob, current, uploadV
     field.disabled = true;
     status.textContent = tr("chat_thinking");
     try {
-      const proposal = await request("chat", {section, focus: focus || "", message});
+      const proposal = await request("chat", {section: section === "preferences" ? "config" : section, focus: section === "preferences" ? "" : focus || "", message});
       if (generation !== version) return;
       field.value = "";
       await show(proposal.section, proposal.direction);
     } catch (err) { if (generation === version) status.textContent = err.message; }
     finally { field.disabled = false; }
   };
-  $("system-open").onclick = () => open();
-  $("system-close").onclick = () => dialog.close();
-  dialog.oncancel = event => { if (saving) event.preventDefault(); };
-  dialog.onclose = () => { version++; panel.replaceChildren(); };
+  function close(restore = false) {
+    if (workspace.hidden !== false) return;
+    workspace.hidden = true;
+    $("studio").dataset.settings = "";
+    $("system-open").setAttribute("aria-pressed","false");
+    renderNavigation();
+    if (restore) (trigger?.getClientRects().length ? trigger : $("system-open")).focus();
+  }
+  $("system-open").onclick = () => workspace.hidden ? open() : close(true);
+  $("system-close").onclick = () => close(true);
+  $("system-message").onkeydown = event => {
+    if (!event.isComposing && event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      $("system-chat").requestSubmit();
+    }
+  };
   $("system-reset").onclick = () => { changes.clear(); markDrafts(); show(section, focus); };
   $("system-save").onclick = () => save(false);
-  return {sections, open};
+  return {sections, open, close, localize() { if (!workspace.hidden) open(section); }};
 };

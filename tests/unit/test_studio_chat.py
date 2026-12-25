@@ -34,6 +34,40 @@ class StudioChatTest(unittest.TestCase):
         code, _, raw = self._req("POST", self.path + "chat", body={"message": message, **kwargs}, token=self.token)
         return code, json.loads(raw)
 
+    def test_chat_uses_the_server_bound_ollama_model(self):
+        from reachreel.pipeline.context import load_settings
+
+        config = self.work_root / "studio.toml"
+        config.write_text('llm_model = "qwen3.5:9b"\nollama_url = "http://127.0.0.1:11435"\n', encoding="utf-8")
+        self.state.config_path = config
+        with patch("reachreel.pipeline.studio_chat_service.load_settings", load_settings), patch(
+            "reachreel.engines.vlm.OllamaClient"
+        ) as client:
+            client.return_value.chat.return_value = json.dumps({"reply": "Ready.", "lines": [], "settings": {}})
+            code, result = self.ask()
+            self.assertEqual(code, 200, result)
+            self.assertEqual(client.call_args.args, ("http://127.0.0.1:11435", "qwen3.5:9b"))
+            self.assertTrue(client.call_args.kwargs["direct_answer"])
+            client.return_value.chat.assert_called_once()
+
+    def test_truncated_chat_retries_without_writing_or_losing_history(self):
+        before = self.script.read_bytes()
+        self.model.side_effect = ["{", json.dumps({"reply": "Ready.", "lines": [], "settings": {}})]
+        code, result = self.ask(history=["user: First turn"])
+        self.assertEqual(code, 200, result)
+        self.assertEqual(self.model.call_count, 2)
+        first, retry = self.model.call_args_list
+        self.assertEqual(first.args, retry.args)
+        self.assertGreater(retry.kwargs["max_tokens"], first.kwargs["max_tokens"])
+        self.assertEqual(self.script.read_bytes(), before)
+
+    def test_incomplete_response_is_retried_once_without_committing(self):
+        before = self.script.read_bytes()
+        self.model.side_effect = ['{"reply":"Incomplete"}', '[]']
+        self.assertEqual(self.ask()[0], 400)
+        self.assertEqual(self.model.call_count, 2)
+        self.assertEqual(self.script.read_bytes(), before)
+
     def test_conversation_previews_only_and_commits_once(self):
         original = self.script.read_bytes()
         self.model.return_value = json.dumps({
@@ -99,6 +133,75 @@ class StudioChatTest(unittest.TestCase):
         self.assertFalse((self.workdir / ".history").exists())
         self.model.return_value = json.dumps({"action": "tasks", "reply": "", "lines": [], "settings": {}})
         self.assertEqual(self.ask("Show failed jobs")[1]["action"], "tasks")
+
+    def test_inconsistent_production_needs_a_fresh_valid_suggestion(self):
+        original = self.script.read_bytes()
+        invalid = {"action": "produce", "direction": "tts", "reply": "", "settings": {},
+                   "lines": [{"id": 2, "text": "Unconfirmed."}]}
+        fixed = {"action": "edit", "reply": "", "settings": {"subtitle_size": 56},
+                 "lines": [{"id": 2, "text": "Approved."}]}
+        self.model.side_effect = [json.dumps(x) for x in (invalid, fixed, invalid, invalid)]
+        code, result = self.ask("Update the ending and captions then render")
+        self.assertEqual(code, 200, result)
+        self.assertEqual(result["proposal"]["lines"]["after"], {"2": "Approved."})
+        self.assertEqual(self.ask()[0], 400)
+        self.assertEqual(self.script.read_bytes(), original)
+
+    def test_combined_chat_revision_refines_saves_and_undoes_both_parts(self):
+        manifest = self.workdir / "manifest.json"
+        original = read_json(self.script)
+        self.model.return_value = json.dumps({
+            "action": "edit", "reply": "", "lines": [{"id": 2, "text": "Good night."}],
+            "settings": {"subtitle_size": 61, "ambient_volume": 0.18},
+        })
+        code, result = self.ask("Change the ending, increase subtitle size and lower the background")
+        self.assertEqual(code, 200, result)
+        plan = result["proposal"]
+        self.assertEqual(plan["kind"], "combined")
+        self.assertIn("tts", result["stages"])
+        self.assertIn("mix", result["stages"])
+        self.assertIn("render", result["stages"])
+        self.model.return_value = json.dumps({
+            "action": "edit", "reply": "", "lines": [], "settings": {"subtitle_size": 64},
+        })
+        code, refined = self.ask("Increase by three", draft=plan)
+        self.assertEqual(code, 200, refined)
+        combined = refined["proposal"]
+        self.assertEqual(combined["lines"], plan["lines"])
+        controls = combined["settings"]
+        self.assertEqual(controls["after"], {"subtitle_size": 64, "ambient_volume": 0.18})
+        body = {"before": combined["lines"]["before"], "after": combined["lines"]["after"],
+                "changes": controls["after"], "expected": controls["expected"]}
+        path = self.path + "revise-narration"
+        stale = {**body, "expected": {**controls["expected"], "subtitle_size": 193}}
+        self.assertEqual(self._req("POST", path, body=stale, token=self.token)[0], 400)
+        self.assertEqual(read_json(self.script), original)
+        code, _, raw = self._req("POST", path, body=body, token=self.token)
+        self.assertEqual(code, 200, raw[:200])
+        self.assertEqual(read_json(self.script)["segments"][1]["text"], "Good night.")
+        self.assertEqual(read_json(manifest)["settings_snapshot"]["subtitle_size"], 64)
+        self.state.runtime.call("reel.job.undo", {"workdir": str(self.workdir)})
+        self.assertEqual(read_json(self.script), original)
+        for field, prior in controls["before"].items():
+            self.assertEqual(read_json(manifest)["settings_snapshot"][field], prior)
+
+    def test_combined_write_failure_restores_script_without_a_history_entry(self):
+        from reachreel.pipeline.studio_chat_service import revise_narration
+
+        original = read_json(self.script)
+        manifest = self.workdir / "manifest.json"
+        saved = read_json(manifest)
+        expected = saved.get("settings_snapshot", {}).get("subtitle_size")
+        def fail_manifest(path, data):
+            if path == manifest:
+                raise OSError("simulated disk failure")
+            atomic_write_json(path, data)
+        with patch("reachreel.pipeline.orchestrator.atomic_write_json", side_effect=fail_manifest), self.assertRaises(OSError):
+            revise_narration(str(self.workdir), {"2": "Hello ending."}, {"2": "New ending."},
+                                 changes={"subtitle_size": 54}, expected={"subtitle_size": expected})
+        self.assertEqual(read_json(self.script), original)
+        self.assertEqual(read_json(manifest), saved)
+        self.assertFalse(list((self.workdir / ".history").glob("*.json")))
 
     def test_multiple_lines_require_matching_originals_and_support_undo(self):
         script = read_json(self.script)

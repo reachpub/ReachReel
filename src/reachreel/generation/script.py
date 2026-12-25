@@ -1036,9 +1036,69 @@ def _verify_fact_pairs(
             if row.get("supported") is True and type(index := row.get("id")) is int and 1 <= index <= len(ordered)}
 
 
+def _observed_prefix(value: str, language: str, boundary: re.Pattern[str]) -> str:
+    """Drop a trailing inference only at a clear clause boundary."""
+    prefix = boundary.split(value, maxsplit=1)[0].strip()
+    return _clean_text(prefix, language)
+
+
+def _review_story_wording(
+    client: OllamaClient, segments: list[NarrationSegment], evidence: dict[int, set[str]],
+    sources: dict[int, str], language: str,
+) -> list[NarrationSegment]:
+    """Review each contextual rewrite against its single selected observation twice."""
+    protected, states = load_prompt(language, "story_guard").splitlines()
+    guard = re.compile(protected, re.IGNORECASE)
+    posture = re.compile(states, re.IGNORECASE)
+    quantities = re.compile(r"[+\u2212-]?\d+(?:[.,]\d+)?(?:\s*[A-Za-z%°\u03a9\u00b5]+)?")
+    boundary = re.compile(load_prompt(language, "story_inference").strip(), re.IGNORECASE)
+
+    def numbers(value: str) -> list[str]:
+        # Accept decimal commas in captions, but never reinterpret thousands separators.
+        return quantities.findall(re.sub(r"(?<=\d),(?=\d{1,2}(?!\d))", ".", value))
+
+    rows = {}
+    for index, facts in evidence.items():
+        segment = segments[index - 1]
+        fact = sources.get(segment.id)
+        if not fact or not any(_observed_prefix(raw, language, boundary) == fact for raw in facts):
+            continue
+        spoken = segment.text
+        # Never substitute a new claim requiring a timed witness.
+        if asserts_cut(spoken) or any(check(spoken) for check, _ in SUPPORT_EVIDENCE):
+            continue
+        if boundary.search(spoken) or numbers(spoken) != numbers(fact):
+            continue
+        if guard.findall(spoken.casefold()) != guard.findall(fact.casefold()):
+            continue
+        # A shorter sentence can omit incidental poses, but cannot add a new one.
+        if set(posture.findall(spoken.casefold())) - set(posture.findall(fact.casefold())):
+            continue
+        rows[str(index)] = {"fact": fact, "spoken": spoken}
+    if not rows:
+        return []
+    try:
+        raw = client.chat([
+            {"role": "system", "content": load_prompt(language, "story_review")},
+            {"role": "user", "content": json.dumps(rows, ensure_ascii=False)},
+        ], temperature=0, max_tokens=800, response_schema={
+            "type": "object", "properties": {i: {"type": "boolean"} for i in rows},
+            "required": list(rows), "additionalProperties": False,
+        })
+        verdict = json.loads(raw)
+        if not isinstance(verdict, dict):
+            return []
+    except (ValueError, OllamaError, RecursionError):
+        return []
+    pairs = {int(i): (row["spoken"], row["fact"]) for i, row in rows.items() if verdict.get(i) is True}
+    verified = _verify_fact_pairs(client, set(pairs.values()), language, instruction="script.paraphrase_check")
+    return [segments[i - 1] for i, pair in pairs.items() if pair in verified]
+
+
 def _grounded_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene],
     brief: str, language: str, *, contextual: bool = False, stage: str = "draft_review",
+    story_sources: dict[int, str] | None = None,
 ) -> list[NarrationSegment]:
     evidence: dict[int, set[str]] = {}
     action_facts: dict[int, set[str]] = {}
@@ -1076,6 +1136,8 @@ def _grounded_segments(
         payload.append({"id": index, "text": segment.text, "scene_facts": sources, "confirmed_actions": actions})
     if not payload:
         return []
+    if contextual and story_sources is not None:
+        return _review_story_wording(client, segments, evidence, story_sources, language)
     grounding = "script.context_grounding" if contextual else "script.grounding_instruction"
     prompt = text(language, grounding, brief=brief) + json.dumps(
         payload, ensure_ascii=False,
@@ -1421,6 +1483,38 @@ def _rewrite_segments(
     return revised or None
 
 
+def _recover_editorial(
+    client: OllamaClient, catalog: dict[str, NarrationSegment], scenes: dict[int, Scene],
+    plan: NarrationPlan, brief: str, language: str, reason: str,
+) -> list[NarrationSegment]:
+    """Let the writer select exact, eligible observations without introducing new claims."""
+    options = {key: item for key, item in catalog.items() if not item.action_evidence}
+    if not options:
+        return []
+    # Bound the second pass even on long projects, sampling across the full timeline.
+    keys = list(options)
+    if len(keys) > 64:
+        keys = [keys[round(i * (len(keys) - 1) / 63)] for i in range(64)]
+    schema = {"type": "object", "additionalProperties": False, "required": ["pick"],
+              "properties": {"pick": {"type": "string", "enum": [*keys, "skip"]}}}
+    payload = {"reason": reason, "focus": plan.focus, "brief": brief, "budget": plan.target_chars,
+               "observations": {key: options[key].text for key in keys}}
+    try:
+        raw = client.chat([
+            {"role": "system", "content": load_prompt(language, "recover_script")},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+        ], temperature=0, max_tokens=512, retries=1, response_schema=schema)
+        data = json.loads(raw)
+    except (OllamaError, ValueError, RecursionError):
+        LOG.warning("Narration recovery unavailable")
+        return []
+    if not isinstance(data, dict) or set(data) != {"pick"} or data["pick"] not in keys:
+        LOG.warning("Narration recovery found no eligible selection")
+        return []
+    selected = [replace(options[data["pick"]], id=1)]
+    return _observation_segments(selected, scenes, stage="recovery_review")
+
+
 def generate_script(
     scenes: list[Scene],
     *,
@@ -1557,6 +1651,20 @@ def generate_script(
                      segments=min_segments)
     output_format = text(content_language, "script.output_format.contextual" if plan.contextual
                          else "script.output_format.literal")
+    # Bind short, single-line automatic drafts to actual IDs before generation.
+    # Keep free writing available for explicit direction and longer stories.
+    draft_options = {}
+    short_observation = plan.strategy == "observe" and target_chars <= cps * 8
+    short_explanation = plan.strategy in {"describe_action", "inform"} and duration <= 20
+    if ((short_observation or short_explanation) and min_segments == 1 and 0 < len(catalog) <= 64
+            and not brief.strip() and not custom_style and style_preset == "oral"):
+        key = {"describe_action": "action", "inform": "inform", "observe": "observation"}[plan.strategy]
+        output_format = text(content_language, f"script.output_format.{key}")
+        draft_options["response_schema"] = {
+            "type": "array", "maxItems": 1,
+            "items": {"type": "object", "required": ["evidence_id"], "additionalProperties": False,
+                      "properties": {"evidence_id": {"type": "string", "enum": list(catalog)}}},
+        }
     prompt = load_prompt(content_language, "script").format(
         context=context, profile=profile_block, editorial=editorial,
         evidence_rule=_evidence_rule(profile, content_language), table=table,
@@ -1564,8 +1672,8 @@ def generate_script(
         style=resolved_style, style_guidance=style_guidance, output_format=output_format,
     )
 
-    def finish(segments: list[NarrationSegment]) -> list[NarrationSegment]:
-        if segments and not plan.contextual and not brief.strip():
+    def finish(segments: list[NarrationSegment], *, expand_actions: bool = True) -> list[NarrationSegment]:
+        if expand_actions and segments and not plan.contextual and not brief.strip():
             missing, replacements = _short_action_lines(segments, draft_scenes, content_language)
             for original, complete in replacements:
                 revised = fit([complete if segment is original else segment for segment in segments])
@@ -1579,6 +1687,59 @@ def generate_script(
         LOG.info("Narration complete: %d segments, %d characters (target %d)",
                  len(parts), sum(len(segment.text) for segment in parts), target_chars)
         return parts
+
+    if duration >= 60 and profile is not None:
+        from .story import plan_story, polish_story
+
+        # Never let rejected wording restore a speculative tail from the vision model.
+        story_catalog = catalog
+        if plan.contextual:
+            boundary = re.compile(load_prompt(content_language, "story_inference").strip(), re.IGNORECASE)
+            story_catalog = {
+                key: segment if segment.action_evidence else replace(
+                    segment, text=_observed_prefix(segment.text, content_language, boundary),
+                )
+                for key, segment in catalog.items()
+            }
+        story = plan_story(
+            client, story_catalog, by_id, language=content_language, brief=brief, focus=plan.focus,
+            style=resolved_style + "\n" + style_guidance + "\n" + editorial,
+            duration=duration, budget=target_chars, suggested=min_segments,
+        )
+        if story is not None:
+            originals = [replace(story_catalog[line.evidence_id], id=i) for i, line in enumerate(story, 1)]
+            valid = _observation_segments(originals, by_id, stage="story_evidence")
+            # Keep verified timing for action witnesses. Check each original paraphrase
+            # independently so one unsupported phrase cannot discard the whole story.
+            alternate = {}
+            editable = [s for s in valid if not s.action_evidence]
+            if duration >= 180 and oral_polish and plan.contextual and len(editable) >= 5:
+                copied = sum(not story[s.id - 1].spoken or
+                             _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
+                if copied * 2 >= len(editable):
+                    alternate = polish_story(client, content_language, brief, editable)
+                    LOG.info("Requested whole-story wording for %d copied observations", copied)
+            rewritten = []
+            for original in valid:
+                wording = alternate.get(original.id, story[original.id - 1].spoken)
+                if not wording or original.action_evidence or not oral_polish:
+                    continue
+                wording = _clean_text(wording, content_language)
+                candidate = replace(original, text=wording)
+                if wording != original.text and len(wording) <= 500 and fit([candidate]):
+                    rewritten.append(candidate)
+            accepted = _grounded_segments(client, rewritten, by_id, brief, content_language,
+                                          contextual=plan.contextual, stage="story_review",
+                                          story_sources={s.id: s.text for s in valid})
+            LOG.info("Narration story verified %d of %d paraphrases", len(accepted), len(rewritten))
+            revised = {s.id: s for s in accepted}
+            selected = [revised.get(s.id, s) for s in valid]
+            fitted = fit(selected, one_per_scene=True, stage="story_fit")
+            exact = fit(valid, one_per_scene=True)
+            if len(exact) > len(fitted):
+                fitted = exact
+            LOG.info("Narration story retained %d of %d selected beats", len(fitted), len(story))
+            return finish(fitted, expand_actions=False)
 
     fallback = None
     verified_fallback = []
@@ -1598,7 +1759,7 @@ def generate_script(
             [{"role": "user", "content": prompt}],
             temperature=temperature,
             max_tokens=max(1200, target_chars * 3),
-            retries=1 if verified_fallback else 3,
+            retries=1 if verified_fallback else 3, **draft_options,
         )
     except OllamaError:
         if not verified_fallback:
@@ -1764,6 +1925,11 @@ def generate_script(
                   else "review_rejected")
         LOG.warning("Narration stage=fallback reason=%s", reason)
         if plan.contextual:
+            recovered = fit(_recover_editorial(client, catalog, by_id, plan, brief, content_language, reason),
+                            one_per_scene=True, stage="recovery_fit")
+            if recovered:
+                LOG.info("Narration stage=recovery result=selected_observations count=%d", len(recovered))
+                return finish(recovered)
             LOG.info("Leaving the footage without narration because no editorial draft passed review")
             return finish([])
         if fallback is None:

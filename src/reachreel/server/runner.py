@@ -39,6 +39,7 @@ STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
 
 STAGE_CAPABILITIES: dict[str, str] = {
     "cuts": "reel.internal.studio_cuts",
+    "scene_evidence": "reel.job.evidence",
     "cut_evidence": "reel.internal.studio_cuts",
     "cut_apply": "reel.internal.studio_cuts",
     "post": "reel.delivery.prepare_post",
@@ -397,7 +398,9 @@ class JobRunner:
     def _build_stage_command(self, item: _QueuedRun, stage: str) -> list[str]:
         if stage not in STAGE_CAPABILITIES:
             raise ValueError(f"Unsupported stage for studio execution: {stage}")
-        return [sys.executable, "-m", "reachreel.capabilities.worker"]
+        # The desktop host uses -B to keep the signed bundle read-only across runs.
+        flags = ["-B"] if sys.dont_write_bytecode else []
+        return [sys.executable, *flags, "-m", "reachreel.capabilities.worker"]
 
     def _build_stage_request(self, item: _QueuedRun, stage: str) -> dict[str, Any]:
         capability_id = STAGE_CAPABILITIES.get(stage)
@@ -410,7 +413,7 @@ class JobRunner:
             inputs["workdir"] = str(item.workdir)
         if stage in {"catalog_scan", "catalog_prepare"}:
             inputs = {**item.catalog_inputs, "workdir": str(item.workdir)}
-        elif item.config_path is not None and stage != "licenses":
+        elif item.config_path is not None and stage not in {"licenses", "scene_evidence"}:
             inputs["config_path"] = str(item.config_path)
         if stage == "subtitles":
             inputs["subtitle_timing"] = "segments" if item.asr_engine == "none" else "speech"

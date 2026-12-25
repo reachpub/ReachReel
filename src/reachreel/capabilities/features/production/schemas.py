@@ -33,6 +33,7 @@ class PrepareVideoInput(ReachReelInput):
     content_language: Literal["zh", "en"] | None = None
     review_script: bool = False
     analysis_only: bool = False
+    no_bgm: bool = Field(default=False, strict=True)
     batch_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     voice_profile: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
     video_context: str | None = Field(default=None, max_length=500)

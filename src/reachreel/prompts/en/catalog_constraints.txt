@@ -23,6 +23,7 @@
     "nine",
     "ten"
   ],
+  "edit_only": "\\b(?:no narration|without narration|without voiceover|no voiceover|original audio only|only original audio)\\b",
   "rescan": "rescan|re-scan|analyze again|scan again|content analysis|analy[sz]e (the |this )?(folder|footage)",
   "review": "review (the )?(script|narration)|review first",
   "basic": "quick scan|technical scan"

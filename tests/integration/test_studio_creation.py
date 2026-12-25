@@ -78,7 +78,7 @@ class StudioCreationTest(unittest.TestCase):
             response = conn.getresponse()
             raw = response.read()
             self.assertIn(response.status, (expected,) if expected else (200, 201, 202), raw[:500])
-            return raw if path.endswith((".mp4", ".jpg", "/video")) else json.loads(raw)
+            return raw if path.endswith((".mp4", ".jpg", "/video", "/source-video", ".zip")) else json.loads(raw)
         finally:
             conn.close()
 
@@ -113,6 +113,15 @@ class StudioCreationTest(unittest.TestCase):
         job = self.request("POST", "/api/jobs?filename=Test.mp4&analysis=1", self.video.read_bytes())["job_id"]
         path = "/api/jobs/" + job
         detail = self.wait_for_run(path, job)
+        scene = detail["evidence_scenes"][0]["id"]
+        self.request("POST", path + "/tools", json.dumps({
+            "action": "scene_evidence", "scene": scene, "revision": detail["tools"]["revision"],
+        }))
+        detail = self.wait_for_run(path, job)
+        self.assertIn(scene, detail["tools"]["evidence"])
+        bundle = self.request("GET", path + f"/preview/scene-{scene}.zip")
+        self.assertTrue(bundle.startswith(b"PK"))
+        self.request("GET", path + "/preview/scene-9999.zip", expected=404)
         for action in ("script", "tts", "subtitles", "mix", "render", "qa", "post", "licenses", "cuts"):
             with self.subTest(action=action):
                 body = {"action": action, "revision": detail["tools"]["revision"], "timing": "segments"}
@@ -212,6 +221,29 @@ Pipeline._suggest_cuts = suggest
         self.assertAlmostEqual(manifest["source_sequence"]["duration_sec"], 12, places=1)
         self.assertTrue(self.request("GET", "/api/jobs/" + job + "/preview/final.mp4"))
         self.assertEqual(self.request("GET", path)["jobs"][0]["status"], "done")
+
+        body.update(edit_only=True, trims=[{"index": 1, "start": 1.0, "end": 3.0}])
+        body["confirmation"] = self.request("POST", path + "/plan", json.dumps(body))["confirmation"]
+        job, = self.request("POST", path + "/produce", json.dumps(body))["jobs"]
+        detail = self.wait_for_run("/api/jobs/" + job, job)
+        self.assertTrue(detail["edit_only"])
+        self.assertFalse(detail["has_final"])
+        self.assertTrue(self.request("GET", detail["source_url"]))
+        self.assertAlmostEqual(detail["video"]["duration"], 8, places=1)
+        self.assertTrue(self.request("GET", path)["jobs"][0]["edit_only"])
+
+        body.update(selection=[0, 0], trims=[
+            {"index": 0, "position": 0, "start": 4, "end": 6},
+            {"index": 0, "position": 1, "start": 0, "end": 1},
+        ])
+        body["confirmation"] = self.request("POST", path + "/plan", json.dumps(body))["confirmation"]
+        job, = self.request("POST", path + "/produce", json.dumps(body))["jobs"]
+        detail = self.wait_for_run("/api/jobs/" + job, job)
+        self.assertAlmostEqual(detail["video"]["duration"], 3, places=1)
+        manifest = json.loads((self.state.work_root / job / "manifest.json").read_text())
+        self.assertEqual([(c["start_sec"], c["end_sec"]) for c in manifest["source_sequence"]["clips"]],
+                         [(4, 6), (0, 1)])
+        self.assertEqual(self.request("GET", path)["jobs"][0]["trims"], body["trims"])
 
     def test_batch_analysis_then_selective_production_and_review(self):
         group = "b" * 32

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import secrets
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -15,21 +14,15 @@ from ..domain.cuts import parse_ranges, parse_timestamp
 from ..domain.models import load_narration_segments
 from ..i18n import t
 from .context import (
-    MANIFEST_SCHEMA_VERSION,
     ContextError,
-    read_manifest_for_update,
     resolve_workdir_context,
-    saved_job_settings,
     workdir_write_lock,
 )
 from .diagnostics import _read_dict_json, workdir_status
 from .job_settings import (
-    EDITABLE_SETTING_NAMES,
-    EDITABLE_SETTINGS,
     editable_changes,
-    previous_mix_loudness,
+    prepare_settings_patch,
     studio_overrides,
-    validate_setting,
 )
 from .orchestrator import Pipeline
 from .production_service import subtitle_engine
@@ -40,39 +33,9 @@ def update_settings(
     workdir: Path, changes: Mapping[str, Any], *, expected: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Apply a strict settings patch and invalidate the affected stage inputs."""
-    if not changes or not changes.keys() <= EDITABLE_SETTING_NAMES:
-        raise ValueError(t("studio_settings.unsupported"))
-    updated = {key: validate_setting(key, value) for key, value in changes.items()}
-    configured = studio_overrides()
-    for key in updated.keys() & configured.keys():
-        if updated[key] != configured[key]:
-            raise ValueError(t("studio_settings.configured", field=key))
     with workdir_write_lock(workdir):
-        path = workdir / "manifest.json"
-        manifest = read_manifest_for_update(workdir, initialize=True)
-        assert manifest is not None
-        if expected is not None:
-            current = saved_job_settings(manifest)
-            if expected.keys() != updated.keys() or any(current.get(k) != v for k, v in expected.items()):
-                raise ValueError(t("studio_settings.changed"))
-        snapshot = manifest.setdefault("settings_snapshot", {})
-        render = manifest.get("render_settings", {})
-        inputs = manifest.setdefault("artifact_inputs", {})
-        stages = {EDITABLE_SETTINGS[key][1] for key in updated}
-        if not all(isinstance(item, dict) for item in (snapshot, render, inputs)) or any(
-            not isinstance(inputs.get(stage, {}), dict) for stage in stages
-        ):
-            raise ValueError(t("studio_settings.invalid_manifest"))
-        if "loudness" in updated and "mix_loudness" not in manifest and (workdir / "mix.wav").is_file():
-            manifest["mix_loudness"] = previous_mix_loudness(manifest)
-        snapshot.update(updated)
-        # Legacy readers prefer render_settings over a partial snapshot.
-        if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
-            render.update({key: value for key, value in updated.items() if key in render})
-        revision = secrets.token_hex(6)
-        for stage in stages:
-            inputs.setdefault(stage, {})["studio_settings_rev"] = revision
-        atomic_write_json(path, manifest)
+        manifest, updated = prepare_settings_patch(workdir, changes, expected=expected)
+        atomic_write_json(workdir / "manifest.json", manifest)
     return {"ok": True, "updated": updated}
 
 

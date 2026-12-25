@@ -14,6 +14,7 @@ vision_model = "qwen3-vl:8b-instruct"
 llm_model = "qwen3:30b-instruct"
 vision_workers = 2
 vision_frames_per_shot = 3
+long_video_overview = false
 vision_max_width = 768
 vision_frame_dedup = 4.0
 cut_completion = "auto"

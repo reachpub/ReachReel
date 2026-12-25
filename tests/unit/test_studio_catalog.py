@@ -66,12 +66,33 @@ class StudioCatalogTest(unittest.TestCase):
             self.assertGreaterEqual(code, 400, raw)
         return json.loads(raw)
 
+    def test_browse_index_without_automatic_selection(self):
+        body = {"controls": {}, "selection": [], "include_items": True}
+        result = self.post(self.url + "/plan", body)
+        self.assertEqual(len(result["items"]), 3)
+        self.assertEqual(result["selection"], [])
+        self.assertEqual(result["groups"], [])
+        self.assertNotIn("ranking", result)
+        self.post(self.url + "/plan", {**body, "selection": [0]}, False)
+        self.post(self.url + "/produce", {**body, "confirmation": result["confirmation"]}, False)
+        self.enqueue.assert_not_called()
+
+    def test_selection_reasons_explain_dedup_and_limits(self):
+        result = self.post(self.url + "/plan", {"controls": {"dedup": True}})
+        self.assertEqual(result["ranking"]["reasons"], {"0": ["group"], "1": ["distinct"]})
+        limited = self.post(self.url + "/plan", {"controls": {"dedup": True, "limit": 1}})
+        self.assertEqual(limited["ranking"]["matches"], 2)
+        self.assertEqual(limited["ranking"]["reasons"], {"0": ["group", "ranked"]})
+
     def test_auto_join_and_manual_override_use_the_same_ranked_index(self):
         controls = {"mode": "auto", "theme": "waves", "quality": "pick", "no_people": True}
         result = self.state.runtime.call("reel.internal.catalog_plan", {
             "workdir": str(self.wd), "controls": controls, "include_items": True,
         })
         self.assertEqual(result["groups"], [[0, 1]])
+        self.assertEqual(result["ranking"]["matches"], 2)
+        self.assertIn("group", result["ranking"]["reasons"]["0"])
+        self.assertIn("theme", result["ranking"]["reasons"]["1"])
         self.assertEqual(len(result["items"]), 3)
         self.assertNotIn(str(self.work_root), json.dumps(result))
         body = {"revision": result["revision"], "selection": [2, 0], "controls": {"mode": "join", "review": True}}
@@ -85,6 +106,40 @@ class StudioCatalogTest(unittest.TestCase):
         self.post(self.url + "/produce", body)
         self.assertEqual(self.enqueue.call_args.args[2], ["catalog_prepare", "vlm", "script"])
         self.assertEqual(self.enqueue.call_args.kwargs["catalog_inputs"]["selection"], [2, 0])
+
+    def test_split_ranges_preserve_order_and_bind_to_groups(self):
+        revision = self.post(self.url + "/plan", {"controls": {}})["revision"]
+        ranges = [{"index": 0, "position": 0, "start": 2, "end": 4},
+                  {"index": 0, "position": 2, "start": 0, "end": 1}]
+        body = {"revision": revision, "controls": {"mode": "join"}, "selection": [0, 1, 0], "trims": ranges}
+        plan = self.post(self.url + "/plan", body)
+        self.assertEqual(plan["clip_durations"], [2, 4, 1])
+        self.assertEqual(plan["group_positions"], [[0, 1, 2]])
+        for change in (ranges[:1], [{**ranges[0], "position": 1}, ranges[1]],
+                       [ranges[0], {**ranges[1], "end": 3}], [{**ranges[0], "position": 2}, ranges[1]]):
+            self.post(self.url + "/plan", {**body, "trims": change}, False)
+        self.post(self.url + "/produce", {**body, "confirmation": plan["confirmation"],
+                                           "trims": [{**ranges[0], "start": 3}, ranges[1]]}, False)
+        body["controls"] = {"mode": "separate"}
+        body["confirmation"] = self.post(self.url + "/plan", body)["confirmation"]
+        self.post(self.url + "/produce", body)
+        inputs = [call.kwargs["catalog_inputs"]["trims"] for call in self.enqueue.call_args_list]
+        self.assertEqual(inputs, [[ranges[0]], [], [{**ranges[1], "position": 0}]])
+
+    def test_trimmed_compilation_requires_fresh_confirmation(self):
+        revision = self.post(self.url + "/plan", {"controls": {}})["revision"]
+        body = {"controls": {"mode": "join"}, "selection": [1, 0], "revision": revision, "edit_only": True,
+                "trims": [{"index": 1, "start": 0.25, "end": 0.75}]}
+        proposal = self.post(self.url + "/plan", body)
+        self.assertEqual(proposal["durations"], {"1": 0.5, "0": 4})
+        body["confirmation"] = proposal["confirmation"]
+        for change in ({"edit_only": False}, {"trims": []}, {"trims": [{"index": 1, "start": 0, "end": 5}]},
+                       {"trims": [{"index": 2, "start": 0, "end": 1}]}, {"controls": {"mode": "separate"}}):
+            self.post(self.url + "/produce", {**body, **change}, False)
+        self.enqueue.assert_not_called()
+        self.post(self.url + "/produce", body)
+        self.assertEqual(self.enqueue.call_args.args[2], ["catalog_prepare"])
+        self.assertEqual(self.enqueue.call_args.kwargs["catalog_inputs"]["trims"], body["trims"])
 
     def test_changed_index_source_and_symbolic_links_are_rejected(self):
         proposal = self.post(self.url + "/plan", {"controls": {}})
@@ -126,6 +181,13 @@ class StudioCatalogTest(unittest.TestCase):
             for changes in ({"path": "/tmp"}, {"limit": -1}, {"action": "delete"}, {"dedup": 1}):
                 model.return_value = json.dumps({**proposal, **changes})
                 self.post("/api/catalogs/chat", request, False)
+            model.return_value = json.dumps({**proposal, "action": "produce", "mode": "join"})
+            result = self.post("/api/catalogs/chat", {**request, "message": "Join these without narration"})
+            self.assertEqual(result["action"], "edit_only")
+            self.assertEqual(result["controls"], {**controls, "mode": "join"})
+            result = self.post("/api/catalogs/chat", {**request, "message": "\u5408\u6210\u4e00\u6761\uff0c\u4e0d\u8981\u65c1\u767d"})
+            self.assertEqual(result["action"], "edit_only")
+            self.enqueue.assert_not_called()
             model.reset_mock()
             self.settings.ollama_url = "https://remote.invalid"
             with self.assertRaises(ModuleError):

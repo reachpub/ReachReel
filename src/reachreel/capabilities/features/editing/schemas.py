@@ -107,6 +107,8 @@ class ReviseNarrationInput(ReachReelInput):
     workdir: str = Field(min_length=1)
     before: dict[str, str] = Field(min_length=1, max_length=20)
     after: dict[str, str] = Field(min_length=1, max_length=20)
+    changes: dict[str, Any] | None = None
+    expected: dict[str, Any] | None = None
 
 
 class EditingOutput(ReachReelOutput):

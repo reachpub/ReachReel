@@ -55,6 +55,43 @@ class StudioToolsTest(unittest.TestCase):
                 if action == "licenses":
                     self.assertEqual(request["inputs"], {"workdir": str(self.workdir)})
 
+    def test_production_chain_is_scoped_and_revision_bound(self):
+        proposal = {"action": "produce", "direction": "tts", "lines": [], "settings": {}, "reply": ""}
+        with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=json.dumps(proposal)) as model:
+            message = {"message": "Redo narration through final QA"}
+            self.request(self.url + "/chat", message, False)
+            self.queue.assert_not_called()
+            atomic_write_json(self.workdir / "profile.json", {"status": "unavailable"})
+            answer = self.request(self.url + "/chat", message)
+            self.queue.assert_not_called()
+            self.assertEqual(answer["stages"], ["tts", "subtitles", "mix", "render", "qa"])
+            model.return_value = json.dumps({**proposal, "direction": "tts, subtitles,mix,render,qa"})
+            self.assertEqual(self.request(self.url + "/chat", message), answer)
+            for bad in ("tts,render,qa", "render,mix,qa", "tts,delete,qa"):
+                model.return_value = json.dumps({**proposal, "direction": bad})
+                self.request(self.url + "/chat", message, False)
+            self.queue.assert_not_called()
+            request = {"stages": "produce", "start": "tts", "revision": answer["proposal"]["revision"]}
+            self.request(self.url + "/stages", request)
+            self.assertEqual(self.queue.call_args.args[2], answer["stages"])
+            self.assertEqual(self.queue.call_args.kwargs["resume_revision"], request["revision"])
+            for invalid in ({"start": "script"}, {"start": "vlm"}, {"start": "post"},
+                            {"no_qa": True}, {"revision": "obsolete"}, {"start": ["tts"]}):
+                self.request(self.url + "/stages", {**request, **invalid}, False)
+            self.assertEqual(self.queue.call_count, 1)
+            model.return_value = json.dumps({**proposal, "direction": "delete"})
+            self.request(self.url + "/chat", {"message": "Bad task"}, False)
+
+    def test_scene_evidence_uses_the_fixed_delivery_capability(self):
+        revision = self.request(self.url)["tools"]["revision"]
+        body = {"action": "scene_evidence", "revision": revision, "scene": 1}
+        self.request(self.url + "/tools", body)
+        self.assertEqual(self.queue.call_args.args[2], ["scene_evidence"])
+        self.assertEqual(self.queue.call_args.kwargs["tool_inputs"], {"mode": "scene", "scene": 1})
+        for invalid in ({"scene": 0}, {"scene": True}, {"scene": None}, {"output_path": "../file"}):
+            self.request(self.url + "/tools", {**body, **invalid}, False)
+        self.assertEqual(self.queue.call_count, 1)
+
     def test_youtube_chat_and_render_mode_require_explicit_tool_confirmation(self):
         proposal = {"reply": "", "lines": [], "settings": {}, "action": "youtube", "direction": "en,ja"}
         with patch("reachreel.engines.vlm.OllamaClient.chat", return_value=json.dumps(proposal)) as model:

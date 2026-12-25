@@ -4,7 +4,7 @@
 window.bindStudioRail = function ({$, tr, onExpand}) {
   const grip = $("rail-grip");
   const preference = "reachreel.rail.width";
-  let preferred;
+  let preferred, dragOrigin;
   try { preferred = Number(localStorage.getItem(preference)); } catch {}
   const maximum = () => Math.max(312, Math.min(660, Math.floor(window.innerWidth * 0.46)));
   function resize(width) {
@@ -21,12 +21,18 @@ window.bindStudioRail = function ({$, tr, onExpand}) {
   }
   grip.onpointerdown = event => {
     if (event.button !== 0) return;
+    dragOrigin = {x: event.clientX, width: Number(grip.getAttribute("aria-valuenow"))};
     grip.setPointerCapture(event.pointerId);
   };
   grip.onpointermove = event => {
-    if (grip.hasPointerCapture(event.pointerId)) resize($("guided").getBoundingClientRect().right - event.clientX - 4);
+    if (dragOrigin && grip.hasPointerCapture(event.pointerId)) {
+      resize(dragOrigin.width + dragOrigin.x - event.clientX);
+    }
   };
-  grip.onlostpointercapture = save;
+  grip.onlostpointercapture = () => {
+    dragOrigin = null;
+    save();
+  };
   grip.ondblclick = () => { preferred = 0; resize(); save(); };
   grip.onkeydown = event => {
     const width = Number(grip.getAttribute("aria-valuenow"));
@@ -48,7 +54,15 @@ window.bindStudioRail = function ({$, tr, onExpand}) {
     if (["ai", "tasks", "split"].includes(saved?.mode)) mode = saved.mode;
     if (Number.isFinite(saved?.ratio)) ratio = Math.min(80, Math.max(20, saved.ratio));
   } catch {}
+  // The creation conversation must stay visible even if Pro last maximized Tasks.
+  let workspace = "pro";
+  const layouts = {
+    conversation: {mode:"ai", ratio:54},
+    ai: {mode:"ai", ratio:54},
+    pro: {mode, ratio},
+  };
   function persist() {
+    if (workspace !== "pro") return;
     try { localStorage.setItem(storageKey, JSON.stringify({mode, ratio})); } catch {}
   }
   function localize() {
@@ -62,9 +76,10 @@ window.bindStudioRail = function ({$, tr, onExpand}) {
   }
   function layout(next, notify = true) {
     const wasHidden = tasks.hidden;
-    mode = rail.dataset.mode = next;
+    mode = rail.dataset.mode = workspace === "conversation" && next === "tasks" ? "split" : next;
     rail.style.setProperty("--ai-height", ratio + "%");
     tasks.hidden = mode === "ai";
+    $("focus-tasks").setAttribute?.("aria-expanded", String(!tasks.hidden));
     aiTitle.setAttribute("aria-expanded", String(mode !== "tasks"));
     taskTitle.setAttribute("aria-expanded", String(!tasks.hidden));
     split.setAttribute("aria-valuemin", "0");
@@ -109,6 +124,13 @@ window.bindStudioRail = function ({$, tr, onExpand}) {
   layout(mode, false);
   return {
     localize,
+    setWorkspace(next) {
+      if (workspace === next) return;
+      layouts[workspace] = {mode, ratio};
+      workspace = next;
+      ratio = layouts[next].ratio;
+      layout(layouts[next].mode);
+    },
     showTasks() { if (tasks.hidden) choose("split"); },
     collapseTasks() { choose("ai"); },
   };

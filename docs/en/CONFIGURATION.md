@@ -151,6 +151,7 @@ On `make` and other commands that offer it, `--language` sets the interface and 
 | `llm_model` | `qwen3:30b-instruct` | Script-writing model; `qwen3.5:9b` and `qwen3:8b` are alternatives | `--llm-model` |
 | `vision_workers` | `2` | How many shots are analyzed at the same time; higher is faster but uses more memory | `--vision-workers` |
 | `vision_frames_per_shot` | `3` | How many pictures are looked at per shot | `--vision-frames` |
+| `long_video_overview` | `false` | For videos of at least ten minutes with a non-travel style, sample up to three images per window for narration. Disable for detailed action timing, tracking or cut evidence. | `--long-video-overview` |
 | `cut_completion` | `"auto"` | Completion criterion for a verified cut. Set `blade_clear` or `piece_separated` with `--cut-completion` on `analyze` or `make` to specify the check explicitly. | `--cut-completion` |
 | `vision_max_width` | `768` | Long-edge pixel size of extracted frames; smaller is faster and uses less memory | — |
 | `vision_frame_dedup` | `4.0` | Pictures whose 16x16 grayscale difference from the previous kept one is below this are dropped before the model call; `0` sends every picture | `--vision-dedup` |

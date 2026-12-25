@@ -55,6 +55,10 @@ class _CatalogModule:
                 if intent.action != "ask":
                     controls.update(service.explicit_choices(values["message"]))
                 action = intent.action
+                if action != "ask" and service.wants_edit_only(values["message"]):
+                    action = "edit_only"
+                if action == "edit_only":
+                    controls = {**values["controls"], "mode": "join", "review": False}
                 if action == "scan" and values["indexed"] and not service.wants_rescan(values["message"]):
                     action = "pick"
                     controls["basic"] = values["controls"]["basic"]

@@ -45,8 +45,8 @@
         <option value="none">ASR: Timeline</option>
       </select>
       <button id="apply-btn" class="btn primary" data-i18n="btn_apply">Apply &amp; Render</button>
+      <button id="desktop-setup" class="btn ghost compact" data-i18n="desktop_setup" hidden></button>
       <button id="guide-open" class="btn ghost compact" data-i18n="guide_open" aria-haspopup="dialog"></button>
-      <button id="lang-btn" class="btn ghost compact">EN</button>
     </div>
   </header>
 
@@ -54,7 +54,12 @@
     <nav id="workspaces">
       <button id="new-btn" type="button" aria-pressed="true">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 9 5 3-5 3Z"/></svg>
-        <span data-i18n="nav_single"></span>
+        <span class="regular-label" data-i18n="nav_single"></span>
+        <span class="focus-only" data-i18n="focus_new"></span>
+      </button>
+      <button id="focus-more" class="focus-only" type="button" aria-expanded="false" aria-controls="quick-batch catalog-open voice-hub doctor-open">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+        <span data-i18n="focus_more"></span>
       </button>
       <button id="quick-batch" type="button" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18"/></svg>
@@ -68,11 +73,15 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
         <span data-i18n="nav_projects"></span>
       </button>
+      <button id="focus-tasks" class="focus-only" type="button" aria-controls="task-panel" aria-expanded="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 6 2 2 4-5M12 6h9M3 16l2 2 4-5M12 16h9"/></svg>
+        <span data-i18n="tasks_nav"></span>
+      </button>
       <button id="voice-hub" type="button" aria-controls="voice-workspace" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/></svg>
         <span data-i18n="nav_voices"></span>
       </button>
-      <button id="system-open" type="button" aria-haspopup="dialog">
+      <button id="system-open" type="button" aria-controls="system-workspace" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h4m4 0h10M3 12h11m4 0h3M3 18h4m4 0h10"/><circle cx="9" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="9" cy="18" r="2"/></svg>
         <span data-i18n="sys_nav"></span>
       </button>
@@ -107,10 +116,14 @@
           <option value="any" data-i18n="cat_all"></option><option value="horizontal" data-i18n="cat_h"></option>
           <option value="vertical" data-i18n="cat_v"></option>
         </select></label>
-        <label><span data-i18n="cat_limit"></span><input id="cat-limit" type="number" min="0" max="500" value="0"></label>
         <label><input id="cat-dedup" type="checkbox" checked><span data-i18n="cat_dedup"></span></label>
         <details id="cat-more">
-          <summary data-i18n="fine_heading"></summary>
+          <summary data-i18n="cat_more_filters"></summary>
+          <label><span data-i18n="cat_limit"></span>
+            <input id="cat-limit" type="number" min="1" max="500" step="1" aria-describedby="cat-limit-help">
+          </label>
+          <small id="cat-limit-help" role="status"></small>
+
           <label><span data-i18n="cat_sem"></span><select class="select" id="cat-quality">
             <option value="all" data-i18n="cat_all"></option><option value="pick" data-i18n="cat_pick"></option>
             <option value="keep" data-i18n="cat_keep"></option>
@@ -122,7 +135,7 @@
           <label><input id="cat-no_people" type="checkbox"><span data-i18n="cat_people"></span></label>
         </details>
         <button id="cat-pick" class="btn" disabled data-i18n="cat_select"></button>
-        <small class="muted" data-i18n="cat_filter_hint"></small>
+        <small id="cat-filter-hint" class="muted" data-i18n="cat_filter_hint" hidden></small>
       </aside>
       <section class="panel cat-board">
         <div class="cat-row">
@@ -141,16 +154,51 @@
             <button class="btn compact" id="cat-close" data-i18n="dialog_close"></button>
           </div>
           <video id="cat-video" controls playsinline></video>
+          <div class="cat-row" id="cat-edit-actions">
+            <button id="cat-select-clip" class="btn compact" type="button"></button>
+            <button id="cat-cut" class="btn compact" type="button" aria-pressed="false" data-i18n="cat_cut"></button>
+            <button id="cat-set-start" class="btn compact" type="button" data-i18n="cat_set_start"></button>
+            <button id="cat-set-end" class="btn compact" type="button" data-i18n="cat_set_end"></button>
+          </div>
+          <p id="cat-cut-hint" data-i18n="cat_cut_hint" hidden></p>
+          <form id="cat-trim" class="cat-row">
+            <label><span data-i18n="cat_in"></span><input id="cat-in" type="number" step="any" required></label>
+            <label><span data-i18n="cat_out"></span><input id="cat-out" type="number" step="any" required></label>
+            <button type="submit" class="btn compact" data-i18n="cat_trim"></button>
+            <button id="cat-remove-range" type="submit" class="btn compact" data-i18n="cat_remove_range" hidden></button>
+            <button id="cat-cancel-cut" type="button" class="btn compact" data-i18n="cat_cancel_cut" hidden></button>
+            <button id="cat-reset-trim" type="button" class="btn compact" data-i18n="cat_reset_trim"></button>
+          </form>
         </section>
         <div id="cat-grid"></div>
         <div id="cat-jobs" hidden></div>
         <section id="cat-arrange" hidden>
-          <h3 data-i18n="cat_order"></h3>
-          <div id="cat-order"></div>
+          <div class="cat-row">
+            <h3 id="cat-order-summary" aria-live="polite"></h3>
+            <button id="cat-undo" class="btn compact" type="button" data-i18n="cat_undo" disabled></button>
+            <input id="cat-selection" type="file" accept=".json,application/json" hidden>
+            <button id="cat-import" class="btn compact" data-i18n="cat_import"></button>
+          </div>
+          <div id="cat-order" role="group" aria-labelledby="cat-order-summary"></div>
+          <p id="cat-explanation" role="status"></p>
           <div id="cat-groups"></div>
         </section>
       </section>
     </div>
+    <section id="setup-page" class="panel" hidden aria-labelledby="setup-title">
+      <div class="setup-body">
+        <h1 id="setup-title" data-i18n="setup_title"></h1>
+        <p data-i18n="setup_intro"></p>
+        <div id="setup-checks"></div>
+        <p id="setup-status" role="status"></p>
+        <div class="setup-actions">
+          <button id="setup-retry" class="btn" data-i18n="setup_retry"></button>
+          <button id="setup-library" class="btn" data-i18n="setup_library"></button>
+          <button id="setup-close" class="btn" data-i18n="setup_close"></button>
+          <button id="setup-start" class="btn primary" disabled data-i18n="setup_start"></button>
+        </div>
+      </div>
+    </section>
     <div id="desk" data-layout="auto" data-panel="library">
       <div id="file-area" class="file-area panel">
         <nav id="file-tabs" class="mode-bar">
@@ -160,6 +208,10 @@
         </nav>
         <aside id="library" aria-labelledby="show-library">
 
+          <div id="project-imports" hidden>
+            <button type="button" class="btn" id="import-media" data-i18n="import_media"></button>
+            <button type="button" class="btn" id="import-edits" data-i18n="import_edits" aria-controls="tab-mix"></button>
+          </div>
           <fieldset id="library-fields">
             <input type="file" id="video-file" hidden />
             <input type="file" id="folder-files" webkitdirectory multiple hidden />
@@ -262,8 +314,12 @@
               <div class="field">
                 <span data-i18n="seg_audio_override">Custom Segment Audio Override</span>
                 <div id="seg-override-status" class="muted small mono">None (using TTS)</div>
+                <div class="file-picker">
+                    <input id="seg-audio-file" type="file" hidden accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus" />
+                    <button type="button" id="seg-audio-file-pick" class="btn" aria-describedby="seg-audio-file-name" data-i18n="pick_file"></button>
+                    <span id="seg-audio-file-name" role="status"></span>
+                  </div>
                 <div class="inline-group">
-                  <input id="seg-audio-file" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg,.opus" />
                   <button id="seg-upload-audio-btn" class="btn ghost compact" data-i18n="btn_upload">Upload</button>
                   <button id="seg-clear-audio-btn" class="btn ghost compact" data-i18n="btn_clear">Clear</button>
                 </div>
@@ -362,29 +418,28 @@
               </div>
 
               <div class="divider"></div>
-              <h4 data-i18n="import_heading">Import Artifact / NLE Timeline</h4>
-              <div class="field-grid">
-                <label class="field">
-                  <span data-i18n="import_kind">Import Type</span>
-                  <select id="import-kind" class="select">
-                    <option value="timeline">NLE XML / FCPXML</option>
-                    <option value="subtitles">Subtitles (.srt)</option>
-                    <option value="script">Script (script.json / .md)</option>
-                    <option value="narration">Full Narration Audio</option>
-                    <option value="bgm">Replacement BGM</option>
-                    <option value="cuts">Cuts (cuts.json)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span data-i18n="import_file">Select File</span>
-                  <input id="import-file" type="file" />
-                </label>
+              <h4 id="import-heading" data-i18n="import_heading"></h4>
+              <label class="field">
+                <span data-i18n="import_kind"></span>
+                <select id="import-kind" class="select">
+                  <option value="timeline" data-i18n="edit_file_timeline"></option>
+                  <option value="subtitles" data-i18n="edit_file_subtitles"></option>
+                  <option value="script" data-i18n="edit_file_script"></option>
+                  <option value="narration" data-i18n="edit_file_narration"></option>
+                  <option value="bgm" data-i18n="edit_file_bgm"></option>
+                  <option value="cuts" data-i18n="edit_file_cuts"></option>
+                </select>
+              </label>
+              <div class="file-picker">
+                <input id="import-file" type="file" hidden />
+                <button type="button" id="import-file-pick" class="btn" aria-describedby="import-file-name" data-i18n="pick_file"></button>
+                <span id="import-file-name" role="status"></span>
               </div>
               <div class="form-actions">
-                <button id="import-dryrun-btn" class="btn ghost compact" data-i18n="btn_dry_run">Dry Run</button>
-                <button id="import-run-btn" class="btn primary compact" data-i18n="btn_import">Import</button>
+                <button id="import-dryrun-btn" class="btn compact" data-i18n="btn_dry_run" disabled></button>
+                <button id="import-run-btn" class="btn primary compact" data-i18n="btn_import" disabled></button>
               </div>
-              <pre id="import-result" class="console-box hidden"></pre>
+              <div id="import-result" role="status" hidden></div>
 
               <div class="divider"></div>
               <h4 data-i18n="export_heading">Export to External NLE</h4>
@@ -435,6 +490,10 @@
             <p id="tool-hint"></p>
             <p id="tool-needs"></p>
             <div id="tool-inputs">
+              <label id="tool-scene-row" hidden>
+                <span data-i18n="tool_scene_label"></span>
+                <select id="tool-scene" class="select"></select>
+              </label>
               <label id="tool-refresh-row"><input type="checkbox" id="tool-refresh"><span data-i18n="tool_refresh"></span></label>
               <label id="tool-brief-row"><span data-i18n="tool_brief"></span><textarea rows="3" maxlength="500" id="tool-brief"></textarea></label>
               <div class="voice-grid" id="tool-speech">
@@ -512,6 +571,7 @@
             <figcaption id="analysis-wait" data-i18n="analysis_wait"></figcaption>
           </figure>
           <video id="project-video" playsinline controls preload="metadata" hidden></video>
+          <button type="button" class="subtitle-overlay" id="project-caption" hidden></button>
           <p id="monitor-error" role="status" hidden data-i18n="preview_unavailable"></p>
         </div>
         <div id="analysis-controls" class="monitor-caption" hidden>
@@ -521,12 +581,14 @@
         </div>
         <div class="monitor-caption">
           <span id="preview-name"></span><span id="preview-meta"></span>
+          <button type="button" id="focus-script" class="btn compact focus-only" aria-controls="storyboard" aria-expanded="false" data-i18n="story_heading" hidden></button>
           <button id="change-file" class="btn" data-i18n="replace" hidden></button>
         </div>
       </section>
       <section id="storyboard" class="panel" aria-labelledby="story-heading">
         <div class="panel-heading">
           <h2 id="story-heading" data-i18n="story_heading"></h2>
+          <button id="story-captions" class="btn compact" data-i18n="tab_subtitles" hidden></button>
           <div class="guide-actions">
             <span id="story-ask"><button class="btn compact" id="ask-line" hidden data-i18n="ask_line"></button></span>
             <button class="btn compact" id="tune-voice" data-i18n="tune_voice" hidden></button>
@@ -546,7 +608,7 @@
           </div>
           <div class="player-viewport">
             <video id="video-player" playsinline preload="metadata"></video>
-            <div id="subtitle-overlay" class="subtitle-overlay style-outline"></div>
+            <button type="button" id="subtitle-overlay" class="subtitle-overlay style-outline" hidden></button>
             <div id="player-empty" class="player-empty hidden" data-i18n="player_empty">No video available yet. Run render or switch to Source Video.</div>
           </div>
           <div class="transport-bar">
@@ -577,6 +639,12 @@
             <div class="timeline-title" data-i18n="timeline_title">Timeline</div>
             <div class="timeline-actions">
               <span id="timeline-ask"></span>
+              <div class="timeline-zoom">
+                <button id="timeline-fit" class="btn compact" data-i18n="timeline_fit"></button>
+                <button id="timeline-less" class="btn compact" data-i18n="timeline_less"></button>
+                <button id="timeline-more" class="btn compact" data-i18n="timeline_more"></button>
+              </div>
+              <button id="timeline-captions" class="btn compact" data-i18n="tab_subtitles" hidden></button>
               <button id="split-cut-btn" class="btn ghost compact" data-i18n="btn_split_cut">Split at Playhead</button>
               <button id="delete-cut-btn" class="btn ghost compact" data-i18n="btn_delete_cut" disabled>Delete Clip</button>
               <button id="reset-cuts-btn" class="btn ghost compact" data-i18n="btn_reset_cuts">Reset Cuts</button>
@@ -666,7 +734,11 @@
           <label><span data-i18n="profile_name"></span>
             <input id="profile-name" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="my-voice" />
           </label>
-          <input type="file" id="voice-file" required accept="audio/*" />
+          <div class="file-picker">
+            <input id="voice-file" type="file" hidden accept="audio/*" />
+            <button type="button" id="voice-file-pick" class="btn" aria-describedby="voice-file-name" data-i18n="pick_file"></button>
+            <span id="voice-file-name" role="status"></span>
+          </div>
           <audio id="voice-preview" controls hidden></audio>
           <div class="voice-grid">
             <label><span data-i18n="voice_engine"></span>
@@ -695,14 +767,41 @@
         <audio id="voice-compare-audio" controls preload="none"></audio>
       </section>
     </div>
+    <section id="system-workspace" class="panel" hidden aria-labelledby="system-title">
+      <header class="panel-heading">
+        <h2 id="system-title" data-i18n="sys_title"></h2>
+        <button id="system-close" class="btn compact" data-i18n="dialog_close"></button>
+      </header>
+      <nav id="system-tabs"></nav>
+      <div id="user-preferences" hidden>
+        <label for="ui-language" data-i18n="user_system_language"></label>
+        <select id="ui-language" class="select" aria-describedby="ui-language-help">
+          <option value="zh-CN">简体中文</option>
+          <option value="en">English</option>
+        </select>
+        <p id="ui-language-help" data-i18n="user_system_language_help"></p>
+      </div>
+      <div id="system-panel"></div>
+      <footer id="system-foot">
+          <button id="system-reset" class="btn" data-i18n="sys_discard" hidden></button>
+        <button id="system-save" class="btn primary" data-i18n="sys_review" hidden></button>
+      </footer>
+    </section>
     <div id="rail-grip" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="right-rail"></div>
     <aside id="right-rail">
       <section class="panel" id="ai-dock">
         <div class="panel-heading">
-          <button type="button" id="assistant-heading" aria-expanded="true" aria-controls="assistant-pane catalog-ai"><span class="fold" aria-hidden="true">›</span><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 1Q19 5 15 6Q19 7 19 11Q20 7 23 6Q20 5 19 1Z"/></svg><span data-i18n="chat_title"></span></button>
+          <button type="button" id="assistant-heading" aria-expanded="true" aria-controls="assistant-pane catalog-ai settings-ai"><span class="fold" aria-hidden="true">›</span><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M10 3Q10 12 2 13Q10 14 10 22Q11 14 19 13Q11 12 10 3ZM19 1Q19 5 15 6Q19 7 19 11Q20 7 23 6Q20 5 19 1Z"/></svg><span data-i18n="chat_title"></span></button>
           <button id="chat-clear" type="button" class="btn ghost" data-i18n="chat_clear"></button>
           <button type="button" id="ai-size" class="rail-size"></button>
         </div>
+        <section id="settings-ai" class="panel">
+          <p role="status" id="system-status"></p>
+          <form id="system-chat">
+            <textarea id="system-message" rows="2" required maxlength="1000"></textarea>
+            <button class="btn primary" data-i18n="chat_send"></button>
+          </form>
+        </section>
         <section id="assistant-pane" class="panel" aria-labelledby="assistant-heading">
           <section id="import-pane" class="controls-pane" aria-labelledby="setup-heading">
             <div id="import-scroll">
@@ -773,11 +872,21 @@
             <form id="import-form">
               <fieldset id="import-fields">
                 <textarea id="video-brief" maxlength="500" rows="2" aria-labelledby="setup-heading"></textarea>
+                <button id="focus-add" type="button" class="btn ghost focus-only" aria-controls="focus-media" aria-expanded="false"><span aria-hidden="true">＋</span><span data-i18n="focus_add"></span></button>
+                <button id="focus-options" type="button" class="btn ghost focus-only" aria-expanded="false" aria-controls="brief-options" data-i18n="focus_options"></button>
+                <button id="focus-pick" type="button" class="btn primary focus-only" data-i18n="choose"></button>
                 <button type="button" id="analyze-btn" class="btn" hidden disabled></button>
                 <button id="generate-btn" class="btn primary" disabled data-i18n="make_video"></button>
+                <div id="focus-media" class="focus-only" hidden>
+                  <button type="button" class="btn" id="focus-single" data-i18n="choose"></button>
+                  <button type="button" class="btn" id="focus-many" data-i18n="choose_many"></button>
+                  <button type="button" class="btn" id="focus-folder" data-i18n="choose_folder"></button>
+                  <button type="button" class="btn" id="focus-catalog" data-i18n="cat_nav"></button>
+                </div>
               </fieldset>
             </form>
           </section>
+          <p id="saved-brief" hidden></p>
           <div id="project-pane">
             <div class="status-copy">
                 <h2 id="project-title" aria-live="polite"></h2>
@@ -790,13 +899,24 @@
                   <pre id="project-error"></pre>
                 </details>
             </div>
+            <form id="manual-narration" hidden>
+              <label for="manual-line" data-i18n="manual_line"></label>
+              <textarea id="manual-line" rows="3" maxlength="500" required></textarea>
+              <div class="guide-actions">
+                <button type="button" class="btn" id="manual-cancel" data-i18n="btn_cancel"></button>
+                <button type="submit" class="btn primary" id="manual-save" data-i18n="manual_save"></button>
+              </div>
+              <p id="manual-error" role="status"></p>
+            </form>
             <div class="guide-actions">
+              <button class="btn" id="manual-open" data-i18n="manual_open" hidden></button>
               <button class="btn" id="import-empty" data-i18n="task_import" hidden></button>
               <button class="btn" id="rewrite-empty" data-i18n="task_rewrite" hidden></button>
               <button class="btn" id="recover-task" data-i18n="task_recover" hidden></button>
               <button id="cancel-btn" class="btn danger hidden" data-i18n="btn_cancel">Cancel</button>
               <button class="btn" id="report-btn" data-i18n="check_report" hidden></button>
               <button class="btn" id="locate-btn" data-i18n="show_output" hidden></button>
+              <a class="btn primary" id="download-edit" hidden download="compilation.mp4" data-i18n="cat_download_edit"></a>
               <a class="btn primary" id="download-video" data-i18n="save_copy" hidden></a>
               <button class="btn primary" id="continue-btn" data-i18n="continue_job" hidden></button>
             </div>
@@ -805,7 +925,6 @@
 
             <div id="chat-scroll">
               <p id="chat-pending" data-i18n="chat_pending" hidden></p>
-              <p id="saved-brief" hidden></p>
               <p id="chat-hint" data-i18n="chat_hint"></p>
               <div id="chat-history" role="log" aria-live="polite"></div>
               <div id="chat-proposal" hidden>
@@ -829,6 +948,10 @@
                 <button class="btn" data-i18n="tool_prompt_post"></button>
               </div>
             </div>
+            <label class="chat-auto-option" id="chat-auto-option" hidden>
+              <input type="checkbox" id="chat-auto" autocomplete="off" />
+              <span data-i18n="chat_auto"></span>
+            </label>
             <form id="chat-form">
               <textarea rows="2" required maxlength="1000" id="chat-input"></textarea>
               <button class="btn primary" id="chat-send" data-i18n="chat_send"></button>
@@ -845,7 +968,8 @@
               <option value="auto" data-i18n="cat_auto"></option>
               <option value="join" data-i18n="cat_join"></option>
             </select></label>
-            <details id="cat-direction">
+            <label id="cat-edit-row" hidden><input id="cat-edit-only" type="checkbox"><span data-i18n="cat_edit_only"></span></label>
+          <details id="cat-direction">
               <summary data-i18n="cat_brief"></summary>
               <textarea id="cat-brief" rows="2" maxlength="500"></textarea>
               <select id="cat-voice" class="select"></select>
@@ -915,24 +1039,7 @@
     <div id="doctor-list"></div>
     <button class="btn" id="doctor-retry" data-i18n="doctor_retry"></button>
   </dialog>
-  <dialog id="system-dialog" class="guide-card utility-dialog" aria-labelledby="system-title">
-    <header class="panel-heading">
-      <h2 id="system-title" data-i18n="sys_title"></h2>
-      <button id="system-close" class="btn compact" data-i18n="dialog_close"></button>
-    </header>
-    <form id="system-chat">
-      <strong data-i18n="chat_title"></strong>
-      <input type="text" id="system-message" required maxlength="1000" autocomplete="off">
-      <button class="btn primary" data-i18n="chat_send"></button>
-    </form>
-    <nav id="system-tabs"></nav>
-    <div id="system-panel"></div>
-    <footer id="system-foot">
-      <p role="status" id="system-status"></p>
-      <button id="system-reset" class="btn" data-i18n="sys_discard" hidden></button>
-      <button id="system-save" class="btn primary" data-i18n="sys_review" hidden></button>
-    </footer>
-  </dialog>
+
 
   <div id="toast" class="toast hidden"></div>
   <script src="/static/catalog.js"></script>
@@ -940,6 +1047,7 @@
   <script src="/static/tools.js"></script>
   <script src="/static/rail.js"></script>
   <script src="/static/tasks.js"></script>
+  <script src="/static/desktop.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>

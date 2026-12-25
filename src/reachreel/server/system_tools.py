@@ -16,6 +16,7 @@ from ..pipeline.production_service import configured_video_language
 from ..pipeline.studio_system_service import (
     cache_inventory,
     configuration,
+    local_endpoint,
     ollama_models,
     save_configuration,
 )
@@ -104,6 +105,27 @@ def system_request(state: Any, action: str, body: dict, language: str) -> dict:
             raise ValueError(t("studio_create.sys_invalid"))
         run(["/usr/bin/open", "-t", target.absolute()], timeout=10)
         return {"opened": True}
+    if action == "setup" and not body and state.desktop:
+        local_endpoint(state.config_path)
+        config = configuration(state.config_path)
+        fields = {field["key"]: field for field in config["fields"]}
+        values = {key: field["value"] for key, field in fields.items()}
+        report = state.call_capability("reel.diagnostics.doctor", {})
+        checks = {entry["id"]: entry for entry in report["checks"]}
+        online = checks["ollama"]["ok"]
+        names = {model["name"] for model in ollama_models(state.config_path)["models"]} if online else set()
+        models = [
+            {"key": key, "name": values[key], "ready": values[key] in names or values[key] + ":latest" in names}
+            for key in ("vision_model", "llm_model")
+        ]
+        return {
+            "online": online, "models": models,
+            "can_use_light": not any(fields[key]["locked"] for key in ("vision_model", "llm_model")),
+            "engine": values["tts_engine"], "revision": config["revision"],
+            "can_use_system_voice": not (values["voice_profile"] or values["voice"] or fields["tts_engine"]["locked"]),
+            "missing": [entry["label"] for key, entry in checks.items()
+                        if entry["required"] and not entry["ok"] and key != "ollama" and not key.startswith("model.")],
+        }
     if action == "models" and not body:
         return ollama_models(state.config_path)
     if action.startswith("download"):

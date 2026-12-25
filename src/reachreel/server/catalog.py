@@ -37,6 +37,13 @@ def _jobs(state: Any, wd: Path, meta: dict) -> list[dict]:
             groups = meta.get("groups", [])
             if i < len(groups):
                 status.update(selection=groups[i], revision=meta.get("revision"))
+                ranges = meta.get("group_trims", [])
+                if i < len(ranges):
+                    status["trims"] = ranges[i]
+            if status["ready"] and status["status"] == "done":
+                imported = read_json(target / "manifest.json", {}).get("studio_import", {})
+                status["edit_only"] = (isinstance(imported, dict) and imported.get("edit_only") is True
+                                       and imported.get("collection") == wd.name.removeprefix(".catalog-"))
             jobs.append(status)
     return jobs
 
@@ -73,19 +80,32 @@ def _produce(state: Any, wd: Path, meta: dict, plan: dict, body: dict) -> dict:
     batch = secrets.token_hex(16)
     jobs: list[str] = []
     stages = [stage for stage in STAGE_ORDER if stage not in {"probe", "profile"}]
-    if body["controls"].get("review"):
+    if body.get("edit_only"):
+        stages = []
+    elif body["controls"].get("review"):
         stages = review_stages(stages)
-    for group in plan["groups"]:
+    group_trims = []
+    for group, positions in zip(plan["groups"], plan["group_positions"], strict=True):
+        slots = {position: local for local, position in enumerate(positions)}
+        ranges = []
+        for trim in body.get("trims", []):
+            position = trim.get("position")
+            if position is None and trim["index"] in group:
+                ranges.append(trim)
+            elif position in slots:
+                ranges.append({**trim, "position": slots[position]})
+        group_trims.append(ranges)
         with state.importing_job() as project:
             state.runner.enqueue(
                 project.name, project, ["catalog_prepare", *stages], config_path=state.config_path,
                 catalog_inputs={"collection": wd.name.removeprefix(".catalog-"), "revision": plan["revision"],
                                 "selection": group, "controls": body["controls"], "batch_id": batch,
-                                "voice_profile": body.get("voice_profile")},
+                                "voice_profile": body.get("voice_profile"), "edit_only": body.get("edit_only", False),
+                                "trims": ranges},
             )
             jobs.append(project.name)
         atomic_write_json(wd / "collection.json", {
-            **meta, "jobs": jobs, "groups": plan["groups"], "revision": plan["revision"],
+            **meta, "jobs": jobs, "groups": plan["groups"], "group_trims": group_trims, "revision": plan["revision"],
         })
     return {"ok": True, "jobs": jobs, "batch": batch}
 
@@ -150,19 +170,21 @@ def post_catalog(state: Any, path: str, body: dict) -> dict:
         if not isinstance(body.get("controls"), dict):
             raise TypeError(t("studio_create.cat_stale"))
         if match[2] not in {"plan", "produce"} or set(body) - {
-            "revision", "selection", "controls", "include_items", "confirmation", "voice_profile",
+            "revision", "selection", "controls", "include_items", "confirmation", "voice_profile", "trims", "edit_only",
         }:
             raise ValueError(t("studio_create.cat_stale"))
         voice = body.get("voice_profile")
         if voice is not None and (not isinstance(voice, str) or not re.fullmatch("[a-z0-9][a-z0-9_-]{0,47}", voice)):
             raise ValueError(t("studio_create.voice_invalid"))
         selection = body.get("selection")
-        if selection is not None and (not isinstance(selection, list) or any(type(n) is not int for n in selection)
-                                      or not body.get("revision")):
-            raise ValueError(t("studio_create.cat_stale"))
-        args = {key: body[key] for key in ("controls", "selection", "revision", "include_items") if key in body}
+        if selection is not None:
+            browsing = match[2] == "plan" and body.get("include_items") is True and selection == []
+            if (not isinstance(selection, list) or any(type(n) is not int for n in selection)
+                    or not (body.get("revision") or browsing)):
+                raise ValueError(t("studio_create.cat_stale"))
+        args = {key: body[key] for key in ("controls", "selection", "revision", "include_items", "trims", "edit_only") if key in body}
         plan = state.call_capability("reel.internal.catalog_plan", {**args, "workdir": str(wd)})
-        confirmed = [match[1], plan["revision"], plan["selection"], plan["groups"], body["controls"], voice]
+        confirmed = [match[1], plan["revision"], plan["selection"], plan["groups"], body["controls"], voice, body.get("trims", []), body.get("edit_only", False)]
         key = sha1_text(json.dumps(confirmed, sort_keys=True))
         if match[2] == "plan":
             return {**plan, "confirmation": key}

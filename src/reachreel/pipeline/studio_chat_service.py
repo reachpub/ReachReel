@@ -14,12 +14,12 @@ from .context import ContextError, load_settings, resolve_workdir_context, saved
 from .diagnostics import workdir_status
 from .job_settings import EDITABLE_SETTINGS, studio_status_settings, validate_setting
 from .orchestrator import Pipeline
-from .stage_inputs import continuation_stages
+from .stage_inputs import continuation_stages, production_stages
 from .studio_system_service import SYSTEM_SECTIONS
 from .studio_tools_service import PROJECT_ACTIONS, project_revision
 
 _FIELDS = tuple(key for key, (_, _, bounds) in EDITABLE_SETTINGS.items() if bounds)
-_ACTIONS = ("edit", "tasks", "youtube", *PROJECT_ACTIONS, *SYSTEM_SECTIONS, "voices", "voice_design", "report")
+_ACTIONS = ("edit", "produce", "tasks", "youtube", *PROJECT_ACTIONS, *SYSTEM_SECTIONS, "voices", "voice_design", "report")
 _RESPONSE = {
     "type": "object", "additionalProperties": False,
     "required": ["action", "direction", "reply", "lines", "settings"],
@@ -59,7 +59,7 @@ def _response_schema(values: dict[str, Any]) -> dict[str, Any]:
     return {**_RESPONSE, "properties": {**properties, "settings": settings}}
 
 
-def _proposal(raw: str, lines: dict[int, str], values: dict[str, Any]) -> tuple[str, dict, dict]:
+def _proposal(raw: str, lines: dict[int, str], values: dict[str, Any], *, combined: bool = False) -> tuple[str, dict, dict]:
     """Treat model responses as untrusted suggestions, never executable inputs."""
     try:
         data = json.loads(raw)
@@ -88,7 +88,7 @@ def _proposal(raw: str, lines: dict[int, str], values: dict[str, Any]) -> tuple[
             if text.strip() != lines[key]:
                 revised[str(key)] = text.strip()
         # Some models echo saved lines alongside a settings change. Only count real edits.
-        if (updates and revised) or not (reply.strip() or revised or updates):
+        if (updates and revised and not combined) or not (reply.strip() or revised or updates):
             raise ValueError
         return reply.strip(), revised, updates
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
@@ -123,6 +123,13 @@ def _working_copy(
 ) -> tuple[dict[int, str], dict[str, Any]]:
     """Revalidate a browser preview against disk before using it as context."""
     if draft is None:
+        return lines, values
+    if draft.get("kind") == "combined" and set(draft) == {"kind", "lines", "settings"}:
+        for kind in ("lines", "settings"):
+            part = draft[kind]
+            if not isinstance(part, dict) or part.get("kind") != kind:
+                raise ValueError(t("studio_create.chat_invalid"))
+            lines, values = _working_copy(part, lines, values, saved)
         return lines, values
     before, after = draft.get("before"), draft.get("after")
     if (not isinstance(before, dict) or not isinstance(after, dict)
@@ -176,23 +183,40 @@ def suggest_edit(
     working_lines, working_values = _working_copy(draft, lines, values, saved)
     payload = {
         "draft_kind": draft["kind"] if draft else None,
+        "original_brief": settings.brief[:500],
         "pending_stages": status["pending_stages"], "qa": status.get("qa"), "long_script": long_script,
         "interface_language": ui_language, "video_language": settings.content_language,
         "lines": [{"id": k, "text": v} for k, v in working_lines.items()],
         "editable_settings": working_values, "history": history, "request": message,
     }
-    client = OllamaClient(trusted.ollama_url, trusted.llm_model, timeout=60)
+    client = OllamaClient(trusted.ollama_url, trusted.llm_model, timeout=60, direct_answer=True)
     try:
-        raw = client.chat([
+        messages = [
             {"role": "system", "content": load_prompt(ui_language.split("-")[0], "studio_chat")},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ], temperature=0.1, retries=1, max_tokens=1800, response_schema=_response_schema(values))
+        ]
+        schema = _response_schema(values)
+        for attempt in range(2):
+            raw = client.chat(messages, temperature=0.1, retries=2, max_tokens=1800 * (attempt + 1),
+                              response_schema=schema)
+            try:
+                response = json.loads(raw)
+                if not isinstance(response, dict) or not {"reply", "lines", "settings"} <= response.keys():
+                    raise ValueError
+                if not attempt and response.get("action") == "produce" and response["lines"]:
+                    # Reclassify contradictory intent once. Never apply the rejected edits.
+                    schema["properties"]["action"] = {"type": "string", "enum": ["edit", "produce"]}
+                    payload["conflict"] = "produce requires empty lines"
+                    messages = [messages[0], {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+                    continue
+                break
+            except (ValueError, RecursionError):
+                if attempt:
+                    raise ValueError(t("studio_create.chat_invalid")) from None
     except (OllamaError, OSError, KeyError, IndexError, TypeError, AttributeError) as exc:
         raise ContextError("REEL_PREREQUISITE_MISSING", t("studio_create.chat_unavailable")) from exc
     try:
-        response = json.loads(raw)
-        if not isinstance(response, dict):
-            raise TypeError
+        combined = response.get("action") == "edit"
         action = response.pop("action", "edit")
         direction = response.pop("direction", "")
         if action not in _ACTIONS or not isinstance(direction, str) or len(direction) > 500:
@@ -206,44 +230,61 @@ def suggest_edit(
                     or not isinstance(response["reply"], str) or not isinstance(response["settings"], dict)
                     or response["settings"].keys() - values.keys()):
                 raise ValueError
+            if action == "produce":
+                if (draft or not segments or options or not direction.strip()
+                        or any(values[k] != v for k, v in response["settings"].items())):
+                    raise ValueError
+                # Accept an echoed canonical chain without treating model text as a stage list.
+                chain = tuple(part.strip() for part in direction.split(","))
+                start = {
+                    ("tts", "subtitles", "mix", "render", "qa"): "tts",
+                    ("subtitles", "mix", "render", "qa"): "subtitles+mix",
+                    ("subtitles", "render", "qa"): "subtitles",
+                    ("mix", "render", "qa"): "mix",
+                    ("render", "qa"): "render",
+                }.get(chain, direction.strip())
+                return {"ok": True, "proposal": {"kind": "produce", "revision": revision, "start": start},
+                        "stages": production_stages(status, start)}
             return {"ok": True, "action": action, "direction": direction.strip(),
                     "revision": revision, "options": options}
     except (TypeError, ValueError, RecursionError) as exc:
         raise ValueError(t("studio_create.chat_invalid")) from exc
     if long_script:
         raise ValueError(t("studio_create.chat_long"))
-    reply, revised, changes = _proposal(json.dumps(response), working_lines, working_values)
+    reply, revised, changes = _proposal(json.dumps(response), working_lines, working_values, combined=combined)
     result: dict[str, Any] = {"ok": True, "reply": reply}
-    if draft:
-        if not revised and not changes:
-            return result
-        if (draft["kind"] == "lines") != bool(revised):
-            raise ValueError(t("studio_create.draft_split"))
-        if revised:
-            revised = {k: v for k, v in {**draft["after"], **revised}.items() if v != lines[int(k)]}
-            if len(revised) > 20:
-                raise ValueError(t("studio_create.chat_invalid"))
-        else:
-            changes = {k: v for k, v in {**draft["after"], **changes}.items() if v != values[k]}
-        if not revised and not changes:
-            result.update(reset_draft=True, reply=t("studio_create.draft_reset"))
     if not revised and not changes:
         return result
+    if draft:
+        if not combined and (draft["kind"] == "lines") != bool(revised):
+            raise ValueError(t("studio_create.draft_split"))
+        revised = {str(k): v for k, v in working_lines.items() if v != lines[k]} | revised
+        changes = {k: v for k, v in working_values.items() if v != values[k]} | changes
+        revised = {k: v for k, v in revised.items() if v != lines[int(k)]}
+        changes = {k: v for k, v in changes.items() if v != values[k]}
+        if len(revised) > 20:
+            raise ValueError(t("studio_create.chat_invalid"))
+        if not revised and not changes:
+            return {**result, "reset_draft": True, "reply": t("studio_create.draft_reset")}
+    line_plan = {"kind": "lines", "before": {k: lines[int(k)] for k in revised}, "after": revised}
+    setting_plan = {"kind": "settings", "before": {k: values[k] for k in changes}, "after": changes,
+                    "expected": {k: saved.get(k) for k in changes}}
+    plan = line_plan if revised else setting_plan
+    if revised and changes:
+        plan = {"kind": "combined", "lines": line_plan, "settings": setting_plan}
+    stages = {EDITABLE_SETTINGS[k][1] for k in changes}
     if revised:
-        before = {k: lines[int(k)] for k in revised}
-        plan = {"kind": "lines", "before": before, "after": revised}
-        stages = {"tts"}
-    else:
-        plan = {"kind": "settings", "before": {k: values[k] for k in changes}, "after": changes,
-                "expected": {k: saved.get(k) for k in changes}}
-        stages = {EDITABLE_SETTINGS[k][1] for k in changes}
+        stages.add("tts")
     result["reply"] = t("studio_create.chat_proposed")
     result["proposal"] = plan
     result["stages"] = continuation_stages(status, stages)
     return result
 
 
-def revise_narration(workdir: str, before: dict[str, str], after: dict[str, str]) -> dict[str, Any]:
+def revise_narration(
+    workdir: str, before: dict[str, str], after: dict[str, str], *,
+    changes: dict | None = None, expected: dict | None = None,
+) -> dict[str, Any]:
     """Commit exactly the approved lines in a single locked script write."""
     if not 1 <= len(after) <= 20 or after.keys() != before.keys() or any(
         not value.strip() or len(value) > 500 for value in after.values()
@@ -251,5 +292,7 @@ def revise_narration(workdir: str, before: dict[str, str], after: dict[str, str]
         raise ValueError(t("studio_create.chat_invalid"))
     wd, video, settings, manifest = resolve_workdir_context(workdir, require_source=False)
     pipeline = Pipeline(video, settings, workdir=wd, expected_manifest=manifest, create_dir=False)
-    pipeline.revise_narration(before, after)
+    if changes and (not changes.keys() <= set(_FIELDS) or expected is None):
+        raise ValueError(t("studio_create.chat_invalid"))
+    pipeline.revise_narration(before, after, changes=changes, expected=expected)
     return {"ok": True}

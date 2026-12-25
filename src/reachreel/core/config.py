@@ -48,6 +48,7 @@ class Settings:
     llm_model: str = "qwen3:30b-instruct"
     vision_workers: int = 2
     vision_frames_per_shot: int = 3
+    long_video_overview: bool = False
     vision_max_width: int = 768
     # Mean absolute difference (0-255) between 16x16 grayscale thumbnails below
     # which a frame counts as a duplicate of the previous kept one. 0 disables it.

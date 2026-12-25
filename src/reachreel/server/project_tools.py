@@ -1,8 +1,11 @@
 """Bounded requests from project tools and voice management."""
 from __future__ import annotations
 
+import io
+import json
 import re
 import secrets
+import zipfile
 from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -10,10 +13,15 @@ from urllib.parse import urlsplit
 from apcore_kit.core import ApprovalRequest, ApprovalResult, Context, InMemoryApprovalHandler
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..core.util import sha1_text
+from ..core.util import read_json, sha1_text
 from ..i18n import t
 from ..pipeline.context import HostContext, load_settings, use_host_context, voice_library_data_root
-from ..pipeline.studio_tools_service import PROJECT_ACTIONS, check_destinations, project_revision
+from ..pipeline.studio_tools_service import (
+    PROJECT_ACTIONS,
+    check_destinations,
+    project_revision,
+    scene_evidence_indices,
+)
 from ..pipeline.voice_profiles import REFERENCE_FILE, deletion_target
 
 _NAME = r"^[a-z0-9][a-z0-9_-]{0,47}$"
@@ -34,6 +42,7 @@ class ToolRequest(BaseModel):
     regenerate: bool = False
     selection: list[str] = Field(default_factory=list, max_length=100)
     cut_revision: str = ""
+    scene: int | None = Field(default=None, ge=1, le=999999999)
 
 
 def queue_tool(state: Any, wd: Path, raw: dict, run_id: str) -> dict:
@@ -65,7 +74,11 @@ def queue_tool(state: Any, wd: Path, raw: dict, run_id: str) -> dict:
             stage_options=[options for _, options in steps], resume_revision=request.revision,
             asr_engine="none" if request.timing == "segments" else "mlx-whisper",
         )
-    if action == "render" and request.subtitle_mode:
+    if action == "scene_evidence":
+        if request.scene is None:
+            raise ValueError(t("studio_create.tool_invalid"))
+        options = {"mode": "scene", "scene": request.scene}
+    elif action == "render" and request.subtitle_mode:
         options["subtitle_mode"] = request.subtitle_mode
     elif action == "vlm":
         options["refresh"] = request.refresh
@@ -100,6 +113,35 @@ def queue_tool(state: Any, wd: Path, raw: dict, run_id: str) -> dict:
         tool_inputs=options, expected_revision=request.revision, qa_strict=request.strict,
         asr_engine="none" if request.timing == "segments" else "mlx-whisper",
     )
+
+
+def scene_bundle(wd: Path, scene: int) -> bytes:
+    """Package only the current report and its listed JPEGs with portable filenames."""
+    index = scene_evidence_indices(wd, read_json(wd / "manifest.json", {}))[scene]
+    if index.stat().st_size > 4 * 1024 * 1024:
+        raise ValueError("Evidence index too large.")
+    report = read_json(index)
+    if report["scene_id"] != scene or report["index"] != str(index):
+        raise ValueError("Unexpected scene report.")
+    report.pop("source", None)
+    report["index"] = "index.json"
+    output = io.BytesIO()
+    size = 0
+    with zipfile.ZipFile(output, "w") as archive:
+        for item in report["items"]:
+            if not item["image"]:
+                continue
+            image = Path(item["image"])
+            if (image.parent != index.parent or not re.fullmatch(r"[0-9]+-[a-zA-Z0-9_-]+[.]jpg", image.name)
+                    or image.resolve() != image or not image.is_file()):
+                raise ValueError("Unexpected evidence image.")
+            size += image.stat().st_size
+            if size > 64 * 1024 * 1024:
+                raise ValueError("Evidence bundle too large.")
+            archive.write(image, image.name)
+            item["image"] = image.name
+        archive.writestr("index.json", json.dumps(report, ensure_ascii=False, indent=2))
+    return output.getvalue()
 
 
 class VoiceDesign(BaseModel):
