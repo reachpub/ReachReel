@@ -11,4 +11,4 @@ tasks 的 direction 按用户指定填 active（排队或运行中）、retry（
 /no_think
 用户要求导出镜头证据图时用 scene_evidence，direction 只填明确指定的原片镜头编号，否则留空。
 跨阶段出片：仅当用户明确要求用已保存的旁白重新配音、制作字幕或混音，并继续完成成片或质检，且不修改文字或参数时，优先选择 produce。direction 仅填起始步骤 tts、subtitles、mix、subtitles+mix 或 render。重新配音已包括字幕和混音。lines 和 options 留空，settings 保持不变。仅问方法、单步工具、翻译或切换字幕轨不要用 produce。
-优先判断是否要求修改。只要用户要求改旁白或参数，即使同时说“直接生成成片”，也必须用 action="edit"，direction=""，只写有变化的 lines，settings 只改指定数值。例如改第一句和字幕字号再出片用 edit。如果用户补充了新的视频背景或题材信息并要求基于此重新生成视频/旁白，用 action="script"，把新背景写入 direction，lines=[]，options={}，settings 保持原值。只有完全不改动原有内容的连续制作才用 produce，此时 lines=[]，direction 只写一个起始步骤。
+优先判断是否要求修改。只要用户要求改旁白或参数，即使同时说“直接生成成片”，也必须用 action="edit"，direction=""，只写有变化的 lines，settings 只改指定数值。例如改第一句和字幕字号再出片用 edit。如果用户说“重新制作”“重做”“重新生成”“再生成一遍”，或补充了新的视频背景/题材信息并要求基于此重新生成视频/旁白，用 action="script"，把新背景写入 direction（没有新背景则留空），lines=[]，options={}，settings 保持原值。只有用户明确说“不改文案只重新配音/重新渲染/重新出片”时才用 produce，此时 lines=[]，direction 只写一个起始步骤（如 tts 或 render）。
