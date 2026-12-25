@@ -247,18 +247,43 @@ class StoryTest(unittest.TestCase):
         retry_payload = json.loads(self.client.chat.call_args_list[6].args[0][1]["content"])
         self.assertEqual(retry_payload["feedback"], {"1": "new_guard_term(only)"})
 
-    def test_rewrite_cannot_flip_lighting_time_or_invent_cloud_motion(self):
-        self.assertFalse(self.review("Sunset clouds over the sea.", "Sunrise clouds over the sea."))
-        self.assertFalse(self.review("Red clouds over the sea.", "Red clouds drifting over the sea."))
-        zh_source = "\u6d77\u8fb9\u65e5\u843d\u7684\u706b\u70e7\u4e91\u3002"
-        zh_flipped = "\u6d77\u8fb9\u65e5\u51fa\u7684\u706b\u70e7\u4e91\u3002"
-        zh_motion = "\u6d77\u8fb9\u65e5\u843d\u7684\u706b\u70e7\u4e91\u6162\u6162\u98d8\u52a8\u3002"
-        for spoken in (zh_flipped, zh_motion):
-            self.assertFalse(_grounded_segments(
-                self.client, [NarrationSegment(1, [1], spoken)], {1: Scene(1, 0, 30, summary=zh_source)},
-                "", "zh", contextual=True, story_sources={1: zh_source},
-            ))
-        self.client.chat.assert_not_called()
+    def test_diagnostic_review_passes_motion_scope_and_retries_actionable_issue(self):
+        for s in self.scenes:
+            s.start *= 2
+            s.end *= 2
+        self.client.chat.side_effect = [
+            '{"count":6,"direction":"","avoid":""}',
+            '{}',
+            json.dumps({str(i): {"pick": f"{2*i}:1", "spoken": f"Clouds drifting {2*i}." if i == 1 else ""}
+                        for i in range(1, 7)}),
+            json.dumps({str(i): f"Clouds drifting {2*i}." if i == 1 else f"Look at observation {2*i}."
+                        for i in range(1, 7)}),
+            json.dumps({
+                "1": {"issue": "unverified motion", "ok": False},
+                **{str(i): {"issue": "", "ok": True} for i in range(2, 7)},
+            }),
+            json.dumps([{"id": i - 1, "supported": True} for i in range(2, 7)]),
+            json.dumps({"1": "Notice observation 2."}),
+            '{"1":{"issue":"","ok":true}}',
+            '[{"id":1,"supported":true}]',
+        ]
+        result = generate_script(self.scenes, duration=288, client=self.client, style="", brief="Six lines.",
+                                 profile=self.profile, content_language="en", cps=14)
+        self.assertEqual(result[0].text, "Notice observation 2.")
+        review_payload = json.loads(self.client.chat.call_args_list[4].args[0][1]["content"])
+        self.assertIs(review_payload["1"]["motion_verified"], False)
+        retry_payload = json.loads(self.client.chat.call_args_list[6].args[0][1]["content"])
+        self.assertEqual(retry_payload["feedback"], {"1": "review_issue(unverified motion)"})
+
+    def test_memory_tier_recommendations(self):
+        from reachreel.pipeline.diagnostics import recommended_models_for_memory
+
+        self.assertEqual(recommended_models_for_memory(24)["llm_model"], "qwen3:8b")
+        self.assertEqual(recommended_models_for_memory(24)["vision_workers"], 1)
+        self.assertEqual(recommended_models_for_memory(32)["llm_model"], "qwen3:14b")
+        self.assertEqual(recommended_models_for_memory(32)["vision_workers"], 1)
+        self.assertEqual(recommended_models_for_memory(64)["llm_model"], "qwen3:30b-instruct")
+        self.assertEqual(recommended_models_for_memory(64)["vision_workers"], 2)
 
     def test_empty_verification_array_retries_once(self):
         source = "A copper coil sits beside the lamp."

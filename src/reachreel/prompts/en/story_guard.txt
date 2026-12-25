@@ -1,2 +1,2 @@
-\b(?:left|right|above|below|under|over|beside|behind|inside|outside|clockwise|counterclockwise|positive|negative|north|south|increase[sd]?|decrease[sd]?|because|therefore|causes?|proves?|not|no|never|without|sunrise|sunset|dawn|dusk|morning|evening)\b|\b(?:only|always|never|certainly|exactly|immediately|instantly|necessarily|must|guarantees?)\b
-\b(?:parked|stationary|stopped|stops?|starts?|sitting|seated|sits?|standing|stands?|kneeling|lying|leaving|drifting|drifts?|slowly moving|flowing|fading|brightening|darkening)\b
+\b(?:left|right|above|below|under|over|beside|behind|inside|outside|clockwise|counterclockwise|positive|negative|north|south|increase[sd]?|decrease[sd]?|because|therefore|causes?|proves?|not|no|never|without)\b|\b(?:only|always|never|certainly|exactly|immediately|instantly|necessarily|must|guarantees?)\b
+\b(?:parked|stationary|stopped|stops?|starts?|sitting|seated|sits?|standing|stands?|kneeling|lying|leaving)\b

@@ -1052,7 +1052,8 @@ def _observed_prefix(value: str, language: str, boundary: re.Pattern[str]) -> st
 
 def _review_story_wording(
     client: OllamaClient, segments: list[NarrationSegment], evidence: dict[int, set[str]],
-    sources: dict[int, str], language: str, *, rejections: dict[int, str] | None = None,
+    sources: dict[int, str], language: str, *, scenes: dict[int, Scene] | None = None,
+    rejections: dict[int, str] | None = None,
 ) -> list[NarrationSegment]:
     """Review each contextual rewrite against its single selected observation twice."""
     protected, states = load_prompt(language, "story_guard").splitlines()
@@ -1097,16 +1098,32 @@ def _review_story_wording(
         if new_postures:
             reject(f"new_posture_state({','.join(new_postures)})", segment)
             continue
-        rows[str(index)] = {"fact": fact, "spoken": spoken}
+        motion_verified = bool(
+            scenes and any(scenes[sid].confirmed_actions for sid in segment.scene_ids if sid in scenes)
+        )
+        rows[str(index)] = {"fact": fact, "spoken": spoken, "motion_verified": motion_verified}
     if not rows:
         return []
     try:
         raw = client.chat([
             {"role": "system", "content": load_prompt(language, "story_review")},
             {"role": "user", "content": json.dumps(rows, ensure_ascii=False)},
-        ], temperature=0, max_tokens=800, response_schema={
-            "type": "object", "properties": {i: {"type": "boolean"} for i in rows},
-            "required": list(rows), "additionalProperties": False,
+        ], temperature=0, max_tokens=max(900, len(rows) * 90), response_schema={
+            "type": "object",
+            "properties": {
+                i: {
+                    "type": "object",
+                    "properties": {
+                        "issue": {"type": "string", "maxLength": 80},
+                        "ok": {"type": "boolean"},
+                    },
+                    "required": ["issue", "ok"],
+                    "additionalProperties": False,
+                }
+                for i in rows
+            },
+            "required": list(rows),
+            "additionalProperties": False,
         })
         verdict = json.loads(raw)
         if not isinstance(verdict, dict):
@@ -1117,10 +1134,13 @@ def _review_story_wording(
         return []
     pairs = {}
     for i, row in rows.items():
-        if verdict.get(i) is True:
+        entry = verdict.get(i)
+        if entry is True or (isinstance(entry, dict) and entry.get("ok") is True):
             pairs[int(i)] = (row["spoken"], row["fact"])
+        elif isinstance(entry, dict) and entry.get("ok") is False and isinstance(entry.get("issue"), str) and entry["issue"].strip():
+            reject(f"review_issue({entry['issue'].strip()[:80]})", segments[int(i) - 1])
         else:
-            reject(f"review_rejected(verdict={verdict.get(i)!r})", segments[int(i) - 1])
+            reject(f"review_rejected(verdict={entry!r})", segments[int(i) - 1])
     verified = _verify_fact_pairs(client, set(pairs.values()), language, instruction="script.paraphrase_check")
     accepted = []
     for i, pair in pairs.items():
@@ -1173,7 +1193,9 @@ def _grounded_segments(
     if not payload:
         return []
     if contextual and story_sources is not None:
-        return _review_story_wording(client, segments, evidence, story_sources, language, rejections=rejections)
+        return _review_story_wording(
+            client, segments, evidence, story_sources, language, scenes=scenes, rejections=rejections,
+        )
     grounding = "script.context_grounding" if contextual else "script.grounding_instruction"
     prompt = text(language, grounding, brief=brief) + json.dumps(
         payload, ensure_ascii=False,
@@ -1769,7 +1791,10 @@ def generate_script(
             accepted = _grounded_segments(client, rewritten, by_id, brief, content_language,
                                           contextual=plan.contextual, stage="story_review",
                                           story_sources=story_sources, rejections=rejections)
-            retryable_prefixes = ("new_guard_term(", "new_posture_state(", "inference_boundary", "number_mismatch(")
+            retryable_prefixes = (
+                "new_guard_term(", "new_posture_state(", "inference_boundary",
+                "number_mismatch(", "review_issue(",
+            )
             if duration >= 180 and oral_polish and plan.contextual and rejections:
                 orig_by_id = {s.id: s for s in valid}
                 retry_sources = [

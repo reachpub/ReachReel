@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 from contextlib import suppress
 from dataclasses import asdict
@@ -427,6 +428,27 @@ def print_status(report: dict[str, Any]) -> None:
     print(format_status(report))
 
 
+def detect_memory_gb() -> int | None:
+    """Return total physical memory in GiB when available."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return round(pages * page_size / (1024 ** 3))
+    except (AttributeError, OSError, ValueError):
+        return None
+    return None
+
+
+def recommended_models_for_memory(memory_gb: int | None) -> dict[str, Any]:
+    """Recommend local Ollama models and vision concurrency by system RAM tier."""
+    if memory_gb is None or memory_gb >= 48:
+        return {"tier": "high", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:30b-instruct", "vision_workers": 2}
+    if memory_gb >= 28:
+        return {"tier": "medium", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:14b", "vision_workers": 1}
+    return {"tier": "compact", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:8b", "vision_workers": 1}
+
+
 def doctor_report(settings: Settings) -> dict[str, Any]:
     """Collect the environment availability matrix used by doctor and tools."""
     import importlib.util
@@ -647,6 +669,22 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
             ),
             False,
             hint="ollama serve",
+        )
+
+    memory_gb = detect_memory_gb()
+    if memory_gb is not None:
+        rec = recommended_models_for_memory(memory_gb)
+        heavy_llm = any(tag in settings.llm_model.lower() for tag in (":30b", ":32b", ":70b", ":72b"))
+        fits = not (memory_gb < 48 and heavy_llm)
+        add(
+            "memory",
+            t("doctor.memory"),
+            t("doctor.memory_ok", memory_gb=memory_gb, llm=settings.llm_model)
+            if fits
+            else t("doctor.memory_tight", memory_gb=memory_gb, llm=settings.llm_model, recommended=rec["llm_model"]),
+            fits,
+            required=False,
+            hint="" if fits else f"ollama pull {rec['llm_model']}",
         )
 
     bgm = settings.resolved_bgm_dir()

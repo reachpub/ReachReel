@@ -285,10 +285,11 @@ class OllamaClient:
                 "json_schema": {"name": "visual_evidence", "schema": response_schema},
             }
         text_only = self._local_writer and all(isinstance(row.get("content"), str) for row in messages)
-        direct = self.model.split(":")[0].lower() == "qwen3.5"
+        family = self.model.split(":")[0].lower()
+        direct = family == "qwen3.5"
         # Avoid reserving the full 262K context for a short local writing request.
         # Count UTF-8 bytes conservatively and leave room for the template and reply.
-        compact = (text_only and (direct or self.model.lower() == "qwen3:30b-instruct")
+        compact = (text_only and family in {"qwen3", "qwen3.5"}
                    and len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + max_tokens + 1024 <= 16384)
         native = text_only and (direct or compact)
         if native:
@@ -340,6 +341,26 @@ class OllamaClient:
         reason = last_error.reason if isinstance(last_error, urllib.error.URLError) else last_error
         error_type = OllamaEndpointError if isinstance(reason, (ConnectionRefusedError, gaierror)) else OllamaError
         raise error_type(f"Ollama call failed: {last_error}") from last_error
+
+    def unload(self) -> bool:
+        """Best-effort unload of a local Ollama model to free unified memory between stages."""
+        if urllib.parse.urlsplit(self.base_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        body = json.dumps({"model": self.model, "prompt": "", "keep_alive": 0, "stream": False}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.base_url}/api/generate",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer ollama"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                response.read(256)
+            LOG.debug("Unloaded local Ollama model %s", self.model)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("Skipping Ollama model unload for %s: %s", self.model, exc)
+            return False
 
 
 def _json_from_text(text: str, *, array_field: str = "") -> dict[str, Any]:

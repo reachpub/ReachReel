@@ -612,6 +612,8 @@ class Pipeline:
                     atomic_write_json(self.travel_arc_path, {**existing_arc, "peak_window": peak_window})
         info = self.load_video()
         save_scenes(self.scenes_path, info, self._scenes, inputs_key=self._scene_inputs_key)
+        if self.settings.vision_model != self.settings.llm_model:
+            OllamaClient(self.settings.ollama_url, self.settings.vision_model).unload()
 
     def audio_profile_inputs_key(self, info: VideoInfo | None = None) -> str:
         """Fingerprint of everything that can change the source-audio profile."""
@@ -856,6 +858,7 @@ class Pipeline:
             },
         )
         self._segments = segments
+        client.unload()
         if not segments:
             LOG.info(narration_status_text(omission))
 
