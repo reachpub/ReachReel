@@ -76,7 +76,7 @@ def resolve_narration_plan(
     # Leave at least 1 second of breathing room and cap at 80% on short contextual clips.
     if strategy in {"observe", "narrate"} and duration < 60:
         max_spoken = max(0.0, min(available * 0.8, duration - 1.0))
-        budget = int(min(max_spoken, available * amount) * cps)
+        budget = int(max_spoken * cps)
     elif strategy != "describe_action":
         budget = int(available * cps * amount)
     else:
@@ -1944,7 +1944,7 @@ def generate_script(
     )
     if should_polish:
         LOG.info("Polishing script for natural spoken delivery (%s)...", style_preset)
-        polish_target = round(target_chars * 1.2) if is_travel_style else target_chars
+        polish_target = round(target_chars * 1.2) if (is_travel_style or plan.contextual) else target_chars
         polished = _rewrite_segments(
             client,
             _polish_prompt(segments, resolved_style + "\n" + profile_block + editorial,
@@ -1966,7 +1966,7 @@ def generate_script(
                     if not candidate.instruct and original.instruct:
                         candidate.instruct = original.instruct
                 polished = [direct.get(candidate.id, candidate) for candidate in polished]
-                elastic_cap = round(target_chars * 1.25) if is_travel_style else target_chars
+                elastic_cap = round(target_chars * 1.25) if (is_travel_style or plan.contextual) else target_chars
                 polished_fit = _fit_segments(
                     polished, by_id, duration=duration, cps=cps, target_chars=elastic_cap,
                     start_offset=start_offset, tail_padding=tail_padding,
@@ -2001,6 +2001,12 @@ def generate_script(
                 ",".join(map(str, candidate.scene_ids)),
             )
         checked = list(segments)
+    elif plan.strategy == "observe" and duration < 60 and segments:
+        # Short observational clips allow natural conversational phrasing while
+        # still rejecting rule conflicts and unsupported cut or action claims.
+        checked = _observation_segments(
+            segments, by_id, stage="polish_review" if unpolished is not None else review_stage,
+        )
     else:
         checked = review(segments, "polish_review" if unpolished is not None else review_stage)
         if unpolished is not None and len(checked) < len(segments):

@@ -185,7 +185,7 @@ class ProfileScriptTests(unittest.TestCase):
         claim = "The spray catches the light."
         fact = "Sunlight glints on the fountain spray."
         client = _StubClient(
-            '[{"scene_ids": [1], "text": "The fountain spray catches the sunlight across the entire park lake."}]',
+            '[{"scene_ids": [1], "text": "The fountain spray catches the bright afternoon sunlight and shimmers steadily across the entire park lake."}]',
             '[{"id": 1, "clauses": [1]}]',
             json.dumps([{"scene_ids": [1], "text": claim}]),
             json.dumps([{"id": 1, "evidence": [], "paraphrases": [{"claim": claim[:-1], "fact": fact}]}]),
