@@ -445,8 +445,8 @@ def recommended_models_for_memory(memory_gb: int | None) -> dict[str, Any]:
     if memory_gb is None or memory_gb >= 48:
         return {"tier": "high", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:30b-instruct", "vision_workers": 2}
     if memory_gb >= 28:
-        return {"tier": "medium", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:14b", "vision_workers": 1}
-    return {"tier": "compact", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:8b", "vision_workers": 1}
+        return {"tier": "medium", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3.5:9b", "vision_workers": 1}
+    return {"tier": "compact", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3.5:9b", "vision_workers": 1}
 
 
 def doctor_report(settings: Settings) -> dict[str, Any]:

@@ -282,9 +282,9 @@ class StoryTest(unittest.TestCase):
     def test_memory_tier_recommendations(self):
         from reachreel.pipeline.diagnostics import recommended_models_for_memory
 
-        self.assertEqual(recommended_models_for_memory(24)["llm_model"], "qwen3:8b")
+        self.assertEqual(recommended_models_for_memory(24)["llm_model"], "qwen3.5:9b")
         self.assertEqual(recommended_models_for_memory(24)["vision_workers"], 1)
-        self.assertEqual(recommended_models_for_memory(32)["llm_model"], "qwen3:14b")
+        self.assertEqual(recommended_models_for_memory(32)["llm_model"], "qwen3.5:9b")
         self.assertEqual(recommended_models_for_memory(32)["vision_workers"], 1)
         self.assertEqual(recommended_models_for_memory(64)["llm_model"], "qwen3:30b-instruct")
         self.assertEqual(recommended_models_for_memory(64)["vision_workers"], 2)

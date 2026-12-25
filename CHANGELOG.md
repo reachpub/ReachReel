@@ -6,6 +6,8 @@
 
 ### Added
 
+- Add a genre-agnostic diagnostic story review loop (`motion_verified` scope plus `{"issue", "ok"}` verdicts) with one-shot targeted retry feedback, align polish/filter/retry thresholds to 60 s videos, reuse VLM scene analysis when editing `--video-context`, unload local Ollama models between stages, and recommend `qwen3.5:9b` for 24 GB and 32 GB Apple silicon Macs in `reachreel doctor`.
+
 - Plan long narration across batches and double-check spoken rewrites. Enable overview sampling in Studio Settings or with `--long-video-overview`.
 
 - Draft chronological long-form narration with per-line review. Combine line, subtitle and volume edits in Studio chat or rebuild from saved narration through QA.
