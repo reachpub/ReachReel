@@ -1059,7 +1059,7 @@ def _observed_prefix(value: str, language: str, boundary: re.Pattern[str]) -> st
 def _review_story_wording(
     client: OllamaClient, segments: list[NarrationSegment], evidence: dict[int, set[str]],
     sources: dict[int, str], language: str, *, scenes: dict[int, Scene] | None = None,
-    rejections: dict[int, str] | None = None,
+    rejections: dict[int, str] | None = None, previous_by_id: dict[int, str] | None = None,
 ) -> list[NarrationSegment]:
     """Review each contextual rewrite against its single selected observation twice."""
     protected, states = load_prompt(language, "story_guard").splitlines()
@@ -1107,7 +1107,10 @@ def _review_story_wording(
         motion_verified = bool(
             scenes and any(scenes[sid].confirmed_actions for sid in segment.scene_ids if sid in scenes)
         )
-        rows[str(index)] = {"fact": fact, "spoken": spoken, "motion_verified": motion_verified}
+        row: dict[str, Any] = {"fact": fact, "spoken": spoken, "motion_verified": motion_verified}
+        if previous_by_id and previous_by_id.get(segment.id):
+            row["previous_spoken"] = previous_by_id[segment.id][:200]
+        rows[str(index)] = row
     if not rows:
         return []
     try:
@@ -1161,6 +1164,7 @@ def _grounded_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene],
     brief: str, language: str, *, contextual: bool = False, stage: str = "draft_review",
     story_sources: dict[int, str] | None = None, rejections: dict[int, str] | None = None,
+    previous_by_id: dict[int, str] | None = None,
 ) -> list[NarrationSegment]:
     evidence: dict[int, set[str]] = {}
     action_facts: dict[int, set[str]] = {}
@@ -1200,7 +1204,8 @@ def _grounded_segments(
         return []
     if contextual and story_sources is not None:
         return _review_story_wording(
-            client, segments, evidence, story_sources, language, scenes=scenes, rejections=rejections,
+            client, segments, evidence, story_sources, language,
+            scenes=scenes, rejections=rejections, previous_by_id=previous_by_id,
         )
     grounding = "script.context_grounding" if contextual else "script.grounding_instruction"
     prompt = text(language, grounding, brief=brief) + json.dumps(
@@ -1826,9 +1831,15 @@ def generate_script(
                     rewritten.append(candidate)
             rejections: dict[int, str] = {}
             story_sources = {s.id: s.text for s in valid}
+            word_by_id = {s.id: s.text for s in rewritten}
+            previous_by_id = {
+                valid[idx].id: word_by_id.get(valid[idx - 1].id, valid[idx - 1].text)
+                for idx in range(1, len(valid))
+            }
             accepted = _grounded_segments(client, rewritten, by_id, brief, content_language,
                                           contextual=plan.contextual, stage="story_review",
-                                          story_sources=story_sources, rejections=rejections)
+                                          story_sources=story_sources, rejections=rejections,
+                                          previous_by_id=previous_by_id)
             retryable_prefixes = (
                 "new_guard_term(", "new_posture_state(", "inference_boundary",
                 "number_mismatch(", "review_issue(",
@@ -1858,7 +1869,7 @@ def generate_script(
                         recovered = _grounded_segments(
                             client, retry_candidates, by_id, brief, content_language,
                             contextual=plan.contextual, stage="story_review_retry",
-                            story_sources=story_sources,
+                            story_sources=story_sources, previous_by_id=previous_by_id,
                         )
                         accepted.extend(recovered)
                         LOG.info("Story polish retry recovered %d of %d rejected paraphrases",

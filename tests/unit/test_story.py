@@ -276,6 +276,8 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(result[0].text, "Notice observation 2.")
         review_payload = json.loads(self.client.chat.call_args_list[4].args[0][1]["content"])
         self.assertIs(review_payload["1"]["motion_verified"], False)
+        self.assertNotIn("previous_spoken", review_payload["1"])
+        self.assertEqual(review_payload["2"]["previous_spoken"], "Clouds drifting 2.")
         retry_payload = json.loads(self.client.chat.call_args_list[6].args[0][1]["content"])
         self.assertEqual(retry_payload["feedback"], {"1": "review_issue(unverified motion)"})
 
