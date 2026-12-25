@@ -1025,16 +1025,21 @@ def _verify_fact_pairs(
     ordered = sorted(pairs)
     payload = [{"id": index, "claim": claim, "fact": fact} for index, (claim, fact) in enumerate(ordered, start=1)]
     prompt = text(language, instruction) + json.dumps(payload, ensure_ascii=False)
-    try:
-        raw = client.chat([{"role": "user", "content": prompt}], temperature=0.0,
-                          max_tokens=max(700, len(ordered) * 22))
-    except Exception as exc:  # noqa: BLE001
-        LOG.warning("Narration fact review failed (%s)", type(exc).__name__)
-        return set()
-    rows = _extract_json_array(
-        raw, stage="verification" if instruction == "script.paraphrase_check" else None,
-        finish_reason=getattr(client, "last_finish_reason", None),
-    )
+    for attempt in range(2):
+        try:
+            raw = client.chat([{"role": "user", "content": prompt}], temperature=0.0,
+                              max_tokens=max(700, len(ordered) * 22))
+        except Exception as exc:  # noqa: BLE001
+            LOG.warning("Narration fact review failed (%s)", type(exc).__name__)
+            return set()
+        rows = _extract_json_array(
+            raw, stage="verification" if instruction == "script.paraphrase_check" else None,
+            finish_reason=getattr(client, "last_finish_reason", None),
+        )
+        if rows:
+            break
+        if attempt == 0 and instruction == "script.paraphrase_check":
+            LOG.info("Retrying empty narration fact verification response")
     return {ordered[index - 1] for row in rows
             if row.get("supported") is True and type(index := row.get("id")) is int and 1 <= index <= len(ordered)}
 

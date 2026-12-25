@@ -246,3 +246,23 @@ class StoryTest(unittest.TestCase):
         self.assertEqual(result[1].text, "Look at observation 4.")
         retry_payload = json.loads(self.client.chat.call_args_list[6].args[0][1]["content"])
         self.assertEqual(retry_payload["feedback"], {"1": "new_guard_term(only)"})
+
+    def test_rewrite_cannot_flip_lighting_time_or_invent_cloud_motion(self):
+        self.assertFalse(self.review("Sunset clouds over the sea.", "Sunrise clouds over the sea."))
+        self.assertFalse(self.review("Red clouds over the sea.", "Red clouds drifting over the sea."))
+        zh_source = "\u6d77\u8fb9\u65e5\u843d\u7684\u706b\u70e7\u4e91\u3002"
+        zh_flipped = "\u6d77\u8fb9\u65e5\u51fa\u7684\u706b\u70e7\u4e91\u3002"
+        zh_motion = "\u6d77\u8fb9\u65e5\u843d\u7684\u706b\u70e7\u4e91\u6162\u6162\u98d8\u52a8\u3002"
+        for spoken in (zh_flipped, zh_motion):
+            self.assertFalse(_grounded_segments(
+                self.client, [NarrationSegment(1, [1], spoken)], {1: Scene(1, 0, 30, summary=zh_source)},
+                "", "zh", contextual=True, story_sources={1: zh_source},
+            ))
+        self.client.chat.assert_not_called()
+
+    def test_empty_verification_array_retries_once(self):
+        source = "A copper coil sits beside the lamp."
+        spoken = "Notice the copper coil beside the lamp."
+        self.client.chat.side_effect = ['{"1":true}', '[]', '[{"id":1,"supported":true}]']
+        self.assertEqual(self.review(source, spoken)[0].text, spoken)
+        self.assertEqual(self.client.chat.call_count, 3)
