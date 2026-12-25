@@ -1771,7 +1771,7 @@ def generate_script(
             # independently so one unsupported phrase cannot discard the whole story.
             alternate = {}
             editable = [s for s in valid if not s.action_evidence]
-            if duration >= 180 and oral_polish and plan.contextual and len(editable) >= 5:
+            if duration >= 60 and oral_polish and plan.contextual and len(editable) >= 3:
                 copied = sum(not story[s.id - 1].spoken or
                              _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
                 if copied >= 2:
@@ -1795,7 +1795,7 @@ def generate_script(
                 "new_guard_term(", "new_posture_state(", "inference_boundary",
                 "number_mismatch(", "review_issue(",
             )
-            if duration >= 180 and oral_polish and plan.contextual and rejections:
+            if duration >= 60 and oral_polish and plan.contextual and rejections:
                 orig_by_id = {s.id: s for s in valid}
                 retry_sources = [
                     orig_by_id[s.id] for s in rewritten

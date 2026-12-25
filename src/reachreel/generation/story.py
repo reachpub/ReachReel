@@ -42,7 +42,10 @@ def _groups(
             ids = [ids[round(i * (len(ids) - 1) / 3)] for i in range(4)]
         group = {}
         for sid in ids:
-            keys = sorted(grouped[sid], key=lambda key: not catalog[key].action_evidence)
+            keys = sorted(
+                grouped[sid],
+                key=lambda key: (not catalog[key].action_evidence, len(catalog[key].text.strip()) < 10),
+            )
             unique = {}
             for key in keys:
                 unique.setdefault(grouped[sid][key], key)
@@ -170,14 +173,15 @@ def plan_story(
         except (OllamaError, ValueError, RecursionError):
             return None
     groups = _groups(catalog, scenes, count)
-    if duration >= 180:
+    if duration >= 60:
         noise, identity_request, roles = map(re.compile, load_prompt(language, "story_filter").splitlines())
         avoid_roles = identity_request.search(context.get("avoid", ""))
         for i, group in enumerate(groups):
             # Filter before topic matching so a negated mention cannot win the opening.
             allowed = {k: v for k, v in group.items() if not (avoid_roles and roles.search(v))}
             preferred = {k: v for k, v in allowed.items() if not noise.search(v)}
-            groups[i] = preferred or allowed
+            substantive = {k: v for k, v in (preferred or allowed).items() if len(v.strip()) >= 10}
+            groups[i] = substantive or preferred or allowed
     for index, key in ((0, "opening"), (-1, "closing")):
         if key in context and count > 1:
             matches = {k: v for k, v in groups[index].items() if context[key] in v.casefold()}

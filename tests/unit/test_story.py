@@ -26,11 +26,12 @@ class StoryTest(unittest.TestCase):
         self.client.chat.side_effect = [
             '{"count":4,"direction":"Show a change","avoid":"names"}',
             json.dumps({str(i): {"pick": f"{(i - 1) * 3 + 1}:1", "spoken": ""} for i in range(1, 5)}),
+            '{}',
         ]
         result = self.generate()
         self.assertEqual([s.scene_ids for s in result], [[1], [4], [7], [10]])
         self.assertEqual([s.id for s in result], [1, 2, 3, 4])
-        payload = json.loads(self.client.chat.call_args.args[0][1]["content"])
+        payload = json.loads(self.client.chat.call_args_list[1].args[0][1]["content"])
         self.assertEqual(payload["direction"], "Show a change")
         self.assertEqual(payload["avoid"], "names")
         self.assertNotIn("10:1", payload["windows"]["1"])
@@ -74,6 +75,8 @@ class StoryTest(unittest.TestCase):
     def test_multiple_windows_carry_context_without_losing_the_ending(self):
         def select(messages, **kwargs):
             data = json.loads(messages[1]["content"])
+            if "facts" in data:
+                return '{}'
             if "windows" not in data:
                 return '{"count":12,"direction":"","avoid":""}'
             self.assertLessEqual(len(data["windows"]), 6)
@@ -83,7 +86,7 @@ class StoryTest(unittest.TestCase):
         result = self.generate("Use twelve passages")
         self.assertEqual(len(result), 12)
         self.assertEqual(result[-1].scene_ids, [12])
-        payload = json.loads(self.client.chat.call_args.args[0][1]["content"])
+        payload = json.loads(self.client.chat.call_args_list[2].args[0][1]["content"])
         self.assertEqual(payload["previous"], ["Observation 4.", "Observation 5.", "Observation 6."])
 
     def test_closing_reservation_and_repeated_retry(self):
@@ -168,6 +171,7 @@ class StoryTest(unittest.TestCase):
         self.client.chat.side_effect = [
             '{"count":1,"direction":"","avoid":""}',
             '{"1":{"pick":"1:1","spoken":"The dial moves, suggesting a short circuit."}}',
+            '{"1":"The dial moves, suggesting a short circuit."}',
         ]
         self.assertEqual(self.generate("One observation.")[0].text, "The dial moves.")
 
