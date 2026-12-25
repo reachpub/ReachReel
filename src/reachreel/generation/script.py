@@ -1206,18 +1206,25 @@ def _grounded_segments(
     prompt = text(language, grounding, brief=brief) + json.dumps(
         payload, ensure_ascii=False,
     )
-    try:
-        raw = client.chat(
-            [{"role": "user", "content": prompt}], temperature=0.0,
-            max_tokens=max(1000, sum(len(segment.text) for segment in segments) * 3),
-        )
-    except Exception:  # noqa: BLE001
-        for index in evidence:
-            _rejected(stage, "request_failed", segments[index - 1])
-        return []
+    raw = ""
+    rows: list[dict[str, Any]] = []
+    for attempt in range(2):
+        try:
+            raw = client.chat(
+                [{"role": "user", "content": prompt}], temperature=0.0,
+                max_tokens=max(1000, sum(len(segment.text) for segment in segments) * 3),
+            )
+        except Exception:  # noqa: BLE001
+            for index in evidence:
+                _rejected(stage, "request_failed", segments[index - 1])
+            return []
+        rows = _extract_json_array(raw, stage=stage, finish_reason=getattr(client, "last_finish_reason", None))
+        if rows or not raw.strip() or attempt:
+            break
+        LOG.info("Retrying malformed %s response", stage)
     proposals: dict[int, tuple[set[str], set[tuple[str, str]], list[NarrationActionWitness]]] = {}
     rejections = dict.fromkeys(evidence, "missing_review")
-    for row in _extract_json_array(raw, stage=stage, finish_reason=getattr(client, "last_finish_reason", None)):
+    for row in rows:
         index, quotes, suggested = row.get("id"), row.get("evidence", []), row.get("paraphrases", [])
         if isinstance(quotes, str):
             quotes = [quotes]
@@ -1555,6 +1562,14 @@ def _recover_editorial(
     options = {key: item for key, item in catalog.items() if not item.action_evidence}
     if not options:
         return []
+    # Prefer core scene summaries over incidental frame details during recovery.
+    summary_options = {
+        key: item for key, item in options.items()
+        if item.scene_ids and item.scene_ids[0] in scenes
+        and _clean_text(item.text, language) == _clean_text(scenes[item.scene_ids[0]].summary, language)
+    }
+    if summary_options:
+        options = summary_options
     # Bound the second pass even on long projects, sampling across the full timeline.
     keys = list(options)
     if len(keys) > 64:
@@ -1575,7 +1590,24 @@ def _recover_editorial(
     if not isinstance(data, dict) or set(data) != {"pick"} or data["pick"] not in keys:
         LOG.warning("Narration recovery found no eligible selection")
         return []
-    selected = [replace(options[data["pick"]], id=1)]
+    selected_key = data["pick"]
+    selected = [replace(options[selected_key], id=1)]
+    if len(options) > 1 and plan.suggested_segments > 1:
+        used_scenes = {options[selected_key].scene_ids[0]}
+        seen_texts = {_clean_text(options[selected_key].text, language)}
+        for item in options.values():
+            if len(selected) >= plan.suggested_segments:
+                break
+            sid = item.scene_ids[0]
+            norm = _clean_text(item.text, language)
+            if sid in used_scenes or norm in seen_texts:
+                continue
+            selected.append(replace(item, id=len(selected) + 1))
+            used_scenes.add(sid)
+            seen_texts.add(norm)
+        selected.sort(key=lambda seg: scenes[seg.scene_ids[0]].start if seg.scene_ids[0] in scenes else 0.0)
+        for idx, seg in enumerate(selected, start=1):
+            seg.id = idx
     return _observation_segments(selected, scenes, stage="recovery_review")
 
 
@@ -1752,7 +1784,7 @@ def generate_script(
                  len(parts), sum(len(segment.text) for segment in parts), target_chars)
         return parts
 
-    if duration >= 60 and profile is not None:
+    if profile is not None and (duration >= 60 or (plan.contextual and len(draft_scenes) >= 3)):
         from .story import plan_story, polish_story
 
         # Never let rejected wording restore a speculative tail from the vision model.
@@ -1777,7 +1809,7 @@ def generate_script(
             # independently so one unsupported phrase cannot discard the whole story.
             alternate = {}
             editable = [s for s in valid if not s.action_evidence]
-            if duration >= 60 and oral_polish and plan.contextual and len(editable) >= 3:
+            if oral_polish and plan.contextual and len(editable) >= 3:
                 copied = sum(not story[s.id - 1].spoken or
                              _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
                 if copied >= 2:
@@ -1801,7 +1833,7 @@ def generate_script(
                 "new_guard_term(", "new_posture_state(", "inference_boundary",
                 "number_mismatch(", "review_issue(",
             )
-            if duration >= 60 and oral_polish and plan.contextual and rejections:
+            if oral_polish and plan.contextual and rejections:
                 orig_by_id = {s.id: s for s in valid}
                 retry_sources = [
                     orig_by_id[s.id] for s in rewritten
