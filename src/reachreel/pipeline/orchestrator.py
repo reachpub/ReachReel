@@ -225,7 +225,7 @@ def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _R
     return locked
 
 _ANALYSIS_OPTIONS = (
-    "vision_model", "content_language", "brief", "shot_sensitivity", "min_scene_seconds",
+    "vision_model", "content_language", "shot_sensitivity", "min_scene_seconds",
     "max_scene_seconds", "max_scenes", "vision_frames_per_shot", "vision_max_width", "vision_frame_dedup",
     "cut_completion",
 )

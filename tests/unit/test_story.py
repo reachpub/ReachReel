@@ -222,3 +222,27 @@ class StoryTest(unittest.TestCase):
         self.assertFalse(self.review("A car on the road.", "A parked car on the road."))
         self.assertFalse(self.review("People in the car.", "People sitting in the car."))
         self.client.chat.assert_not_called()
+
+    def test_rejected_rewrite_gets_one_targeted_retry_with_feedback(self):
+        for s in self.scenes:
+            s.start *= 2
+            s.end *= 2
+        self.client.chat.side_effect = [
+            '{"count":6,"direction":"","avoid":""}',
+            '{}',
+            json.dumps({str(i): {"pick": f"{2*i}:1", "spoken": f"Only observation {2*i}." if i == 1 else ""}
+                        for i in range(1, 7)}),
+            json.dumps({str(i): f"Only observation {2*i}." if i == 1 else f"Look at observation {2*i}."
+                        for i in range(1, 7)}),
+            json.dumps({str(i): True for i in range(2, 7)}),
+            json.dumps([{"id": i - 1, "supported": True} for i in range(2, 7)]),
+            json.dumps({"1": "Notice observation 2."}),
+            '{"1":true}',
+            '[{"id":1,"supported":true}]',
+        ]
+        result = generate_script(self.scenes, duration=288, client=self.client, style="", brief="Six lines.",
+                                 profile=self.profile, content_language="en", cps=14)
+        self.assertEqual(result[0].text, "Notice observation 2.")
+        self.assertEqual(result[1].text, "Look at observation 4.")
+        retry_payload = json.loads(self.client.chat.call_args_list[6].args[0][1]["content"])
+        self.assertEqual(retry_payload["feedback"], {"1": "new_guard_term(only)"})

@@ -64,7 +64,10 @@ def resolve_narration_plan(
     focus = (profile.editorial_focus or profile.intent or profile.subject) if profile else ""
     available = max(0.0, duration - start_offset - tail_padding)
     amount = clamp(density, 0.2, 1.0)
-    count = max(1, min(10, round(duration / 14)))
+    if duration > 180:
+        count = max(1, min(36, round(duration / 25)))
+    else:
+        count = max(1, min(10, round(duration / 14)))
     if strategy == "observe":
         amount *= 0.55
         count = max(1, count // 2)
@@ -1044,7 +1047,7 @@ def _observed_prefix(value: str, language: str, boundary: re.Pattern[str]) -> st
 
 def _review_story_wording(
     client: OllamaClient, segments: list[NarrationSegment], evidence: dict[int, set[str]],
-    sources: dict[int, str], language: str,
+    sources: dict[int, str], language: str, *, rejections: dict[int, str] | None = None,
 ) -> list[NarrationSegment]:
     """Review each contextual rewrite against its single selected observation twice."""
     protected, states = load_prompt(language, "story_guard").splitlines()
@@ -1057,22 +1060,37 @@ def _review_story_wording(
         # Accept decimal commas in captions, but never reinterpret thousands separators.
         return quantities.findall(re.sub(r"(?<=\d),(?=\d{1,2}(?!\d))", ".", value))
 
+    def reject(reason: str, segment: NarrationSegment | None = None) -> None:
+        _rejected("story_review", reason, segment)
+        if rejections is not None and segment is not None:
+            rejections[segment.id] = reason
+
     rows = {}
     for index, facts in evidence.items():
         segment = segments[index - 1]
         fact = sources.get(segment.id)
         if not fact or not any(_observed_prefix(raw, language, boundary) == fact for raw in facts):
+            reject("source_mismatch", segment)
             continue
         spoken = segment.text
         # Never substitute a new claim requiring a timed witness.
         if asserts_cut(spoken) or any(check(spoken) for check, _ in SUPPORT_EVIDENCE):
+            reject("unsupported_cut_or_action", segment)
             continue
-        if boundary.search(spoken) or numbers(spoken) != numbers(fact):
+        if boundary.search(spoken):
+            reject("inference_boundary", segment)
             continue
-        if guard.findall(spoken.casefold()) != guard.findall(fact.casefold()):
+        if numbers(spoken) != numbers(fact):
+            reject(f"number_mismatch({numbers(fact)}!={numbers(spoken)})", segment)
+            continue
+        new_guards = sorted(set(guard.findall(spoken.casefold())) - set(guard.findall(fact.casefold())))
+        if new_guards:
+            reject(f"new_guard_term({','.join(new_guards)})", segment)
             continue
         # A shorter sentence can omit incidental poses, but cannot add a new one.
-        if set(posture.findall(spoken.casefold())) - set(posture.findall(fact.casefold())):
+        new_postures = sorted(set(posture.findall(spoken.casefold())) - set(posture.findall(fact.casefold())))
+        if new_postures:
+            reject(f"new_posture_state({','.join(new_postures)})", segment)
             continue
         rows[str(index)] = {"fact": fact, "spoken": spoken}
     if not rows:
@@ -1087,18 +1105,31 @@ def _review_story_wording(
         })
         verdict = json.loads(raw)
         if not isinstance(verdict, dict):
+            reject("invalid_review_response")
             return []
     except (ValueError, OllamaError, RecursionError):
+        reject("review_call_failed")
         return []
-    pairs = {int(i): (row["spoken"], row["fact"]) for i, row in rows.items() if verdict.get(i) is True}
+    pairs = {}
+    for i, row in rows.items():
+        if verdict.get(i) is True:
+            pairs[int(i)] = (row["spoken"], row["fact"])
+        else:
+            reject(f"review_rejected(verdict={verdict.get(i)!r})", segments[int(i) - 1])
     verified = _verify_fact_pairs(client, set(pairs.values()), language, instruction="script.paraphrase_check")
-    return [segments[i - 1] for i, pair in pairs.items() if pair in verified]
+    accepted = []
+    for i, pair in pairs.items():
+        if pair in verified:
+            accepted.append(segments[i - 1])
+        else:
+            reject("verify_rejected", segments[i - 1])
+    return accepted
 
 
 def _grounded_segments(
     client: OllamaClient, segments: list[NarrationSegment], scenes: dict[int, Scene],
     brief: str, language: str, *, contextual: bool = False, stage: str = "draft_review",
-    story_sources: dict[int, str] | None = None,
+    story_sources: dict[int, str] | None = None, rejections: dict[int, str] | None = None,
 ) -> list[NarrationSegment]:
     evidence: dict[int, set[str]] = {}
     action_facts: dict[int, set[str]] = {}
@@ -1137,7 +1168,7 @@ def _grounded_segments(
     if not payload:
         return []
     if contextual and story_sources is not None:
-        return _review_story_wording(client, segments, evidence, story_sources, language)
+        return _review_story_wording(client, segments, evidence, story_sources, language, rejections=rejections)
     grounding = "script.context_grounding" if contextual else "script.grounding_instruction"
     prompt = text(language, grounding, brief=brief) + json.dumps(
         payload, ensure_ascii=False,
@@ -1716,7 +1747,7 @@ def generate_script(
             if duration >= 180 and oral_polish and plan.contextual and len(editable) >= 5:
                 copied = sum(not story[s.id - 1].spoken or
                              _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
-                if copied * 2 >= len(editable):
+                if copied >= 2:
                     alternate = polish_story(client, content_language, brief, editable)
                     LOG.info("Requested whole-story wording for %d copied observations", copied)
             rewritten = []
@@ -1728,9 +1759,42 @@ def generate_script(
                 candidate = replace(original, text=wording)
                 if wording != original.text and len(wording) <= 500 and fit([candidate]):
                     rewritten.append(candidate)
+            rejections: dict[int, str] = {}
+            story_sources = {s.id: s.text for s in valid}
             accepted = _grounded_segments(client, rewritten, by_id, brief, content_language,
                                           contextual=plan.contextual, stage="story_review",
-                                          story_sources={s.id: s.text for s in valid})
+                                          story_sources=story_sources, rejections=rejections)
+            retryable_prefixes = ("new_guard_term(", "new_posture_state(", "inference_boundary", "number_mismatch(")
+            if duration >= 180 and oral_polish and plan.contextual and rejections:
+                orig_by_id = {s.id: s for s in valid}
+                retry_sources = [
+                    orig_by_id[s.id] for s in rewritten
+                    if s.id in rejections and s.id in orig_by_id
+                    and rejections[s.id].startswith(retryable_prefixes)
+                ]
+                if retry_sources:
+                    retry_words = polish_story(
+                        client, content_language, brief, retry_sources,
+                        feedback={s.id: rejections[s.id] for s in retry_sources},
+                    )
+                    retry_candidates = []
+                    for original in retry_sources:
+                        wording = retry_words.get(original.id, "")
+                        if not wording:
+                            continue
+                        wording = _clean_text(wording, content_language)
+                        candidate = replace(original, text=wording)
+                        if wording != original.text and len(wording) <= 500 and fit([candidate]):
+                            retry_candidates.append(candidate)
+                    if retry_candidates:
+                        recovered = _grounded_segments(
+                            client, retry_candidates, by_id, brief, content_language,
+                            contextual=plan.contextual, stage="story_review_retry",
+                            story_sources=story_sources,
+                        )
+                        accepted.extend(recovered)
+                        LOG.info("Story polish retry recovered %d of %d rejected paraphrases",
+                                 len(recovered), len(retry_candidates))
             LOG.info("Narration story verified %d of %d paraphrases", len(accepted), len(rewritten))
             revised = {s.id: s for s in accepted}
             selected = [revised.get(s.id, s) for s in valid]

@@ -98,14 +98,20 @@ def _outline(
 
 
 def polish_story(
-    client: OllamaClient, language: str, brief: str, lines: list[NarrationSegment],
+    client: OllamaClient, language: str, brief: str, lines: list[NarrationSegment], *,
+    feedback: dict[int, str] | None = None,
 ) -> dict[int, str]:
     """Request one editorial pass when the writer copied most of the observations."""
     facts = {str(s.id): s.text for s in lines if not s.action_evidence}
+    if not facts:
+        return {}
+    payload: dict = {"brief": brief, "facts": facts}
+    if feedback:
+        payload["feedback"] = {str(k): v for k, v in feedback.items() if str(k) in facts}
     try:
         raw = client.chat([
             {"role": "system", "content": load_prompt(language, "story_polish")},
-            {"role": "user", "content": json.dumps({"brief": brief, "facts": facts}, ensure_ascii=False)},
+            {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
         ], temperature=0.2, retries=1, max_tokens=2400,
             response_schema=_object({i: {"type": "string", "maxLength": 500} for i in facts}))
         data = json.loads(raw)
@@ -124,7 +130,7 @@ def plan_story(
     available = len({s.scene_ids[0] for s in catalog.values()})
     if available < 3:
         return None
-    default = min(available, 16, max(3, suggested))
+    default = min(available, 36, max(3, suggested))
     context = {"brief": brief, "focus": focus, "style": style, "seconds": round(duration, 1),
                "budget": budget, "default_count": default}
     count = default
@@ -134,13 +140,13 @@ def plan_story(
                 {"role": "system", "content": load_prompt(language, "story_intent")},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)},
             ], temperature=0, max_tokens=600, retries=2, response_schema=_object({
-                "count": {"type": "integer", "minimum": 0, "maximum": 16},
+                "count": {"type": "integer", "minimum": 0, "maximum": 36},
                 "subject": {"type": "string"}, "opening": {"type": "string"}, "closing": {"type": "string"},
                 "direction": {"type": "string"}, "avoid": {"type": "string"},
             }))
             parsed = json.loads(raw)
             if (not isinstance(parsed, dict) or type(parsed.get("count")) is not int
-                    or not 0 <= parsed["count"] <= 16
+                    or not 0 <= parsed["count"] <= 36
                     or not all(isinstance(parsed.get(k), str) for k in ("direction", "avoid"))):
                 return None
             if not parsed["count"]:

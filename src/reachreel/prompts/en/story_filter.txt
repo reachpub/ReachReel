@@ -1,3 +1,3 @@
-(?i)lettering|typeface|black border|end credits|closing credits|no other|no visible|camera pans|fades? to white|possibly|perhaps|appears to be|seems to|wearing|dressed in|because
+(?i)lettering|typeface|black border|end credits|closing credits|no other|no visible|camera pans|fades? to white|possibly|perhaps|appears to be|seems to|wearing|dressed in|because|utility pole|power line|blurry building|scene cuts to
 (?i)identit|occupation|profession|job titles
 (?i)\b(?:soldiers?|officers?|police|teachers?|students?|tourists?|staff|athletes?|presenters?)\b
