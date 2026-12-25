@@ -58,6 +58,16 @@ def _similar(left: str, right: str) -> bool:
             and (matcher.ratio() >= 0.86 or matcher.find_longest_match().size >= max(10, 0.72 * max(len(left), len(right)))))
 
 
+def _repeats_adjacent(left: str, right: str) -> bool:
+    """Detect consecutive observations describing the same static landmark/framing."""
+    if _similar(left, right):
+        return True
+    if min(len(left), len(right)) < 18 or re.findall(r"\d+", left) != re.findall(r"\d+", right):
+        return False
+    matcher = SequenceMatcher(None, left, right)
+    return matcher.ratio() >= 0.38 and matcher.find_longest_match().size >= 4
+
+
 def _object(properties: dict) -> dict:
     return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
 
@@ -219,7 +229,8 @@ def plan_story(
                     previous = [catalog[line.evidence_id].text for line in lines]
                     for line in chosen:
                         fact = catalog[line.evidence_id].text
-                        if any(_similar(earlier, fact) for earlier in previous):
+                        adjacent = bool(previous) and _repeats_adjacent(previous[-1], fact)
+                        if adjacent or any(_similar(earlier, fact) for earlier in previous):
                             repeated.append(fact)
                         previous.append(fact)
                     if repeated and not attempt:
