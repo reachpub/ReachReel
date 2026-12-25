@@ -35,6 +35,17 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         items.addItem(withTitle: text("Quit ReachReel", "退出 ReachReel"),
                       action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         app.submenu = items
+        let file = NSMenuItem()
+        main.addItem(file)
+        let fileMenu = NSMenu(title: text("File", "文件"))
+        let openVideoItem = fileMenu.addItem(withTitle: text("Open Video File…", "打开视频文件…"),
+                                             action: #selector(openVideoFile), keyEquivalent: "o")
+        openVideoItem.target = self
+        let openFolderItem = fileMenu.addItem(withTitle: text("Open Folder (Batch)…", "打开文件夹（批量处理）…"),
+                                              action: #selector(openBatchFolder), keyEquivalent: "O")
+        openFolderItem.keyEquivalentModifierMask = [.command, .shift]
+        openFolderItem.target = self
+        file.submenu = fileMenu
         let edit = NSMenuItem()
         main.addItem(edit)
         let clipboard = NSMenu(title: text("Edit", "编辑"))
@@ -73,6 +84,14 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         showStudioControl("settings")
     }
 
+    @objc private func openVideoFile() {
+        showStudioControl("open-video")
+    }
+
+    @objc private func openBatchFolder() {
+        showStudioControl("open-folder")
+    }
+
     @objc private func openGuide() {
         showStudioControl("guide")
     }
@@ -81,13 +100,20 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         guard let web, local(web.url) else { return }
         let script = """
         (() => {
-          if (document.body.dataset.setup === "open") {
+          const studio = document.getElementById("studio");
+          if (studio && studio.dataset.setup === "open") {
             document.getElementById("setup-close").click();
           }
           if ("\(control)" === "settings") {
             if (document.getElementById("system-workspace").hidden) {
               document.getElementById("system-open").click();
             }
+          } else if ("\(control)" === "open-video") {
+            const input = document.getElementById("video-file");
+            if (input) input.click();
+          } else if ("\(control)" === "open-folder") {
+            const folder = document.getElementById("folder-files") || document.getElementById("batch-files");
+            if (folder) folder.click();
           } else {
             const guide = document.getElementById("start-guide");
             if (!guide.open) document.getElementById("guide-open").click();
