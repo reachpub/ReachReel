@@ -90,8 +90,10 @@ def _proposal(raw: str, lines: dict[int, str], values: dict[str, Any], *, combin
             if text.strip() != lines[key]:
                 revised[str(key)] = text.strip()
         # Some models echo saved lines alongside a settings change. Only count real edits.
-        if (updates and revised and not combined) or not (reply.strip() or revised or updates):
+        if updates and revised and not combined:
             raise ValueError
+        if not (reply.strip() or revised or updates):
+            return t("studio_create.chat_no_change"), revised, updates
         return reply.strip(), revised, updates
     except (TypeError, ValueError, OverflowError, RecursionError) as exc:
         raise ValueError(t("studio_create.chat_invalid")) from exc
