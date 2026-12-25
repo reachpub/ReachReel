@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -18,6 +19,7 @@ from .stage_inputs import continuation_stages, production_stages
 from .studio_system_service import SYSTEM_SECTIONS
 from .studio_tools_service import PROJECT_ACTIONS, project_revision
 
+LOG = logging.getLogger(__name__)
 _FIELDS = tuple(key for key, (_, _, bounds) in EDITABLE_SETTINGS.items() if bounds)
 _ACTIONS = ("edit", "produce", "tasks", "youtube", *PROJECT_ACTIONS, *SYSTEM_SECTIONS, "voices", "voice_design", "report")
 _RESPONSE = {
@@ -103,6 +105,9 @@ def _tool_options(action: str, options: Any) -> dict:
     # Some local models echo the default caption mode when changing speech speed.
     if action != "subtitles" and options.get("timing") == "speech":
         options = {key: value for key, value in options.items() if key != "timing"}
+    # A script rewrite always regenerates; tolerate an echoed refresh flag.
+    if action == "script" and isinstance(options.get("refresh"), bool):
+        options = {key: value for key, value in options.items() if key != "refresh"}
     if options.keys() - allowed.get(action, set()):
         raise ValueError
     if "subtitle_mode" in options and options["subtitle_mode"] not in ("selectable", "always-on"):
@@ -203,10 +208,11 @@ def suggest_edit(
                 response = json.loads(raw)
                 if not isinstance(response, dict) or not {"reply", "lines", "settings"} <= response.keys():
                     raise ValueError
-                if not attempt and response.get("action") == "produce" and response["lines"]:
+                if not attempt and response.get("action") in ("produce", "script") and response["lines"]:
                     # Reclassify contradictory intent once. Never apply the rejected edits.
-                    schema["properties"]["action"] = {"type": "string", "enum": ["edit", "produce"]}
-                    payload["conflict"] = "produce requires empty lines"
+                    conflict_action = response["action"]
+                    schema["properties"]["action"] = {"type": "string", "enum": ["edit", conflict_action]}
+                    payload["conflict"] = f"{conflict_action} requires empty lines"
                     messages = [messages[0], {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
                     continue
                 break
@@ -225,6 +231,9 @@ def suggest_edit(
         # Some models put the workflow name in the direction for a render.
         if action in ("render", "translate", "subtitles") and direction.strip().lower() == "youtube":
             action, direction, options = "youtube", "", {}
+        # Regenerating with new context is a script rewrite, not an unchanged produce chain.
+        if action == "produce" and direction.strip().lower() == "script":
+            action, direction, options = "script", message.strip()[:500], {}
         if action != "edit":
             if (set(response) != {"reply", "lines", "settings"} or response["lines"]
                     or not isinstance(response["reply"], str) or not isinstance(response["settings"], dict)
@@ -248,6 +257,7 @@ def suggest_edit(
             return {"ok": True, "action": action, "direction": direction.strip(),
                     "revision": revision, "options": options}
     except (TypeError, ValueError, RecursionError) as exc:
+        LOG.warning("Studio chat response rejected: %s", type(exc).__name__)
         raise ValueError(t("studio_create.chat_invalid")) from exc
     if long_script:
         raise ValueError(t("studio_create.chat_long"))

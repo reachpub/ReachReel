@@ -276,6 +276,37 @@ class StudioChatTest(unittest.TestCase):
         self.assertEqual(self.ask()[0], 400)
         self.model.assert_not_called()
 
+    def test_script_regeneration_tolerates_refresh_flag_and_produce_script_alias(self):
+        self.model.side_effect = None
+        self.model.return_value = json.dumps({
+            "action": "script", "direction": "Aquarium fish and coral",
+            "options": {"refresh": True}, "reply": "", "lines": [], "settings": {},
+        })
+        code, data = self.ask("Aquarium fish and coral. Regenerate video.")
+        self.assertEqual(code, 200)
+        self.assertEqual(data["action"], "script")
+        self.assertEqual(data["options"], {})
+
+        self.model.return_value = json.dumps({
+            "action": "produce", "direction": "script",
+            "options": {}, "reply": "", "lines": [], "settings": {},
+        })
+        code, data = self.ask("Aquarium fish and coral. Regenerate video.")
+        self.assertEqual(code, 200)
+        self.assertEqual(data["action"], "script")
+        self.assertEqual(data["direction"], "Aquarium fish and coral. Regenerate video.")
+
+        self.model.side_effect = [
+            json.dumps({"action": "script", "direction": "Aquarium", "reply": "",
+                        "lines": [{"id": 2, "text": "Echo"}], "settings": {}}),
+            json.dumps({"action": "script", "direction": "Aquarium", "reply": "",
+                        "lines": [], "settings": {}}),
+        ]
+        code, data = self.ask("Aquarium fish and coral. Regenerate video.")
+        self.assertEqual(code, 200)
+        self.assertEqual(data["action"], "script")
+        self.assertEqual(self.model.call_count, 4)
+
 
 class StudioTranslationTest(unittest.TestCase):
     def test_switching_languages_cannot_remove_interactive_elements(self):
