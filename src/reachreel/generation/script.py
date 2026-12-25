@@ -1814,7 +1814,7 @@ def generate_script(
             # independently so one unsupported phrase cannot discard the whole story.
             alternate = {}
             editable = [s for s in valid if not s.action_evidence]
-            if oral_polish and plan.contextual and len(editable) >= 3:
+            if oral_polish and plan.contextual and len(editable) >= 2:
                 copied = sum(not story[s.id - 1].spoken or
                              _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
                 if copied >= 2:
