@@ -2,6 +2,22 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- Redesign Studio Voice Center into three tabs: Built-in Voices (filter by language, gender, and engine, audition, tune speed and Qwen3 emotion/delivery instructions, and persist a default voice), My Voices & Clone (in-app microphone recording with reading prompts, live level meter, playback, pre-save clone audition, and optional set-as-default), and AI Voice Design.
+- Add `POST /api/voices/default` (persisting default built-in voice or voice profile to `config.toml`) and `POST /api/voices/preview` (cached WAV audition for built-in voices, saved profiles, and unsaved clone drafts), and include the current default voice in `GET /api/voices`.
+- Add narration voice and optional video style selectors to Studio AI Create (Single Video and Batch) with instant voice preview and `X-ReachReel-Builtin-Voice` / `X-ReachReel-Style` import headers.
+- Add one-click Video Style presets (Casual Vlog, Short-Form Punchy, Documentary, Cinematic, Commentary) with a live WYSIWYG subtitle preview stage and tone audition in Studio Workbench, linking subtitle appearance and narration speed/delivery.
+- Add Analyze-Only queue display, live per-file scan progress (`GET /api/catalogs/{id}`), local video preview, and cancellation in Studio AI Create, plus whole-card click selection for analyzed clips.
+- Grant local-only microphone capture permission in the macOS desktop app (`NSMicrophoneUsageDescription` in `Info.plist` and `WKUIDelegate` media capture permission for `127.0.0.1`).
+
+### Fixed
+
+- Stop preview media flickering in Studio AI Create by caching video/image elements by raw URL and skipping token query parameters on `blob:` URLs, and display analyzed scene counts consistently in batch view.
+- Fix Studio Analyze-Only `Input validation failed` by sending `"orientation": "any"`, localize validation errors in Chinese, allow macOS `Settings…` and topbar Voice/Settings buttons to open in AI Create mode, and add a dismiss button and `Escape` shortcut to the setup check overlay.
+
 ## [0.13.0] - 2026-12-26
 
 ### Fixed

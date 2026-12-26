@@ -875,7 +875,8 @@
     const enabled = state.job && (ai ? editing || (!state.job.has_final && state.job.runtime_state === "idle")
       : $("overlay-toggle").checked);
     const time = activeVideo().currentTime || 0;
-    const cue = enabled && state.cuesDraft.find(c => time >= c.start && time < c.end);
+    let cue = enabled && state.cuesDraft.find(c => time >= c.start && time < c.end);
+    if (!cue && enabled && editing && state.cuesDraft.length) cue = state.cuesDraft[0];
     overlay.hidden = !cue;
     if (!cue) return;
     const settings = state.job.settings || {};
@@ -884,6 +885,10 @@
     const size = Number($("set-sub-size").value) || settings.subtitle_size || 48;
     const scale = activeVideo().clientHeight / (settings.output_height || state.job.video?.height || 1080);
     overlay.style.fontSize = Math.max(12, Math.round(size * (scale || 0.42))) + "px";
+    const marginV = Number($("set-sub-margin-v").value);
+    if (Number.isFinite(marginV)) {
+      overlay.style.bottom = Math.max(8, Math.round(marginV * (scale || 0.35))) + "px";
+    }
     if (overlay.textContent === cue.text) return;
     const span = document.createElement("span");
     span.textContent = cue.text;
@@ -1222,6 +1227,139 @@
     $("set-sub-render").value = s.subtitle_render || "outline";
     $("set-sub-margin-v").value = s.subtitle_margin_v ?? 36;
     $("set-burn-sub").checked = s.burn_subtitles !== false;
+    updateLiveSubtitlePreview();
+  }
+
+  const WB_STYLE_PRESETS = [
+    {
+      id: "travel_vlog",
+      zh: "轻松 Vlog",
+      en: "Casual Vlog",
+      descZh: "温暖自然 · 白字黑描边",
+      descEn: "Warm natural · outlined",
+      speed: 1.0,
+      instruct: "温暖自然，像朋友聊天一样轻松",
+      subtitle_preset: "",
+      subtitle_render: "outline",
+      subtitle_size: 46,
+      subtitle_margin_v: 48,
+    },
+    {
+      id: "casual",
+      zh: "抖音快节奏",
+      en: "Short-Form Punchy",
+      descZh: "轻快活力 · 黑底大字",
+      descEn: "Upbeat · boxed bold",
+      speed: 1.08,
+      instruct: "轻快有活力，节奏明快",
+      subtitle_preset: "douyin",
+      subtitle_render: "box",
+      subtitle_size: 56,
+      subtitle_margin_v: 120,
+    },
+    {
+      id: "documentary",
+      zh: "纪录片旁白",
+      en: "Documentary",
+      descZh: "沉稳舒缓 · 横屏细描边",
+      descEn: "Steady calm · clean outline",
+      speed: 0.94,
+      instruct: "沉稳舒缓，纪录片旁白感",
+      subtitle_preset: "landscape",
+      subtitle_render: "outline",
+      subtitle_size: 42,
+      subtitle_margin_v: 40,
+    },
+    {
+      id: "literary",
+      zh: "电影文艺",
+      en: "Cinematic",
+      descZh: "温柔克制 · 纯白无底框",
+      descEn: "Gentle · minimal plain",
+      speed: 0.92,
+      instruct: "温柔克制，富有画面感",
+      subtitle_preset: "",
+      subtitle_render: "none",
+      subtitle_size: 40,
+      subtitle_margin_v: 44,
+    },
+    {
+      id: "commentary",
+      zh: "专业解说",
+      en: "Commentary",
+      descZh: "清晰稳重 · 半透明底框",
+      descEn: "Clear · translucent box",
+      speed: 1.02,
+      instruct: "清晰稳重，条理分明",
+      subtitle_preset: "",
+      subtitle_render: "box",
+      subtitle_size: 48,
+      subtitle_margin_v: 44,
+    },
+  ];
+  let activeWbStyle = WB_STYLE_PRESETS[0];
+  let wbStylePreviewAudio = null;
+  let wbStylePreviewUrl = "";
+
+  function updateLiveSubtitlePreview() {
+    const textEl = $("sub-live-text");
+    const metaEl = $("sub-live-meta");
+    if (!textEl) return;
+    const isZh = String(state.lang || "zh").toLowerCase().startsWith("zh");
+    const firstCue = state.cuesDraft?.find((c) => (c.text || "").trim())?.text;
+    textEl.textContent = firstCue || (isZh
+      ? "海风吹过岸边，阳光洒在微亮的水面上"
+      : "Warm sunlight glides across the quiet shoreline");
+    const renderMode = $("set-sub-render")?.value || "outline";
+    const size = Math.max(16, Math.min(120, Number($("set-sub-size")?.value) || 48));
+    const marginV = Math.max(0, Math.min(600, Number($("set-sub-margin-v")?.value) || 36));
+    const preset = $("set-sub-preset")?.value || "";
+    const burn = $("set-burn-sub")?.checked !== false;
+    textEl.className = "sub-live-text look-" + renderMode;
+    textEl.style.fontSize = Math.max(12, Math.min(28, Math.round(size * 0.34))) + "px";
+    const bottomPct = preset === "douyin" ? 26 : preset === "reels" || preset === "shorts" ? 22 : Math.min(35, Math.max(8, Math.round(marginV / 6)));
+    textEl.style.bottom = bottomPct + "%";
+    textEl.style.opacity = burn ? "1" : "0.6";
+    if (metaEl) {
+      const lookName = { outline: isZh ? "白字黑描边" : "Outline", box: isZh ? "半透明黑底框" : "Box", none: isZh ? "纯白无底" : "Plain" }[renderMode] || renderMode;
+      metaEl.textContent = (isZh ? `实时效果：${lookName} · ${size}px` : `Live: ${lookName} · ${size}px`)
+        + (preset ? ` · ${preset}` : "")
+        + (activeWbStyle ? ` · ${isZh ? "语气" : "Tone"}: ${activeWbStyle.speed}x` : "");
+    }
+    updateSubtitleOverlay();
+  }
+
+  function renderWbStylePresets() {
+    const grid = $("wb-style-presets");
+    if (!grid) return;
+    const isZh = String(state.lang || "zh").toLowerCase().startsWith("zh");
+    grid.textContent = "";
+    for (const preset of WB_STYLE_PRESETS) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "wb-style-card" + (activeWbStyle?.id === preset.id ? " selected" : "");
+      const title = document.createElement("strong");
+      title.textContent = isZh ? preset.zh : preset.en;
+      const desc = document.createElement("span");
+      desc.textContent = isZh ? preset.descZh : preset.descEn;
+      card.append(title, desc);
+      card.onclick = () => {
+        activeWbStyle = preset;
+        $("set-sub-preset").value = preset.subtitle_preset;
+        $("set-sub-render").value = preset.subtitle_render;
+        $("set-sub-size").value = preset.subtitle_size;
+        $("set-sub-margin-v").value = preset.subtitle_margin_v;
+        $("set-burn-sub").checked = true;
+        for (const key of ["subtitle_preset", "subtitle_render", "subtitle_size", "subtitle_margin_v", "burn_subtitles"]) {
+          drafts.set(key, fieldValue(key));
+        }
+        if ($("seg-speed")) $("seg-speed").value = preset.speed;
+        if ($("seg-instruct")) $("seg-instruct").value = preset.instruct;
+        renderWbStylePresets();
+        updateLiveSubtitlePreview();
+      };
+      grid.appendChild(card);
+    }
   }
 
   function renderCues() {
@@ -2779,6 +2917,8 @@
       && !$("import-form").hidden && !importing;
   }
 
+  let voiceCenter = null;
+
   function openVoices(section, trigger = document.activeElement) {
     systemTools?.close();
     if ($("voice-workspace").hidden) {
@@ -2793,6 +2933,7 @@
       if (id !== section) $(id).querySelector("audio")?.pause();
       $(id).hidden = id !== section || (id === "voice-details" && !$("voice-details-title").textContent);
     }
+    if (voiceCenter) voiceCenter.onOpen(section);
     renderProfiles();
     renderNavigation();
   }
@@ -2800,6 +2941,7 @@
   let voiceTrigger;
   function closeVoices(restore = false) {
     if ($("voice-workspace").hidden !== false) return;
+    voiceCenter?.stopMic(false);
     for (const audio of $("voice-workspace").querySelectorAll("audio")) audio.pause();
     $("studio").dataset.voices = "";
     $("voice-workspace").hidden = true;
@@ -2835,6 +2977,19 @@
       const row = document.createElement("div");
       row.className = "voice-profile-row";
       row.appendChild(profile);
+      if (option.value && voiceCenter) {
+        const isDef = voiceCenter.getDefaultProfile() === option.value;
+        const defBtn = document.createElement("button");
+        defBtn.type = "button";
+        defBtn.className = "btn compact" + (isDef ? " primary" : "");
+        defBtn.textContent = isDef ? (String(state.lang || "zh").startsWith("zh") ? "当前默认" : "Default") : (String(state.lang || "zh").startsWith("zh") ? "设为默认" : "Set Default");
+        defBtn.disabled = isDef;
+        defBtn.addEventListener("click", async () => {
+          await voiceCenter.saveDefaultProfile(option.value);
+          renderProfiles();
+        });
+        row.appendChild(defBtn);
+      }
       if (option.value && projectTools) row.appendChild(projectTools.detailButton(option.value));
       list.appendChild(row);
 
@@ -2872,9 +3027,18 @@
   }
 
   function bindProfiles() {
+    if (typeof window.bindVoiceCenter === "function") {
+      voiceCenter = window.bindVoiceCenter({ state, api, showToast, openVoices, closeVoices, loadProfiles });
+    }
     const audio = $("voice-preview");
     let saving = false;
     $("voice-hub").addEventListener("click", () => $("voice-workspace").hidden ? showProfiles() : closeVoices(true));
+    if ($("top-voices")) {
+      $("top-voices").addEventListener("click", () => $("voice-hub").click());
+    }
+    if ($("top-settings")) {
+      $("top-settings").addEventListener("click", () => $("system-open").click());
+    }
     $("profiles-close").addEventListener("click", () => closeVoices(true));
     $("profiles-create").addEventListener("click", openClone);
     let initialized = false;
@@ -2884,6 +3048,7 @@
         $("profile-lang").value = $("video-lang").value || state.importOptions?.fixed_language || (state.lang === "en" ? "en" : "zh");
         initialized = true;
       }
+      $("profile-text").required = $("profile-engine").value === "qwen3";
       openVoices("voice-clone");
     }
     $("clone-btn").addEventListener("click", openClone);
@@ -2901,7 +3066,7 @@
       releaseAudio();
       $("voice-form").reset();
       renderFilePicker("voice-file");
-      $("profile-text").required = false;
+      $("profile-text").required = $("profile-engine").value === "qwen3";
       $("voice-error").hidden = true;
       initialized = false;
     }
@@ -2917,8 +3082,9 @@
     $("voice-form").addEventListener("submit", async event => {
       event.preventDefault();
       const file = $("voice-file").files[0];
+      const hasRec = Boolean(voiceCenter?.hasRecordedAudio());
       if (saving) return;
-      if (!file) {
+      if (!file && !hasRec) {
         $("voice-error").textContent = tr("recording_required");
         $("voice-error").hidden = false;
         $("voice-file-pick").focus();
@@ -2929,38 +3095,50 @@
         name: $("profile-name").value, voice_engine: $("profile-engine").value,
         speed: $("profile-speed").valueAsNumber, pitch: $("profile-pitch").valueAsNumber,
         reference_text: $("profile-text").value.trim(), content_language: $("profile-lang").value,
+        voice_polish: $("profile-polish")?.value || "crisp",
         authorized: $("voice-permission").checked,
       };
       $("voice-error").hidden = true;
       saving = $("voice-create").disabled = $("voice-close").disabled = true;
       $("voice-create").textContent = tr("voice_saving");
       try {
-        if (file.size > 24 * 1024 * 1024) throw new Error(tr("voice_invalid"));
-        // Decode only in the browser. Never send a container, filename or media URL.
-        const context = new OfflineAudioContext(1, 1, 24000);
-        const decoded = await context.decodeAudioData(await file.arrayBuffer());
-        if (decoded.duration < 5 || decoded.duration > 18) throw new Error(tr("voice_invalid"));
-        const mono = new Float32Array(decoded.length);
-        for (let c = 0; c < decoded.numberOfChannels; c++) {
-          const samples = decoded.getChannelData(c);
-          for (let i = 0; i < mono.length; i++) mono[i] += samples[i] / decoded.numberOfChannels;
+        if (hasRec && !file) {
+          const dur = voiceCenter.getRecordedDuration();
+          if (dur < 5 || dur > 18) throw new Error(tr("voice_invalid"));
+          body.pcm = await voiceCenter.getRecordedPcmBase64();
+        } else {
+          if (file.size > 24 * 1024 * 1024) throw new Error(tr("voice_invalid"));
+          // Decode only in the browser. Never send a container, filename or media URL.
+          const context = new OfflineAudioContext(1, 1, 24000);
+          const decoded = await context.decodeAudioData(await file.arrayBuffer());
+          if (decoded.duration < 5 || decoded.duration > 18) throw new Error(tr("voice_invalid"));
+          const mono = new Float32Array(decoded.length);
+          for (let c = 0; c < decoded.numberOfChannels; c++) {
+            const samples = decoded.getChannelData(c);
+            for (let i = 0; i < mono.length; i++) mono[i] += samples[i] / decoded.numberOfChannels;
+          }
+          const pcm = new DataView(new ArrayBuffer(mono.length * 2));
+          mono.forEach((v, i) => pcm.setInt16(i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
+          body.pcm = await fileToBase64(new Blob([pcm]));
         }
-        const pcm = new DataView(new ArrayBuffer(mono.length * 2));
-        mono.forEach((v, i) => pcm.setInt16(i * 2, Math.max(-1, Math.min(1, v)) * 32767, true));
-        body.pcm = await fileToBase64(new Blob([pcm]));
         const profile = await api("/api/voice-profiles", {method: "POST", body});
         addProfile(profile);
+        if ($("voice-set-default")?.checked && voiceCenter) {
+          await voiceCenter.saveDefaultProfile(profile.name);
+        }
         const select = importTarget && canChooseProfile() && importTarget.multiple === batchMode &&
           (batchMode ? importTarget.batch === batch : importTarget.file === selectedVideo);
         if (select) {
           $("voice-profile").value = profile.name;
           $("creation-options").open = true;
         }
+        voiceCenter?.clearRecorded();
         resetClone();
         if (!$("voice-workspace").hidden && !$("voice-clone").hidden) {
           if (select) closeVoices(true);
           else showProfiles();
         }
+        window.dispatchEvent(new CustomEvent("reachreel:voices-updated"));
         showToast(tr(select ? "voice_created" : "profile_saved"));
       } catch (error) {
         $("voice-error").textContent = error instanceof DOMException ? tr("voice_invalid") : error.message;
@@ -3564,6 +3742,82 @@
     });
 
     // Subtitles & Mix settings
+    renderWbStylePresets();
+    updateLiveSubtitlePreview();
+    for (const id of ["set-sub-size", "set-sub-preset", "set-sub-render", "set-sub-margin-v", "set-subtitle_outline", "set-subtitle_box_padding", "set-burn-sub"]) {
+      $(id)?.addEventListener("input", updateLiveSubtitlePreview);
+      $(id)?.addEventListener("change", updateLiveSubtitlePreview);
+    }
+    $("wb-style-preview-voice")?.addEventListener("click", async () => {
+      const btn = $("wb-style-preview-voice");
+      const orig = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = String(state.lang || "zh").startsWith("zh") ? "合成中…" : "Generating…";
+      try {
+        const preset = activeWbStyle || WB_STYLE_PRESETS[0];
+        const s = state.job?.settings || {};
+        const voice = s.voice || "zf_xiaoxiao";
+        const engine = s.tts_engine || "kokoro";
+        const payload = s.voice_profile
+          ? { kind: "profile", voice_profile: s.voice_profile, speed: preset.speed }
+          : {
+            kind: "builtin",
+            engine,
+            voice,
+            speed: preset.speed,
+            instruct: engine === "qwen3" ? preset.instruct : "",
+            content_language: String(state.lang || "zh").startsWith("zh") ? "zh" : "en",
+          };
+        const resp = await fetch("/api/voices/preview", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-ReachReel-Token": state.token || "" },
+          body: JSON.stringify(payload),
+        });
+        if (!resp.ok) {
+          const e = await resp.json().catch(() => ({}));
+          throw new Error(e.message || e.error || resp.statusText);
+        }
+        const blob = await resp.blob();
+        if (wbStylePreviewUrl) URL.revokeObjectURL(wbStylePreviewUrl);
+        wbStylePreviewUrl = URL.createObjectURL(blob);
+        if (!wbStylePreviewAudio) wbStylePreviewAudio = new Audio();
+        wbStylePreviewAudio.pause();
+        wbStylePreviewAudio.src = wbStylePreviewUrl;
+        wbStylePreviewAudio.play().catch(() => {});
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = orig;
+      }
+    });
+    $("wb-style-apply")?.addEventListener("click", async () => {
+      if (!state.jobId || !activeWbStyle) return;
+      const btn = $("wb-style-apply");
+      btn.disabled = true;
+      try {
+        await saveSettings(styleFields);
+        const segs = state.job?.segments || [];
+        const isQwen3 = (state.job?.settings?.tts_engine || "") === "qwen3";
+        for (const seg of segs) {
+          const segPatch = { speed: activeWbStyle.speed };
+          if (isQwen3) segPatch.instruct = activeWbStyle.instruct;
+          await api(`/api/jobs/${encodeURIComponent(state.jobId)}/segments/${encodeURIComponent(seg.id)}`, {
+            method: "PATCH",
+            body: segPatch,
+          });
+        }
+        await loadJob(state.jobId, { keepSelection: true, automatic: true });
+        showToast(String(state.lang || "zh").startsWith("zh")
+          ? `已应用「${activeWbStyle.zh}」字幕样式与旁白语气，点击更新成片即可生效`
+          : `Applied "${activeWbStyle.en}" style to subtitles and narration`);
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     $("save-sub-style-btn").addEventListener("click", async () => {
       if (!state.jobId) return;
       try {

@@ -5,6 +5,13 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
   const isZh = () => String(state.lang || "zh").toLowerCase().startsWith("zh");
   const L = (zh, en) => (isZh() ? zh : en);
+  const friendlyErr = (err) => {
+    const msg = String((err && err.message) || err || "");
+    if (/input validation failed/i.test(msg)) {
+      return L("参数校验失败，请检查输入或重试", "Input validation failed. Please check your settings and retry.");
+    }
+    return msg;
+  };
   const fmt = (sec) => {
     const s = Math.max(0, Number(sec) || 0);
     const m = Math.floor(s / 60);
@@ -20,6 +27,14 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   // Single video state
   let pickedFile = null;
   let briefDraft = "";
+  let singleVoice = ""; // "" (default/auto) | "profile:<name>" | "builtin:<engine>:<voice>"
+  let batchVoice = "";
+  let singleStyle = ""; // "" (auto) | STYLE_PRESETS
+  let batchStyle = "";
+  let voiceCatalog = null;
+  let voiceProfiles = [];
+  let quickPreviewAudio = null;
+  let quickPreviewUrl = "";
   let previewMode = "auto";
   let showProjects = false;
   let jobsCache = [];
@@ -89,29 +104,40 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   let catItems = [];
   let catSummary = "";
   let catScanState = "";
+  let catScanInfo = null;
+  let catQueue = []; // { name, file, url }
+  let catQueueSelected = "";
   let catQuery = "";
   let catOrient = "all";
   let catSelected = new Set();
   let catPreviewIdx = -1;
   let catPollTimer = null;
 
+  function clearCatQueue() {
+    for (const q of catQueue) {
+      if (q.url) URL.revokeObjectURL(q.url);
+    }
+    catQueue = [];
+    catQueueSelected = "";
+  }
+
   let cachedVideo = null;
   let cachedVideoUrl = "";
   let cachedImg = null;
   let cachedImgUrl = "";
 
-  function reuseImg(src) {
-    if (cachedImg && cachedImgUrl === src) return cachedImg;
+  function reuseImg(rawUrl) {
+    if (cachedImg && cachedImgUrl === rawUrl) return cachedImg;
     const img = document.createElement("img");
-    img.src = src;
+    img.src = rawUrl.startsWith("blob:") ? rawUrl : authedUrl(rawUrl);
     img.alt = "";
     cachedImg = img;
-    cachedImgUrl = src;
+    cachedImgUrl = rawUrl;
     return img;
   }
 
-  function reuseVideo(src, id = "") {
-    if (cachedVideo && cachedVideoUrl === src) {
+  function reuseVideo(rawUrl, id = "") {
+    if (cachedVideo && cachedVideoUrl === rawUrl) {
       if (id) cachedVideo.id = id;
       return cachedVideo;
     }
@@ -120,9 +146,9 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     video.controls = true;
     video.playsInline = true;
     video.preload = "metadata";
-    video.src = src;
+    video.src = rawUrl.startsWith("blob:") ? rawUrl : authedUrl(rawUrl);
     cachedVideo = video;
-    cachedVideoUrl = src;
+    cachedVideoUrl = rawUrl;
     return video;
   }
 
@@ -178,14 +204,14 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return "import";
   }
 
-  function effectivePreviewUrl(job) {
+  function effectivePreviewRawUrl(job) {
     if (!job) return "";
-    if (previewMode === "final" && job.has_final && job.final_url) return authedUrl(job.final_url);
-    if (previewMode === "source" && job.source_url) return authedUrl(job.source_url);
+    if (previewMode === "final" && job.has_final && job.final_url) return job.final_url;
+    if (previewMode === "source" && job.source_url) return job.source_url;
     if (job.has_final && job.final_url && !(job.status?.pending_stages || []).length) {
-      return authedUrl(job.final_url);
+      return job.final_url;
     }
-    return job.source_url ? authedUrl(job.source_url) : "";
+    return job.source_url || "";
   }
 
   function seekPreview(sec) {
@@ -197,6 +223,195 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     } catch {
       // ignore if metadata not loaded
     }
+  }
+
+  const VOICE_ZH_NAMES = {
+    zf_xiaoxiao: "小晓（女声·清晰自然）",
+    zf_xiaobei: "小北（女声·明亮活力）",
+    zf_xiaoni: "小妮（女声·温暖柔和）",
+    zf_xiaoyi: "小艺（女声·沉稳叙事）",
+    zm_yunjian: "云健（男声·稳重解说）",
+    zm_yunxi: "云希（男声·年轻随性）",
+    zm_yunxia: "云夏（男声·轻快活泼）",
+    zm_yunyang: "云扬（男声·低沉纪录片）",
+    Serena: "Serena（女声·自然）",
+    Vivian: "Vivian（女声·清亮）",
+    Uncle_Fu: "Uncle_Fu（男声·沉稳）",
+    Dylan: "Dylan（男声·自然）",
+    Eric: "Eric（男声·磁性）",
+  };
+
+  async function refreshVoices() {
+    try {
+      const [cat, prof] = await Promise.all([api("/api/voices"), api("/api/voice-profiles")]);
+      voiceCatalog = cat || null;
+      voiceProfiles = Array.isArray(prof?.profiles) ? prof.profiles : [];
+    } catch {
+      // keep previous snapshot
+    }
+    if (isActive()) render();
+  }
+
+  window.addEventListener("reachreel:voices-updated", () => { refreshVoices(); });
+
+  function defaultVoiceLabel() {
+    const def = voiceCatalog?.default;
+    if (!def) return L("系统自动匹配", "Auto");
+    if (def.voice_profile) return `${def.voice_profile} (${L("克隆", "Cloned")})`;
+    const v = def.voice || def.say_voice || "zf_xiaoxiao";
+    return (isZh() && VOICE_ZH_NAMES[v]) ? VOICE_ZH_NAMES[v] : `${v} · ${def.engine || "kokoro"}`;
+  }
+
+  function applyVoiceHeader(headers, selected) {
+    if (!selected) return;
+    if (selected.startsWith("profile:")) {
+      headers["X-ReachReel-Voice"] = selected.slice("profile:".length);
+    } else if (selected.startsWith("builtin:")) {
+      headers["X-ReachReel-Builtin-Voice"] = selected.slice("builtin:".length);
+    }
+  }
+
+  function renderStylePicker(currentVal, onChange) {
+    const box = el("div", "ai-voice-row");
+    const head = el("div", "ai-voice-head");
+    head.append(el("strong", "", L("视频风格（影响文案口吻与语气）", "Video style (tone & pacing)")));
+    box.append(head);
+    const ctrls = el("div", "ai-voice-controls");
+    const sel = document.createElement("select");
+    const opts = [
+      ["", L("自动匹配（根据画面内容智能决定）", "Auto match from video content")],
+      ["travel_vlog", L("轻松 Vlog（自然随性、像朋友聊天）", "Casual Vlog (warm, conversational)")],
+      ["casual", L("抖音 / 短视频快节奏（明亮有活力）", "Short-Form Punchy (bright, upbeat)")],
+      ["documentary", L("纪录片旁白（沉稳克制、娓娓道来）", "Documentary (calm, measured)")],
+      ["literary", L("电影文艺独白（温柔有画面感）", "Cinematic / Literary (gentle, poetic)")],
+      ["citywalk", L("城市漫步（观察感、轻松舒缓）", "City Walk (observational, relaxed)")],
+      ["commentary", L("专业解说（清晰稳重、条理分明）", "Commentary (clear, structured)")],
+    ];
+    for (const [val, label] of opts) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      opt.textContent = label;
+      sel.append(opt);
+    }
+    sel.value = currentVal;
+    sel.onchange = () => onChange(sel.value);
+    ctrls.append(sel);
+    box.append(ctrls);
+    return box;
+  }
+
+  async function auditionSelectedVoice(selected, btn) {
+    const orig = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = L("合成中…", "…");
+    try {
+      let payload;
+      if (selected.startsWith("profile:")) {
+        payload = { kind: "profile", voice_profile: selected.slice("profile:".length) };
+      } else if (selected.startsWith("builtin:")) {
+        const rest = selected.slice("builtin:".length);
+        const colon = rest.indexOf(":");
+        const engine = rest.slice(0, colon);
+        const voice = rest.slice(colon + 1);
+        const isEn = voice.startsWith("af_") || voice.startsWith("am_") || voice.startsWith("bf_") || voice.startsWith("bm_") || ["Ryan", "Aiden"].includes(voice);
+        payload = { kind: "builtin", engine, voice, content_language: isEn ? "en" : "zh" };
+      } else {
+        const def = voiceCatalog?.default || {};
+        if (def.voice_profile) {
+          payload = { kind: "profile", voice_profile: def.voice_profile };
+        } else {
+          payload = {
+            kind: "builtin",
+            engine: def.engine || "kokoro",
+            voice: def.voice || "zf_xiaoxiao",
+            content_language: isZh() ? "zh" : "en",
+          };
+        }
+      }
+      const resp = await fetch("/api/voices/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-ReachReel-Token": state.token || "" },
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        const e = await resp.json().catch(() => ({}));
+        throw new Error(e.message || e.error || resp.statusText);
+      }
+      const blob = await resp.blob();
+      if (quickPreviewUrl) URL.revokeObjectURL(quickPreviewUrl);
+      quickPreviewUrl = URL.createObjectURL(blob);
+      if (!quickPreviewAudio) quickPreviewAudio = new Audio();
+      quickPreviewAudio.pause();
+      quickPreviewAudio.src = quickPreviewUrl;
+      quickPreviewAudio.play().catch(() => {});
+    } catch (err) {
+      showToast?.(friendlyErr(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  function renderVoicePicker(currentVal, onChange) {
+    const box = el("div", "ai-voice-row");
+    const head = el("div", "ai-voice-head");
+    head.append(el("strong", "", L("旁白音色", "Narration voice")));
+    const manage = el("button", "btn compact", L("管理 / 克隆音色", "Voices & Clone"));
+    manage.type = "button";
+    manage.onclick = () => document.getElementById("voice-hub")?.click();
+    head.append(manage);
+    box.append(head);
+
+    const ctrls = el("div", "ai-voice-controls");
+    const sel = document.createElement("select");
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = L(`自动 / 默认（当前：${defaultVoiceLabel()}）`, `Auto / Default (${defaultVoiceLabel()})`);
+    sel.append(defOpt);
+
+    if (voiceProfiles.length) {
+      const grp = document.createElement("optgroup");
+      grp.label = L("我的克隆 / 自定义音色", "My Cloned / Custom Voices");
+      for (const p of voiceProfiles) {
+        const opt = document.createElement("option");
+        opt.value = "profile:" + p.name;
+        opt.textContent = `${p.name} · ${p.engine}`;
+        grp.append(opt);
+      }
+      sel.append(grp);
+    }
+
+    const voices = voiceCatalog?.voices || {};
+    const zhGrp = document.createElement("optgroup");
+    zhGrp.label = L("内置中文音色", "Built-in Chinese Voices");
+    const enGrp = document.createElement("optgroup");
+    enGrp.label = L("内置英文音色", "Built-in English Voices");
+    for (const [engine, langMap] of Object.entries(voices)) {
+      for (const [locale, names] of Object.entries(langMap || {})) {
+        const isEn = !locale.startsWith("zh");
+        for (const name of names || []) {
+          const val = `builtin:${engine}:${name}`;
+          if ([...zhGrp.children, ...enGrp.children].some((o) => o.value === val)) continue;
+          const opt = document.createElement("option");
+          opt.value = val;
+          opt.textContent = isZh() && VOICE_ZH_NAMES[name] ? `${VOICE_ZH_NAMES[name]} · ${engine}` : `${name} · ${engine}`;
+          (isEn ? enGrp : zhGrp).append(opt);
+        }
+      }
+    }
+    if (zhGrp.childElementCount) sel.append(zhGrp);
+    if (enGrp.childElementCount) sel.append(enGrp);
+
+    sel.value = currentVal;
+    sel.onchange = () => onChange(sel.value);
+
+    const previewBtn = el("button", "btn compact", L("试听", "Preview"));
+    previewBtn.type = "button";
+    previewBtn.onclick = () => auditionSelectedVoice(sel.value, previewBtn);
+
+    ctrls.append(sel, previewBtn);
+    box.append(ctrls);
+    return box;
   }
 
   async function refreshJobs() {
@@ -221,6 +436,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       const headers = { "X-ReachReel-Token": state.token || "" };
       if (file.type) headers["Content-Type"] = file.type;
       if (briefDraft.trim()) headers["X-ReachReel-Brief"] = encodeURIComponent(briefDraft.trim());
+      applyVoiceHeader(headers, singleVoice);
+      if (singleStyle) headers["X-ReachReel-Style"] = singleStyle;
       const resp = await fetch("/api/jobs?" + query, { method: "POST", headers, body: file });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok || data.error) throw new Error(data.message || data.error || resp.statusText);
@@ -235,7 +452,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       if (!jobId) throw new Error(L("未获取到任务 ID", "Missing job ID in response"));
       await loadJob(jobId);
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -256,7 +473,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       statusTone = "ok";
       if (res.job) await loadJob(jobId, { keepSelection: true, automatic: true });
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -282,7 +499,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         await loadJob(job.id, { keepSelection: true, automatic: true });
       }
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -298,7 +515,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       });
       showToast?.(L("已请求取消", "Cancellation requested"));
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
       render();
     }
@@ -354,7 +571,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         statusTone = "";
       }
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -404,7 +621,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       statusMsg = "";
       await loadJob(job.id, { keepSelection: true, automatic: true });
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -483,6 +700,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         const headers = { "X-ReachReel-Token": state.token || "" };
         if (file.type) headers["Content-Type"] = file.type;
         if (batchBrief.trim()) headers["X-ReachReel-Brief"] = encodeURIComponent(batchBrief.trim());
+        applyVoiceHeader(headers, batchVoice);
+        if (batchStyle) headers["X-ReachReel-Style"] = batchStyle;
         const resp = await fetch("/api/jobs?" + query, { method: "POST", headers, body: file });
         const data = await resp.json().catch(() => ({}));
         const jobId = data.job_id || data.id || "";
@@ -499,7 +718,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       statusTone = "ok";
       batchPollTimer = setTimeout(refreshBatchQueue, 1500);
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -524,7 +743,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       method: "POST",
       body: {
         controls: {
-          theme: "", preset: "all", quality: "all", orientation: "all",
+          theme: "", preset: "all", quality: "all", orientation: "any",
           speech: "any", no_people: false, dedup: false, limit: 0,
           mode: "separate", basic: catBasic, review: true, brief: "",
         },
@@ -542,7 +761,11 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     if (!catKey || intent !== "analyze" || !isActive()) return;
     try {
       const info = await api(`/api/catalogs/${encodeURIComponent(catKey)}`);
-      catScanState = info.scan?.status || "";
+      catScanInfo = info.scan || null;
+      catScanState = catScanInfo?.status || "";
+      if (!catQueue.length && Array.isArray(catScanInfo?.files) && catScanInfo.files.length) {
+        catQueue = catScanInfo.files.map((name) => ({ name, file: null, url: "" }));
+      }
       if (info.indexed && !["running", "queued"].includes(catScanState)) {
         await loadCatalogItems(catKey);
         statusMsg = L(`分析完成：共 ${catItems.length} 条素材`, `Analysis complete: ${catItems.length} clips`);
@@ -551,7 +774,9 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         return;
       }
       if (catScanState === "failed" || catScanState === "canceled") {
-        statusMsg = L("分析未完成，可重新开始", "Analysis stopped.");
+        statusMsg = catScanState === "canceled"
+          ? L("分析已取消", "Analysis canceled.")
+          : L("分析未完成，可重新开始", "Analysis stopped.");
         statusTone = "error";
         render();
         return;
@@ -559,7 +784,23 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       render();
       catPollTimer = setTimeout(pollCatalog, 2000);
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
+      statusTone = "error";
+      render();
+    }
+  }
+
+  async function cancelCatalogScan() {
+    if (!catKey) return;
+    try {
+      await api(`/api/catalogs/${encodeURIComponent(catKey)}/cancel`, { method: "POST", body: {} });
+      catScanState = "canceled";
+      statusMsg = L("已请求取消分析", "Cancellation requested");
+      statusTone = "";
+      showToast?.(L("已请求取消分析", "Cancellation requested"));
+      render();
+    } catch (err) {
+      statusMsg = friendlyErr(err);
       statusTone = "error";
       render();
     }
@@ -574,6 +815,9 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     catItems = [];
     catSelected.clear();
     catPreviewIdx = -1;
+    catScanInfo = null;
+    clearCatQueue();
+    catQueue = selected.map((file) => ({ name: file.name, file, url: URL.createObjectURL(file) }));
     render();
     try {
       const label = catName.trim() || L(`分析任务 ${new Date().toLocaleTimeString()}`, `Analysis ${new Date().toLocaleTimeString()}`);
@@ -598,11 +842,12 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       });
       catFiles = [];
       catScanState = "running";
-      statusMsg = L("正在分析每个视频的标题、描述与快照…", "Analyzing titles, descriptions, and snapshots…");
+      catScanInfo = { status: "running", files: catQueue.map((q) => q.name), done: 0, total: catQueue.length, current: catQueue[0]?.name || "", message: "", elapsed: 0 };
+      statusMsg = L(`正在分析 ${catQueue.length} 个视频…`, `Analyzing ${catQueue.length} videos…`);
       await loadCollections();
       catPollTimer = setTimeout(pollCatalog, 1500);
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -630,7 +875,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     busy = true;
     try {
       const controls = {
-        theme: "", preset: "all", quality: "all", orientation: "all",
+        theme: "", preset: "all", quality: "all", orientation: "any",
         speech: "any", no_people: false, dedup: false, limit: 0,
         mode: "separate", basic: catBasic, review: true, brief: "",
       };
@@ -660,7 +905,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       statusMsg = L("已转入制作队列", "Sent to production queue");
       statusTone = "ok";
     } catch (err) {
-      statusMsg = err.message || String(err);
+      statusMsg = friendlyErr(err);
       statusTone = "error";
     } finally {
       busy = false;
@@ -804,6 +1049,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       }
     };
     scroll.append(drop);
+    scroll.append(renderVoicePicker(singleVoice, (v) => { singleVoice = v; }));
+    scroll.append(renderStylePicker(singleStyle, (v) => { singleStyle = v; }));
 
     const briefCard = el("div", "ai-card");
     briefCard.append(el("h3", "ai-section-title", L("创作要求（可选）", "Creative brief (optional)")));
@@ -1237,6 +1484,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     scroll.append(pickerCard);
 
     if (batchFiles.length) scroll.append(renderPickerChecklist(batchFiles, render));
+    scroll.append(renderVoicePicker(batchVoice, (v) => { batchVoice = v; }));
+    scroll.append(renderStylePicker(batchStyle, (v) => { batchStyle = v; }));
 
     const opt = el("div", "ai-card");
     const row = el("div", "ai-row");
@@ -1375,9 +1624,11 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       sel.onchange = async () => {
         catKey = sel.value;
         catSelected.clear();
+        clearCatQueue();
+        catScanInfo = null;
         if (catKey) {
           await loadCatalogItems(catKey).catch((err) => {
-            statusMsg = err.message;
+            statusMsg = friendlyErr(err);
             statusTone = "error";
           });
         } else {
@@ -1442,7 +1693,58 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     optRow.append(nameInput, modeSel);
     scroll.append(optRow);
 
-    if (["running", "queued"].includes(catScanState)) {
+    if (catQueue.length && !catItems.length) {
+      const qCard = el("div", "ai-card");
+      const qHead = el("div", "ai-row");
+      qHead.style.justifyContent = "space-between";
+      const running = ["running", "queued"].includes(catScanState);
+      qHead.append(el("strong", "", L(`分析队列（${catQueue.length}）`, `Analysis queue (${catQueue.length})`)));
+      if (running && catKey) {
+        const cancelBtn = el("button", "btn compact", L("取消分析", "Cancel"));
+        cancelBtn.type = "button";
+        cancelBtn.onclick = () => cancelCatalogScan();
+        qHead.append(cancelBtn);
+      }
+      qCard.append(qHead);
+      const total = Number(catScanInfo?.total) || catQueue.length;
+      const done = Math.min(total, Number(catScanInfo?.done) || 0);
+      if (running) {
+        const pbar = el("progress", "ai-progress");
+        pbar.max = total;
+        pbar.value = done;
+        qCard.append(pbar);
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        const elText = catScanInfo?.elapsed ? ` · ${L("已用 ", "elapsed ")}${fmt(catScanInfo.elapsed)}` : "";
+        qCard.append(el("p", "ai-muted", `${L("进度", "Progress")} ${done}/${total} (${pct}%)${elText}`));
+      }
+      const list = el("div", "ai-project-list");
+      list.style.marginTop = "8px";
+      const curName = catScanInfo?.current || "";
+      catQueue.forEach((entry, idx) => {
+        const isCurrent = running && (curName ? entry.name === curName : idx === Math.min(done, catQueue.length - 1));
+        const isSel = (catQueueSelected || curName) === entry.name || (!catQueueSelected && !curName && idx === 0);
+        const row = el("div", "ai-project-item");
+        if (isSel) row.style.borderColor = "#6b7cff";
+        const nameEl = el("span", "", entry.name);
+        nameEl.style.overflow = "hidden";
+        nameEl.style.textOverflow = "ellipsis";
+        nameEl.style.whiteSpace = "nowrap";
+        const badgeText = catScanState === "canceled" ? L("已取消", "Canceled")
+          : catScanState === "failed" ? L("已中断", "Stopped")
+            : isCurrent ? L("分析中", "Analyzing")
+              : running && idx < done ? L("已完成", "Done")
+                : L("等待中", "Queued");
+        const badge = el("span", "ai-badge " + (isCurrent ? "busy" : catScanState === "failed" || catScanState === "canceled" ? "err" : ""), badgeText);
+        row.append(nameEl, badge);
+        row.onclick = () => {
+          catQueueSelected = entry.name;
+          render();
+        };
+        list.append(row);
+      });
+      qCard.append(list);
+      scroll.append(qCard);
+    } else if (["running", "queued"].includes(catScanState)) {
       scroll.append(el("p", "ai-status-line", L("正在分析视频集合…", "Analyzing clips…")));
       scroll.append(el("progress", "ai-progress"));
     }
@@ -1485,10 +1787,16 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         const cb = document.createElement("input");
         cb.type = "checkbox";
         cb.checked = isSel;
+        cb.style.width = "18px";
+        cb.style.height = "18px";
+        cb.style.accentColor = "#6b7cff";
+        cb.style.cursor = "pointer";
+        cb.style.flex = "none";
         cb.onclick = (e) => {
           e.stopPropagation();
           if (cb.checked) catSelected.add(item.id);
           else catSelected.delete(item.id);
+          catPreviewIdx = item.id;
           render();
         };
         top.append(cb);
@@ -1502,7 +1810,10 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         }
         body.append(meta);
         card.append(body);
+        card.setAttribute("aria-pressed", String(isSel));
         card.onclick = () => {
+          if (catSelected.has(item.id)) catSelected.delete(item.id);
+          else catSelected.add(item.id);
           catPreviewIdx = item.id;
           render();
         };
@@ -1549,12 +1860,40 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       const item = catItems.find((i) => i.id === catPreviewIdx);
       if (localPreviewUrl && catFiles.some((x) => x.file === localPreviewFile)) {
         head.append(el("span", "ai-muted", localPreviewName));
-        const video = document.createElement("video");
-        video.controls = true;
-        video.playsInline = true;
-        video.preload = "metadata";
-        video.src = localPreviewUrl;
-        stage.append(video);
+        stage.append(reuseVideo(localPreviewUrl));
+        right.append(head, stage);
+        return right;
+      }
+      if (catQueue.length && !catItems.length) {
+        const running = ["running", "queued"].includes(catScanState);
+        const curName = catScanInfo?.current || "";
+        const target = catQueue.find((q) => q.name === catQueueSelected)
+          || (curName ? catQueue.find((q) => q.name === curName) : null)
+          || catQueue[0];
+        head.append(el("strong", "", target ? target.name : L("分析预览", "Analysis preview")));
+        if (running) {
+          const rightTools = el("div", "ai-row");
+          rightTools.append(el("span", "ai-badge busy", L("分析中", "Analyzing")));
+          if (catKey) {
+            const cBtn = el("button", "btn compact", L("取消分析", "Cancel"));
+            cBtn.type = "button";
+            cBtn.onclick = () => cancelCatalogScan();
+            rightTools.append(cBtn);
+          }
+          head.append(rightTools);
+        }
+        if (target?.url) {
+          stage.append(reuseVideo(target.url));
+        } else {
+          stage.append(el("div", "ai-empty-preview", L("正在后台分析视频，完成后可点击卡片预览。", "Analyzing in the background. Click any card once complete to preview.")));
+        }
+        const total = Number(catScanInfo?.total) || catQueue.length;
+        const done = Math.min(total, Number(catScanInfo?.done) || 0);
+        const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+        const detailLine = catScanInfo?.message || (running ? L("正在识别视频与提取关键帧…", "Scanning video and extracting keyframes…") : statusMsg || "");
+        if (detailLine || running) {
+          stage.append(el("div", "ai-analysis-banner", `${done}/${total} (${pct}%) · ${detailLine}`));
+        }
         right.append(head, stage);
         return right;
       }
@@ -1630,7 +1969,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         const frame = (prog.focusId && detail.analysis_frames.find((f) => f.id === prog.focusId))
           || detail.analysis_frames.find((f) => f.summary)
           || detail.analysis_frames[0];
-        stage.append(reuseImg(authedUrl(frame.url)));
+        stage.append(reuseImg(frame.url));
         const durText = prog.duration ? ` / ${fmt(prog.duration)}` : "";
         const pctText = prog.total ? ` · ${prog.done}/${prog.total} (${prog.pct}%)` : "";
         const elText = prog.elapsed ? ` · ${L("已用 ", "elapsed ")}${fmt(prog.elapsed)}` : "";
@@ -1642,8 +1981,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
           ),
         );
       } else if (detail && (detail.has_final && detail.final_url || detail.source_url)) {
-        const src = authedUrl(detail.has_final && detail.final_url ? detail.final_url : detail.source_url);
-        stage.append(reuseVideo(src));
+        const rawSrc = detail.has_final && detail.final_url ? detail.final_url : detail.source_url;
+        stage.append(reuseVideo(rawSrc));
       } else {
         stage.append(
           el(
@@ -1677,9 +2016,32 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
             liveNotes.append(el("p", "ai-muted", `#${seg.id} · ${fmt(seg.start)}  ${seg.text}`));
           }
         } else if (detail.scenes?.length) {
-          liveNotes.append(el("strong", "", L(`已分析 ${detail.scenes.length} 个镜头`, `${detail.scenes.length} scenes analyzed`)));
-          for (const s of detail.scenes.slice(-4)) {
-            liveNotes.append(el("p", "ai-muted", `#${s.id} · ${fmt(s.start)}  ${s.summary || ""}`));
+          const analyzed = detail.scenes.filter((s) => s.summary);
+          if (analyzed.length) {
+            liveNotes.append(
+              el(
+                "strong",
+                "",
+                L(
+                  `已分析 ${analyzed.length}/${detail.scenes.length} 个镜头`,
+                  `${analyzed.length}/${detail.scenes.length} scenes analyzed`,
+                ),
+              ),
+            );
+            for (const s of analyzed.slice(-4)) {
+              liveNotes.append(el("p", "ai-muted", `#${s.id} · ${fmt(s.start)}  ${s.summary}`));
+            }
+          } else {
+            liveNotes.append(
+              el(
+                "p",
+                "ai-muted",
+                L(
+                  `已切分 ${detail.scenes.length} 个镜头，正在逐个理解画面…`,
+                  `Detected ${detail.scenes.length} scenes; analyzing frames…`,
+                ),
+              ),
+            );
           }
         } else {
           liveNotes.append(el("p", "ai-muted", L("正在提取关键帧并理解画面内容…", "Extracting keyframes and analyzing scenes…")));
@@ -1711,7 +2073,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
     if (phase === "analyze" && state.stage === "vlm" && job?.analysis_frames?.length) {
       const activeFrame = job.analysis_frames.find((f) => f.id === state.focusScene) || job.analysis_frames.at(-1);
-      stage.append(reuseImg(authedUrl(activeFrame.url)));
+      stage.append(reuseImg(activeFrame.url));
       stage.append(
         el(
           "div",
@@ -1720,9 +2082,9 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         ),
       );
     } else if (job) {
-      const src = effectivePreviewUrl(job);
-      if (src) {
-        const video = reuseVideo(src, "ai-video");
+      const rawSrc = effectivePreviewRawUrl(job);
+      if (rawSrc) {
+        const video = reuseVideo(rawSrc, "ai-video");
         const caption = el("div", "ai-preview-caption");
         caption.hidden = true;
         video.ontimeupdate = () => {
@@ -1778,6 +2140,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     body.append(left, renderRight(job, phase));
     root.append(body);
   }
+
+  refreshVoices();
 
   return {
     sync() {

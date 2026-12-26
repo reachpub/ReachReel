@@ -359,6 +359,8 @@ def validate_video_header(source: Path) -> None:
 def prepare_video(
     workdir: str, filename: str, content_language: str | None = None, review_script: bool = False,
     video_context: str | None = None, voice_profile: str | None = None,
+    voice_engine: str | None = None, voice: str | None = None,
+    narration_preset: str | None = None,
     analysis_only: bool = False, batch_id: str | None = None, no_bgm: bool = False, *, queued: bool = False,
 ) -> dict[str, Any]:
     """Checkpoint a single trusted upload before the serial worker takes ownership."""
@@ -377,10 +379,20 @@ def prepare_video(
         fixed = Settings.environment_values().get("voice_profile", config.get("voice_profile"))
         if fixed is not None and fixed != voice_profile:
             raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.voice_locked"))
-    overrides = production_overrides({
+    raw_overrides: dict[str, Any] = {
         "voice_profile": voice_profile,
+        "narration_preset": narration_preset,
         "language": content_language, "workspace": str(wd.parent), "video_context": video_context,
-    })
+    }
+    if not voice_profile and (voice_engine or voice):
+        raw_overrides["voice_profile"] = ""
+        if voice_engine:
+            raw_overrides["voice_engine"] = voice_engine
+        if voice:
+            raw_overrides["voice"] = voice
+    overrides = production_overrides(raw_overrides)
+    if not voice_profile and voice_engine == "say" and voice:
+        overrides["say_voice"] = voice
     settings, _ = load_settings(overrides=overrides)
     pipeline = Pipeline(
         source, settings, workdir=wd, expected_manifest={}, imported_video_review=review_script,

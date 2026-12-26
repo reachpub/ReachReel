@@ -46,8 +46,10 @@
         <option value="none">ASR: Timeline</option>
       </select>
       <button id="apply-btn" class="btn primary" data-i18n="btn_apply">Apply &amp; Render</button>
+      <button id="top-voices" type="button" class="btn ghost compact" data-i18n="nav_voices"></button>
+      <button id="top-settings" type="button" class="btn ghost compact" data-i18n="sys_nav"></button>
       <button id="desktop-setup" class="btn ghost compact" data-i18n="desktop_setup" hidden></button>
-      <button id="guide-open" class="btn ghost compact" data-i18n="guide_open" aria-haspopup="dialog"></button>
+      <button id="guide-open" class="btn ghost compact" data-i18n="guide_open" aria-haspopup="dialog" hidden></button>
     </div>
   </header>
 
@@ -190,7 +192,10 @@
     </div>
     <section id="setup-page" class="panel" hidden aria-labelledby="setup-title">
       <div class="setup-body">
-        <h1 id="setup-title" data-i18n="setup_title"></h1>
+        <div class="panel-heading">
+          <h1 id="setup-title" data-i18n="setup_title"></h1>
+          <button id="setup-dismiss" type="button" class="btn ghost compact" data-i18n="dialog_close"></button>
+        </div>
         <p data-i18n="setup_intro"></p>
         <div id="setup-checks"></div>
         <p id="setup-status" role="status"></p>
@@ -333,6 +338,23 @@
           <!-- Tab 2: Subtitles Inspector -->
           <div id="tab-subtitles" class="tab-pane">
             <div class="editor-form">
+              <div class="wb-style-panel">
+                <div class="section-header">
+                  <h4>一键视频风格（字幕 + 说话语气联动）</h4>
+                </div>
+                <div id="wb-style-presets" class="wb-style-grid"></div>
+                <div id="sub-live-preview" class="sub-live-preview" aria-label="Subtitle live preview">
+                  <div class="sub-live-stage">
+                    <span id="sub-live-text" class="sub-live-text look-outline">海风吹过岸边，阳光洒在微亮的水面上</span>
+                  </div>
+                  <div id="sub-live-meta" class="sub-live-meta"></div>
+                </div>
+                <div class="form-actions">
+                  <button id="wb-style-preview-voice" type="button" class="btn compact">试听该风格语气</button>
+                  <button id="wb-style-apply" type="button" class="btn primary compact">应用风格到字幕与旁白</button>
+                </div>
+              </div>
+              <div class="divider"></div>
               <h4 data-i18n="sub_style_heading">Global Subtitle Style</h4>
               <div class="field-grid">
                 <label class="field">
@@ -687,6 +709,60 @@
 
     </div>
     <div id="voice-workspace" hidden>
+      <header id="voice-hub-bar" class="vc-topbar">
+        <div class="vc-topbar-left">
+          <div class="vc-tabs" role="tablist">
+            <button id="voice-tab-builtin" type="button" class="vc-tab" aria-pressed="true">内置音色</button>
+            <button id="voice-tab-clone" type="button" class="vc-tab" aria-pressed="false">我的音色与克隆</button>
+            <button id="voice-tab-design" type="button" class="vc-tab" aria-pressed="false">AI 音色设计</button>
+          </div>
+          <span id="voice-default-banner" class="vc-default-pill"></span>
+        </div>
+        <button id="voice-workspace-close" type="button" class="btn compact" data-i18n="dialog_close"></button>
+      </header>
+      <section id="voice-builtin" class="panel vc-builtin-panel">
+        <div class="vc-filters">
+          <div class="vc-filter-group">
+            <button type="button" class="vc-pill" data-vc-lang="zh" aria-pressed="true">中文</button>
+            <button type="button" class="vc-pill" data-vc-lang="en" aria-pressed="false">English</button>
+            <button type="button" class="vc-pill" data-vc-lang="all" aria-pressed="false">全部语言</button>
+          </div>
+          <div class="vc-filter-group">
+            <button type="button" class="vc-pill" data-vc-gender="all" aria-pressed="true">全部性别</button>
+            <button type="button" class="vc-pill" data-vc-gender="female" aria-pressed="false">女声</button>
+            <button type="button" class="vc-pill" data-vc-gender="male" aria-pressed="false">男声</button>
+          </div>
+          <div class="vc-filter-group">
+            <button type="button" class="vc-pill" data-vc-engine="all" aria-pressed="true">全部引擎</button>
+            <button type="button" class="vc-pill" data-vc-engine="kokoro" aria-pressed="false">Kokoro</button>
+            <button type="button" class="vc-pill" data-vc-engine="qwen3" aria-pressed="false">Qwen3</button>
+          </div>
+        </div>
+        <div id="voice-builtin-grid" class="vc-grid"></div>
+        <div id="voice-builtin-tune" class="vc-tune-card">
+          <strong id="vc-tune-title"></strong>
+          <div class="vc-tune-row">
+            <label class="vc-tune-speed-label">
+              <span>语速</span>
+              <input id="vc-tune-speed" type="range" min="0.7" max="1.5" step="0.05" value="1.0" />
+              <span id="vc-tune-speed-val">1.00x</span>
+            </label>
+          </div>
+          <div id="vc-instruct-wrap" class="vc-instruct-wrap" hidden>
+            <label>
+              <span>语气与情感指令（Qwen3 专属）</span>
+              <input id="vc-tune-instruct" type="text" maxlength="200" placeholder="例如：温暖自然，像朋友聊天一样轻松" />
+            </label>
+            <div id="vc-instruct-chips" class="vc-chips"></div>
+          </div>
+          <audio id="voice-builtin-audio" controls hidden></audio>
+          <p id="vc-tune-status" class="vc-muted" role="status"></p>
+          <div class="guide-actions">
+            <button id="vc-tune-preview" type="button" class="btn">试听当前调节</button>
+            <button id="vc-tune-save-default" type="button" class="btn primary">保存为默认音色</button>
+          </div>
+        </div>
+      </section>
       <section id="voice-library" class="panel" aria-labelledby="profiles-title">
         <div class="panel-heading">
           <h2 id="profiles-title" data-i18n="profiles_title"></h2>
@@ -737,6 +813,19 @@
           <label><span data-i18n="profile_name"></span>
             <input id="profile-name" required pattern="[a-z0-9][a-z0-9_\-]{0,47}" maxlength="48" placeholder="my-voice" />
           </label>
+          <div id="voice-prompt-box" class="vc-prompt-box">
+            <div class="vc-prompt-head">
+              <strong>第 1 步 · 朗读以下参考台词并直接录音（建议 8–12 秒）</strong>
+              <button type="button" id="voice-prompt-next" class="btn compact">换一句</button>
+            </div>
+            <p id="voice-prompt-text" class="vc-prompt-text"></p>
+            <div id="voice-recorder" class="vc-recorder">
+              <button type="button" id="voice-rec-toggle" class="btn primary" data-recording="false">开始录音</button>
+              <button type="button" id="voice-rec-clear" class="btn compact" hidden>重录</button>
+              <span id="voice-rec-timer" class="vc-rec-timer">建议朗读 8–12 秒，保持环境安静</span>
+            </div>
+            <div class="vc-meter"><div id="voice-rec-meter-fill" class="vc-meter-fill"></div></div>
+          </div>
           <div class="file-picker">
             <input id="voice-file" type="file" hidden accept="audio/*" />
             <button type="button" id="voice-file-pick" class="btn" aria-describedby="voice-file-name" data-i18n="pick_file"></button>
@@ -745,16 +834,30 @@
           <audio id="voice-preview" controls hidden></audio>
           <div class="voice-grid">
             <label><span data-i18n="voice_engine"></span>
-              <select id="profile-engine" class="select"><option value="indextts">IndexTTS</option><option value="qwen3">Qwen3 Base</option></select>
+              <select id="profile-engine" class="select"><option value="qwen3">Qwen3 Base</option><option value="indextts">IndexTTS</option></select>
             </label>
             <label><span data-i18n="voice_language"></span>
               <select id="profile-lang" class="select"><option value="zh" data-i18n="zh_option"></option><option value="en" data-i18n="en_option"></option></select>
             </label>
             <label><span data-i18n="voice_speed"></span><input id="profile-speed" type="number" min="0.7" max="1.5" step="0.05" value="1" required /></label>
             <label><span data-i18n="voice_pitch"></span><input id="profile-pitch" type="number" min="-4" max="4" step="0.5" value="0" required /></label>
+            <label><span>人声润色</span>
+              <select id="profile-polish" class="select">
+                <option value="crisp">清亮自然（推荐）</option>
+                <option value="crisp_magnetic">清亮磁性</option>
+                <option value="ultra_clear">超清人声</option>
+                <option value="raw">原始音质</option>
+              </select>
+            </label>
           </div>
           <label><span data-i18n="voice_transcript"></span><textarea id="profile-text" rows="2" maxlength="500"></textarea></label>
+          <div class="vc-clone-audition-bar">
+            <button type="button" id="voice-clone-audition" class="btn">试听克隆效果</button>
+            <span id="voice-clone-audition-status" class="vc-muted" role="status"></span>
+          </div>
+          <audio id="voice-clone-audition-audio" controls hidden></audio>
           <label class="permission"><input type="checkbox" id="voice-permission" required /><span data-i18n="voice_permission"></span></label>
+          <label class="permission"><input type="checkbox" id="voice-set-default" checked /><span>保存后设为默认旁白音色</span></label>
           <p id="voice-error" role="alert" hidden></p>
           <div class="guide-actions">
             <button id="voice-close" type="button" class="btn" data-i18n="btn_cancel"></button>
@@ -1051,6 +1154,7 @@
   <script src="/static/rail.js"></script>
   <script src="/static/tasks.js"></script>
   <script src="/static/desktop.js"></script>
+  <script src="/static/voice_center.js"></script>
   <script src="/static/ai_studio.js"></script>
   <script src="/static/app.js"></script>
 </body>

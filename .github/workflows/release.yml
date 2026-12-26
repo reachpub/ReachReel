@@ -1,0 +1,189 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "python/v*"
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. python/v0.14.0)"
+        required: true
+        type: string
+      draft:
+        description: "Create as a draft GitHub Release"
+        required: false
+        default: true
+        type: boolean
+      prerelease:
+        description: "Mark as a prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-cli:
+    name: Verify and build CLI package
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Create virtual environment
+        run: uv venv --python 3.12
+
+      - name: Verify version, changelog, and config docs
+        id: meta
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          TAG="${INPUT_TAG:-$GITHUB_REF_NAME}"
+          VERSION="$(.venv/bin/python -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
+          EXPECTED_RAW="${TAG#python/}"
+          EXPECTED_RAW="${EXPECTED_RAW#v}"
+          if [ "$EXPECTED_RAW" != "$VERSION" ]; then
+            echo "Tag ($TAG -> $EXPECTED_RAW) does not match pyproject.toml version ($VERSION)." >&2
+            exit 1
+          fi
+          .venv/bin/python scripts/check_changelog.py --strict
+          .venv/bin/python scripts/check_config_docs.py
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build CLI sdist and wheel
+        run: |
+          set -euo pipefail
+          uv build --out-dir dist/cli
+          (cd dist/cli && sha256sum *.whl *.tar.gz > SHA256SUMS-cli.txt)
+          ls -lh dist/cli
+
+      - name: Upload CLI release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-cli
+          path: dist/cli/*
+          if-no-files-found: error
+
+  build-macos-desktop:
+    name: Build macOS Apple Silicon Desktop DMG
+    needs: build-cli
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Install standalone Python 3.12
+        run: |
+          uv python install 3.12
+          uv venv --python 3.12 --python-preference only-managed
+
+      - name: Ensure Homebrew ffmpeg-full is installed
+        run: |
+          set -euo pipefail
+          if ! brew list --versions ffmpeg-full > /dev/null 2>&1; then
+            brew install ffmpeg-full
+          fi
+          FFMPEG_BIN="$(brew --prefix ffmpeg-full)/bin"
+          "$FFMPEG_BIN/ffmpeg" -hide_banner -h filter=subtitles | grep -F wrap_unicode
+          echo "FFMPEG_BIN=$FFMPEG_BIN" >> "$GITHUB_ENV"
+
+      - name: Build ReachReel Studio macOS DMG
+        run: |
+          set -euo pipefail
+          .venv/bin/python scripts/build_macos.py --output dist/desktop --ffmpeg "$FFMPEG_BIN"
+          (cd dist/desktop && shasum -a 256 ReachReel-*.dmg > SHA256SUMS-macos-arm64.txt)
+          ls -lh dist/desktop
+
+      - name: Upload macOS Desktop DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-desktop
+          path: |
+            dist/desktop/ReachReel-*.dmg
+            dist/desktop/SHA256SUMS-macos-arm64.txt
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-cli, build-macos-desktop]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+
+      - name: Prepare combined assets and release notes
+        env:
+          VERSION: ${{ needs.build-cli.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p upload
+          cp release-assets/release-cli/*.whl release-assets/release-cli/*.tar.gz upload/
+          cp release-assets/release-macos-desktop/*.dmg upload/
+          cat release-assets/release-cli/SHA256SUMS-cli.txt release-assets/release-macos-desktop/SHA256SUMS-macos-arm64.txt > upload/SHA256SUMS.txt
+
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          version = os.environ["VERSION"]
+          changelog = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+          notes = match.group(1).strip() if match else ""
+          if not notes:
+              notes = f"Release v{version} (CLI package + macOS Apple Silicon Desktop DMG)."
+
+          desktop_note = (
+              "\n\n### macOS Desktop Preview Note\n\n"
+              "The attached `ReachReel-" + version + "-macOS-arm64.dmg` uses ad-hoc signing for Apple Silicon (macOS 14+). "
+              "If macOS Gatekeeper blocks the first launch, run:\n\n"
+              "```bash\n"
+              "xattr -cr /Applications/ReachReel.app\n"
+              "```\n"
+          )
+          pathlib.Path("release-notes.md").write_text(notes + desktop_note, encoding="utf-8")
+          PY
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build-cli.outputs.tag }}
+          VERSION: ${{ needs.build-cli.outputs.version }}
+          IS_DRAFT: ${{ inputs.draft == true }}
+          IS_PRERELEASE: ${{ inputs.prerelease == true }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" upload/* --clobber
+          else
+            ARGS=(--target "$GITHUB_SHA" --title "ReachReel $VERSION" --notes-file release-notes.md)
+            if [ "$IS_DRAFT" = "true" ]; then
+              ARGS+=(--draft)
+            fi
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            gh release create "$TAG" upload/* "${ARGS[@]}"
+          fi

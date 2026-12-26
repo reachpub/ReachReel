@@ -355,6 +355,8 @@ reachreel voice-profile delete my-host
 
 创建好后，在制作或重配音时传入 `--voice-profile my-host` 即可沿用该音色及其默认引擎与清晰度预设。`reachreel voices` 只浏览/试听内置音色（`kokoro`、`qwen3`）；本地克隆或设计的音色请用 `reachreel voice-profile list` 查看。
 
+在 ReachReel Studio 桌面端中，点击顶部 **「音色」** 即可一站式浏览试听内置男女声、设置默认旁白音色、对照内置朗读参考稿直接用麦克风录制 5–18 秒样本并试听克隆效果后保存；在「AI 创作」导入视频时可直接选择旁白音色与视频风格，在「编辑工作台」的字幕页可通过一键视频风格卡片与实时字幕预览框所见即所得地调整字幕和旁白语气。
+
 > 请仅使用自己拥有或已获明确授权的参考录音。
 
 <a name="adjust-voiceover"></a>

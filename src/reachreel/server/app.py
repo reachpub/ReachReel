@@ -28,8 +28,8 @@ from .. import __version__
 from ..capabilities import create_runtime
 from ..capabilities.errors import HTTP_STATUS_CODES, make_module_error, translate_exception
 from ..capabilities.outcomes import execution_run
-from ..core.config import STYLE_PRESETS
-from ..core.util import host_platform, read_json
+from ..core.config import STYLE_PRESETS, Settings
+from ..core.util import host_platform, read_json, sha1_text
 from ..domain.cuts import load_cuts
 from ..domain.models import Cue, Scene
 from ..engines.tts import (
@@ -50,6 +50,7 @@ from ..pipeline.context import (
     ContextError,
     HostContext,
     job_video,
+    load_settings,
     saved_job_settings,
     studio_source,
     use_host_context,
@@ -65,6 +66,8 @@ from ..pipeline.stage_inputs import (
     production_stages,
     resolve_rendered_output,
 )
+from ..pipeline.studio_system_service import configuration as system_configuration
+from ..pipeline.studio_system_service import save_configuration as save_system_configuration
 from ..pipeline.studio_tools_service import project_results, project_revision, translated_files
 from .catalog import abandon_upload, accept_file, get_catalog, post_catalog
 from .events import MAX_EVENT_SEQ, stream_id, task_snapshot
@@ -509,7 +512,33 @@ class _VoiceRecording(BaseModel):
     voice_polish: Literal["raw", "crisp", "crisp_magnetic", "ultra_clear"] = "crisp"
 
 
-def _voices_payload() -> dict[str, Any]:
+class VoiceDefaultRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    kind: Literal["builtin", "profile"]
+    voice_profile: str = Field(default="", max_length=64)
+    engine: Literal["kokoro", "qwen3", "say"] | None = None
+    voice: str = Field(default="", max_length=120)
+    speed: float | None = Field(default=None, ge=0.5, le=2.0)
+    instruct: str | None = Field(default=None, max_length=300)
+
+
+class VoicePreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    kind: Literal["builtin", "profile", "clone_draft"]
+    voice: str = Field(default="", max_length=120)
+    engine: Literal["kokoro", "qwen3", "indextts", "say"] | None = None
+    voice_profile: str = Field(default="", max_length=64)
+    text: str = Field(default="", max_length=240)
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    pitch: float = Field(default=0.0, ge=-12.0, le=12.0)
+    instruct: str = Field(default="", max_length=300)
+    content_language: Literal["zh", "en"] = "zh"
+    pcm: str = Field(default="", max_length=1_152_000)
+    reference_text: str = Field(default="", max_length=500)
+    voice_polish: Literal["raw", "crisp", "crisp_magnetic", "ultra_clear"] = "crisp"
+
+
+def _voices_payload(state: StudioState | None = None) -> dict[str, Any]:
     voices = {
         "kokoro": {
             "zh-CN": KOKORO_ZH_VOICES,
@@ -528,11 +557,32 @@ def _voices_payload() -> dict[str, Any]:
         for names in groups.values()
         for name in names
     }
-    return {
+    payload: dict[str, Any] = {
         "style_presets": list(STYLE_PRESETS),
         "voices": voices,
         "details": details,
     }
+    if state is not None:
+        try:
+            settings, _ = load_settings(config_path=state.config_path)
+            payload["default"] = {
+                "engine": settings.tts_engine,
+                "voice": settings.resolved_voice(),
+                "voice_profile": settings.voice_profile or "",
+                "tts_speed": settings.tts_speed,
+                "tts_instruct": settings.tts_instruct or "",
+                "say_voice": settings.resolved_say_voice(),
+            }
+        except (OSError, ValueError, RuntimeError):
+            payload["default"] = {
+                "engine": "kokoro",
+                "voice": "zf_xiaoxiao",
+                "voice_profile": "",
+                "tts_speed": 1.0,
+                "tts_instruct": "",
+                "say_voice": "Tingting",
+            }
+    return payload
 
 
 def _event_cursor(value: str | None) -> int:
@@ -783,6 +833,12 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     self._send_module_error(exc, "doctor_failed")
                 return
 
+            if path == "/api/voices/default":
+                self._set_default_voice()
+                return
+            if path == "/api/voices/preview":
+                self._preview_voice()
+                return
             if path.startswith("/api/voice-profiles/"):
                 self._voice_request(path, post=False)
                 return
@@ -800,7 +856,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 return
 
             if path == "/api/voices":
-                self._send_json(HTTPStatus.OK, _voices_payload())
+                self._send_json(HTTPStatus.OK, _voices_payload(state))
                 return
 
             if path == "/api/jobs":
@@ -1088,6 +1144,151 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", f"Unknown route: {path}")
 
+        def _set_default_voice(self) -> None:
+            try:
+                req = VoiceDefaultRequest.model_validate(self._read_json_body(limit=16384))
+            except (ValidationError, ValueError):
+                self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
+                return
+            try:
+                cfg = system_configuration(state.config_path)
+                changes: dict[str, str | None] = {}
+                if req.kind == "profile":
+                    name = req.voice_profile.strip()
+                    if not name or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", name):
+                        raise ValueError(t("studio_create.voice_invalid"))
+                    state.call_capability("reel.voice_profile.show", {"name": name})
+                    changes["voice_profile"] = name
+                else:
+                    engine = req.engine or "kokoro"
+                    voice = req.voice.strip()
+                    if not voice:
+                        raise ValueError(t("studio_create.voice_invalid"))
+                    changes["voice_profile"] = None
+                    changes["tts_engine"] = engine
+                    if engine == "say":
+                        changes["say_voice"] = voice
+                    else:
+                        changes["voice"] = voice
+                    if req.speed is not None:
+                        changes["tts_speed"] = f"{req.speed:.2f}"
+                    if req.instruct is not None:
+                        changes["tts_instruct"] = req.instruct.strip() or None
+                save_system_configuration(state.config_path, cfg["revision"], changes, False)
+            except ModuleError as exc:
+                self._send_module_error(exc, "voice_failed")
+                return
+            except ValueError as exc:
+                self._send_error_json(400, "voice_invalid", str(exc))
+                return
+            except (OSError, RuntimeError) as exc:
+                self._send_error_json(500, "voice_failed", str(exc))
+                return
+            self._send_json(200, {"ok": True, **_voices_payload(state)})
+
+        def _preview_voice(self) -> None:
+            from ..engines.tts import make_engine, preview_voice
+            from ..prompts import text as prompt_text
+
+            try:
+                req = VoicePreviewRequest.model_validate(self._read_json_body(limit=2 * 1024 * 1024))
+            except (ValidationError, ValueError):
+                self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
+                return
+            sample_zh = prompt_text("zh", "script.fallback_intro")
+            sample_en = prompt_text("en", "script.fallback_intro")
+            if not sample_en or sample_en == "script.fallback_intro":
+                sample_en = "Hello, this is a ReachReel narration voice preview."
+            if not sample_zh or sample_zh == "script.fallback_intro":
+                sample_zh = sample_en
+            cache_dir = state.work_root / ".voice-previews"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                if req.kind == "builtin":
+                    voice = req.voice.strip()
+                    if not voice:
+                        raise ValueError(t("studio_create.voice_invalid"))
+                    settings, _ = load_settings(config_path=state.config_path)
+                    if req.engine:
+                        settings.tts_engine = req.engine
+                    settings.tts_speed = req.speed
+                    settings.tts_instruct = req.instruct.strip()
+                    settings.content_language = req.content_language
+                    sample_text = req.text.strip() or (sample_en if req.content_language == "en" else sample_zh)
+                    key = sha1_text(json.dumps([
+                        "builtin", voice, settings.tts_engine, sample_text,
+                        round(req.speed, 2), settings.tts_instruct, req.content_language,
+                    ]))
+                    out_wav = cache_dir / f"{key}.wav"
+                    if not out_wav.is_file():
+                        preview_voice(
+                            voice, settings, text=sample_text, out_wav=out_wav,
+                            explicit_engine=bool(req.engine),
+                        )
+                    audio_bytes = out_wav.read_bytes()
+                elif req.kind == "profile":
+                    name = req.voice_profile.strip()
+                    if not name or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", name):
+                        raise ValueError(t("studio_create.voice_invalid"))
+                    settings, _ = load_settings(
+                        config_path=state.config_path,
+                        overrides={"voice_profile": name, "tts_speed": req.speed},
+                    )
+                    lang = (settings.content_language or "zh").split("-", 1)[0].lower()
+                    sample_text = req.text.strip() or (sample_en if lang == "en" else sample_zh)
+                    key = sha1_text(json.dumps([
+                        "profile", name, sample_text, round(req.speed, 2),
+                        settings.tts_engine, settings.tts_ref_audio, settings.tts_ref_text,
+                    ]))
+                    out_wav = cache_dir / f"{key}.wav"
+                    if not out_wav.is_file():
+                        engine = make_engine(settings)
+                        if hasattr(engine, "language"):
+                            engine.language()
+                        engine.synthesize(sample_text, out_wav, speed=settings.tts_speed)
+                    audio_bytes = out_wav.read_bytes()
+                else:
+                    raw = base64.b64decode(req.pcm, validate=True)
+                    if len(raw) % 2 or not 240_000 <= len(raw) <= 864_000:
+                        raise ValueError(t("studio_create.voice_invalid"))
+                    if req.engine == "qwen3" and not req.reference_text.strip():
+                        raise ValueError(t("studio_create.voice_invalid"))
+                    sample_text = req.text.strip() or (sample_en if req.content_language == "en" else sample_zh)
+                    with TemporaryDirectory(prefix="studio-voice-preview-") as tmp:
+                        ref_wav = Path(tmp) / "ref.wav"
+                        with wave.open(str(ref_wav), "wb") as clip:
+                            clip.setnchannels(1)
+                            clip.setsampwidth(2)
+                            clip.setframerate(24000)
+                            clip.writeframes(raw)
+                        settings = Settings(
+                            content_language=req.content_language,
+                            tts_engine=req.engine or "qwen3",
+                            tts_ref_audio=str(ref_wav),
+                            tts_ref_text=req.reference_text.strip(),
+                            tts_speed=req.speed,
+                            tts_pitch=req.pitch,
+                            voice_polish=req.voice_polish,
+                        )
+                        out_wav = Path(tmp) / "preview.wav"
+                        engine = make_engine(settings)
+                        if hasattr(engine, "language"):
+                            engine.language()
+                        engine.synthesize(sample_text, out_wav, speed=settings.tts_speed)
+                        audio_bytes = out_wav.read_bytes()
+            except ValueError as exc:
+                self._send_error_json(400, "voice_invalid", str(exc))
+                return
+            except (OSError, RuntimeError) as exc:
+                self._send_error_json(500, "voice_failed", str(exc))
+                return
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "audio/wav")
+            self.send_header("Content-Length", str(len(audio_bytes)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(audio_bytes)
+
         def _create_voice(self) -> None:
             """Only the server chooses a temporary file, never a client path or an overwrite."""
             self.close_connection = True
@@ -1199,6 +1400,21 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
             if profile is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", profile):
                 self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
                 return
+            builtin_voice_hdr = (self.headers.get("X-ReachReel-Builtin-Voice") or "").strip()
+            voice_engine_override: str | None = None
+            voice_override: str | None = None
+            if builtin_voice_hdr and not profile:
+                if not re.fullmatch(r"(kokoro|qwen3|say):[A-Za-z0-9_., -]{1,100}", builtin_voice_hdr):
+                    self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
+                    return
+                voice_engine_override, voice_override = builtin_voice_hdr.split(":", 1)
+            style_hdr = (self.headers.get("X-ReachReel-Style") or "").strip()
+            narration_preset_override: str | None = None
+            if style_hdr:
+                if style_hdr not in STYLE_PRESETS:
+                    self._send_error_json(400, "invalid_style", t("studio_create.invalid_video"))
+                    return
+                narration_preset_override = style_hdr
             brief = unquote(self.headers.get("X-ReachReel-Brief", "")).strip()
             if len(brief) > 500 or "\x00" in brief:
                 self._send_error_json(400, "invalid_brief", t("studio_create.invalid_brief"))
@@ -1244,6 +1460,8 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         prepared = state.call_capability("reel.internal.prepare_video", {
                             "workdir": str(wd), "filename": filename, "content_language": language,
                             "review_script": review == "1", "video_context": brief or None, "voice_profile": profile,
+                            "voice_engine": voice_engine_override, "voice": voice_override,
+                            "narration_preset": narration_preset_override,
                             "analysis_only": analysis == "1", "batch_id": batch_id,
                             "no_bgm": state.desktop,
                         })
@@ -1289,6 +1507,12 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 return
             if path == "/api/catalogs" or path.startswith("/api/catalogs/"):
                 self._catalog_request(path, query, post=True)
+                return
+            if path == "/api/voices/default":
+                self._set_default_voice()
+                return
+            if path == "/api/voices/preview":
+                self._preview_voice()
                 return
             if path.startswith("/api/voice-profiles/"):
                 self._voice_request(path, post=True)

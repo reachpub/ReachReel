@@ -317,7 +317,7 @@ Studio 将带序号的事件写入 `{workdir}/events.jsonl`。SSE 接口 `GET /a
 
 采用同源请求和会话令牌。`GET /api/health` 公开，写操作携带 `X-ReachReel-Token`。浏览器以 `POST /api/jobs?filename=Trip.mp4&language=en&review=1` 发送已知长度的单个原始文件（1 字节至 8 GiB）。仅编码文件名。可选语言为 `zh`、`en`，省略则沿用配置。审稿默认 `0`。拒绝任意路径、JSON 选项和能力标识。分块写入项目并清理未完成的导入。成功返回 202，包含 `job_id`、`stages` 和 `events_url`。
 
-音色档案使用固定接口 `GET /api/voice-profiles` 和 `POST /api/voice-profiles`。浏览器将获授权的录音解码为单声道 24 kHz、16 位 PCM，服务端只接受 5–18 秒的样本及受限参数。服务端用临时 WAV 调用创建能力，不允许覆盖。导入视频时 `X-ReachReel-Voice` 只接受档案名称。继续制作时从受信配置的数据目录解析档案。
+音色档案使用固定接口 `GET /api/voice-profiles` 和 `POST /api/voice-profiles`。浏览器将获授权的本地录音或音频文件（含 macOS 桌面端仅向本机 `127.0.0.1` 授权的应用内麦克风直录）解码为单声道 24 kHz、16 位 PCM，服务端只接受 5–18 秒的样本及受限参数。服务端用临时 WAV 调用创建能力，不允许覆盖。`GET /api/voices` 返回可用内置音色及当前默认音色；`POST /api/voices/default` 通过受控配置写入持久化默认内置音色或音色档案；`POST /api/voices/preview` 为内置音色、已保存档案或未保存克隆草稿返回带缓存的 `audio/wav` 试听音频。导入视频时支持通过 `X-ReachReel-Voice` 指定档案名、`X-ReachReel-Builtin-Voice` 指定内置音色（`<engine>:<voice>`）以及 `X-ReachReel-Style` 指定风格预设。继续制作时从受信配置的数据目录解析档案。
 
 ## 7. 审阅与继续
 

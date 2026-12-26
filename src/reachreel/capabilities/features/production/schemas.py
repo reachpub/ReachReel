@@ -36,6 +36,11 @@ class PrepareVideoInput(ReachReelInput):
     no_bgm: bool = Field(default=False, strict=True)
     batch_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     voice_profile: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    voice_engine: Literal["kokoro", "qwen3", "indextts", "say"] | None = None
+    voice: str | None = Field(default=None, max_length=120)
+    narration_preset: Literal[
+        "oral", "casual", "literary", "documentary", "commentary", "citywalk", "travel_vlog", "street_doc",
+    ] | None = None
     video_context: str | None = Field(default=None, max_length=500)
 
 

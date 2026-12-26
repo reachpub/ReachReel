@@ -48,6 +48,62 @@ def _jobs(state: Any, wd: Path, meta: dict) -> list[dict]:
     return jobs
 
 
+def _scan_progress(state: Any, path: Path) -> dict:
+    info = _progress(state, path)
+    source_dir = path / "source"
+    files: list[str] = []
+    if source_dir.is_dir():
+        for entry in sorted(source_dir.glob("*/*")):
+            if entry.is_file() and not entry.name.startswith("."):
+                files.append(entry.name)
+    done = 0
+    total = len(files)
+    current = ""
+    message = ""
+    elapsed = 0
+    events = state.runner.recent_events(path, limit=80)
+    for ev in reversed(events):
+        if not isinstance(ev, dict):
+            continue
+        kind = ev.get("type")
+        if not message and kind == "log" and isinstance(ev.get("msg"), str):
+            msg = ev["msg"].strip()
+            if msg:
+                message = msg
+                m_elapsed = re.search(r"(\d+)s elapsed", msg)
+                if m_elapsed and not elapsed:
+                    elapsed = int(m_elapsed.group(1))
+        if not current:
+            text = str(ev.get("msg") or "")
+            for name in files:
+                if name in text:
+                    current = name
+                    break
+        if kind == "progress" and ev.get("total"):
+            ev_total = int(ev.get("total") or 0)
+            ev_done = int(ev.get("done") or 0)
+            if ev_total > 0:
+                total = ev_total
+                done = min(ev_total, max(0, ev_done))
+                if not current and isinstance(ev.get("label"), str):
+                    for name in files:
+                        if name in ev["label"]:
+                            current = name
+                            break
+                break
+    info.update(
+        {
+            "files": files,
+            "done": done,
+            "total": total,
+            "current": current,
+            "message": message,
+            "elapsed": elapsed,
+        }
+    )
+    return info
+
+
 def get_catalog(state: Any, path: str) -> dict | Path:
     if path == "/api/catalogs":
         collections = []
@@ -70,7 +126,7 @@ def get_catalog(state: Any, path: str) -> dict | Path:
     if match[2]:
         return preview_file(wd, match[2], int(match[3]))
     meta = read_json(wd / "collection.json")
-    return {"ok": True, "scan": _progress(state, wd), "indexed": (wd / "index/catalog.json").is_file(),
+    return {"ok": True, "scan": _scan_progress(state, wd), "indexed": (wd / "index/catalog.json").is_file(),
             "basic": meta.get("basic"), "jobs": _jobs(state, wd, meta)}
 
 

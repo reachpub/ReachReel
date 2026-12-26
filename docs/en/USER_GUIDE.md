@@ -353,6 +353,8 @@ reachreel voice-profile delete my-host
 
 Pass `--voice-profile my-host` to `make` or `voiceover` to reuse the saved voice along with its default engine and polish preset. `reachreel voices` lists and previews built-in voices (`kokoro` and `qwen3`) only; use `reachreel voice-profile list` for cloned or designed profiles.
 
+In ReachReel Studio, open **Voices** to browse and audition built-in male/female voices, set your default narration voice, record a 5–18 s sample directly from your microphone using the built-in reading prompts, preview the cloned result before saving, or pick your narration voice and video style directly on the AI Create and Workbench screens (with live subtitle style preview in Workbench).
+
 > Only use reference recordings that you own or have explicit permission to clone.
 
 <a name="adjust-voiceover"></a>

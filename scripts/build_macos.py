@@ -127,6 +127,9 @@ def build(output: Path, ffmpeg: Path, offline: bool) -> None:
         "CFBundleIdentifier": "com.reachpub.reachreel", "CFBundleVersion": VERSION,
         "CFBundleShortVersionString": VERSION, "CFBundlePackageType": "APPL", "LSMinimumSystemVersion": "14.0",
         "LSMultipleInstancesProhibited": True, "NSHighResolutionCapable": True,
+        "NSMicrophoneUsageDescription": (
+            "ReachReel Studio uses the microphone to record your voice sample locally for voice cloning."
+        ),
         "NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
     }
     (contents / "Info.plist").write_bytes(plistlib.dumps(info))

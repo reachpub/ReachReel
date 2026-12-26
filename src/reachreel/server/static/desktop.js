@@ -73,6 +73,7 @@ window.bindDesktop = function ({$, tr, state, api, switchImport, closeVoices, cl
       systemVoice, canSwitch && "setup_use_say", () => save({tts_engine:"say"}, "setup_say_confirm"));
     start.disabled = !platformOk || !memSupported || !online || missing.length > 0 || !models.every(model => model.ready);
     $("setup-library").disabled = missing.length > 0;
+    $("setup-library").hidden = !start.disabled;
   }
   async function check() {
     if (pending) return;
@@ -147,6 +148,10 @@ window.bindDesktop = function ({$, tr, state, api, switchImport, closeVoices, cl
   $("desktop-setup").onclick = open;
   $("setup-retry").onclick = check;
   $("setup-close").onclick = close;
+  if ($("setup-dismiss")) $("setup-dismiss").onclick = close;
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && $("studio").dataset.setup === "open") close();
+  });
   $("setup-library").onclick = () => {
     close();
     $("catalog-open").click();

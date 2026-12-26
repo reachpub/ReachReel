@@ -277,6 +277,16 @@ final class Studio: NSObject, NSApplicationDelegate, NSWindowDelegate, WKNavigat
         alert.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
     }
 
+    @available(macOS 12.0, *)
+    func webView(_ webView: WKWebView,
+                 requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                 initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType,
+                 decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+        let isLocal = origin.`protocol` == "http" && origin.host == "127.0.0.1" && origin.port == port
+        decisionHandler(isLocal && type == .microphone ? .grant : .deny)
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         webView.reload()
     }
