@@ -129,7 +129,12 @@ def config_get_cmd(key: str, config_path: str | None, output_format: str) -> Non
         settings, _ = load_settings(config_path=config_path, use_installed=True)
     except (ValueError, ContextError) as exc:
         raise click.ClickException(str(exc)) from exc
-    value = settings_to_dict(settings)[canonical]
+    values = settings_to_dict(settings)
+    if canonical not in values:
+        raise click.ClickException(
+            t("config.invalid_value", key=canonical, expected="a valid http:// or https:// URL")
+        )
+    value = values[canonical]
     if output_format == "json":
         _emit_json({"path": str(target), "key": canonical, "value": value})
     else:
@@ -149,7 +154,8 @@ def config_set_cmd(key: str, value: str, config_path: str | None, output_format:
     except ValueError as exc:
         raise click.ClickException(t("config.invalid_value", key=key, expected=str(exc))) from exc
     write_config_setting(target, canonical, parsed)
-    effective = settings_to_dict(Settings.load(target, None))[canonical]
+    values = settings_to_dict(Settings.load(target, None))
+    effective = values.get(canonical, parsed)
     if output_format == "json":
         _emit_json({"path": str(target), "key": canonical, "value": effective})
     else:
@@ -167,7 +173,8 @@ def config_unset_cmd(key: str, config_path: str | None, output_format: str) -> N
     except ValueError as exc:
         raise click.ClickException(t("config.unknown_key", key=key)) from exc
     removed = remove_config_setting(target, canonical)
-    effective = settings_to_dict(Settings.load(target, None))[canonical]
+    values = settings_to_dict(Settings.load(target, None))
+    effective = values.get(canonical, "")
     if output_format == "json":
         _emit_json({"path": str(target), "key": canonical, "value": effective, "removed": removed})
     else:
@@ -238,7 +245,10 @@ def cache_info_cmd(config_path: str | None, output_format: str) -> None:
     except ContextError as exc:
         raise click.ClickException(str(exc)) from exc
     root = cache_root(settings.cache_dir)
-    stats = cache_stats(root)
+    try:
+        stats = cache_stats(root)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if output_format == "json":
         _emit_json({"dir": str(root), "files": stats["files"], "bytes": stats["bytes"]})
     else:
@@ -260,7 +270,10 @@ def cache_clean_cmd(
     except ContextError as exc:
         raise click.ClickException(str(exc)) from exc
     root = cache_root(settings.cache_dir)
-    stats = cache_stats(root)
+    try:
+        stats = cache_stats(root)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if not yes and not preview:
         raise click.ClickException(t("cache.confirm", dir=root))
     if preview:
@@ -269,7 +282,10 @@ def cache_clean_cmd(
         else:
             click.echo(t("cache.dry_run", dir=root, files=stats["files"], size=format_bytes(stats["bytes"])))
         return
-    clean_cache(root)
+    try:
+        stats = clean_cache(root)
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
     if output_format == "json":
         _emit_json({"dry_run": False, "cleaned": True, "dir": str(root), "files": stats["files"], "bytes": stats["bytes"]})
     else:
