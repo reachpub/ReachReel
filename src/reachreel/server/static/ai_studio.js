@@ -32,12 +32,40 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   const filterVideoFiles = (list) =>
     Array.from(list || []).filter((f) => f && (f.type?.startsWith("video/") || VIDEO_EXTS.test(f.name || "")));
 
+  const STAGE_ZH = {
+    probe: "读取视频中",
+    profile: "识别题材中",
+    vlm: "画面分析中",
+    script: "撰写旁白中",
+    tts: "配音合成中",
+    subtitles: "生成字幕中",
+    mix: "音频混音中",
+    render: "渲染视频中",
+    qa: "成片检查中",
+  };
+  const STAGE_EN = {
+    probe: "Reading video",
+    profile: "Profiling video",
+    vlm: "Analyzing scenes",
+    script: "Writing script",
+    tts: "Generating voiceover",
+    subtitles: "Building subtitles",
+    mix: "Mixing audio",
+    render: "Rendering video",
+    qa: "Checking output",
+  };
+  const stageLabel = (stage) => {
+    const k = String(stage || "").toLowerCase();
+    return isZh() ? (STAGE_ZH[k] || "处理中") : (STAGE_EN[k] || "Processing");
+  };
+
   // Batch state
   let batchFiles = []; // { file, checked }
   let batchBrief = "";
   let batchReview = false; // Batch defaults to full-auto; user can switch to "review first"
   let batchItems = []; // { id, name, status, stage, complete, has_final, error }
   let batchSelectedId = "";
+  let batchActiveDetail = null;
   let batchPollTimer = null;
   let localPreviewUrl = "";
   let localPreviewName = "";
@@ -382,6 +410,18 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
           has_final: Boolean(card.has_final),
         };
       });
+      const runningItem = batchItems.find((i) => i.status === "running");
+      if (runningItem && (!batchSelectedId || batchItems.find((i) => i.id === batchSelectedId)?.status === "queued")) {
+        batchSelectedId = runningItem.id;
+      }
+      const focusId = runningItem?.id || batchSelectedId || batchItems.find((i) => i.id)?.id || "";
+      if (focusId) {
+        try {
+          batchActiveDetail = await api(`/api/jobs/${encodeURIComponent(focusId)}`);
+        } catch {
+          // ignore transient fetch errors
+        }
+      }
       render();
       if (stillRunning && intent === "batch" && isActive()) {
         batchPollTimer = setTimeout(refreshBatchQueue, 2500);
@@ -1181,14 +1221,20 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
           item.status === "done" ? L("已完成", "Done")
             : item.status === "review" ? L("待审阅", "Review")
               : item.status === "failed" ? L("失败", "Failed")
-                : item.status === "running" ? (item.stage || L("处理中", "Running"))
+                : item.status === "running" ? stageLabel(item.stage)
                   : L("排队中", "Queued");
         card.append(left, el("span", badgeCls, badgeText));
+        if (item.id && (item.id === (batchSelectedId || batchItems.find((i) => i.status === "running")?.id))) {
+          card.style.borderColor = "#6b7cff";
+        }
         card.onclick = async () => {
           if (!item.id) return;
           batchSelectedId = item.id;
-          intent = "single";
-          await loadJob(item.id);
+          try {
+            batchActiveDetail = await api(`/api/jobs/${encodeURIComponent(item.id)}`);
+          } catch {
+            // keep last detail
+          }
           render();
         };
         list.append(card);
@@ -1468,18 +1514,84 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         right.append(head, stage);
         return right;
       }
-      const activeItem = batchItems.find((i) => i.id === batchSelectedId) || batchItems[0];
-      head.append(el("span", "ai-muted", activeItem ? activeItem.name : L("批量预览", "Batch preview")));
-      stage.append(
-        el(
-          "div",
-          "ai-empty-preview",
-          activeItem
-            ? L("点击左侧队列中的任意视频可进入单视频审阅与预览。", "Click any item in the queue to open its preview and script.")
-            : L("上传多条视频后，这里展示处理队列预览。", "Add multiple videos to start batch production."),
-        ),
-      );
+      const activeItem = batchItems.find((i) => i.id === batchSelectedId)
+        || batchItems.find((i) => i.status === "running")
+        || batchItems[0];
+      const detail = activeItem && batchActiveDetail?.id === activeItem.id ? batchActiveDetail : null;
+      head.append(el("strong", "", activeItem ? activeItem.name : L("批量预览", "Batch preview")));
+      if (activeItem) {
+        const rightTools = el("div", "ai-row");
+        const stageText = activeItem.status === "done" ? L("已完成", "Done")
+          : activeItem.status === "review" ? L("待审阅", "Review")
+            : activeItem.status === "failed" ? L("失败", "Failed")
+              : activeItem.status === "running" ? stageLabel(activeItem.stage)
+                : L("排队中", "Queued");
+        rightTools.append(el("span", "ai-badge " + (activeItem.status === "done" ? "ok" : activeItem.status === "failed" ? "err" : "busy"), stageText));
+        if (activeItem.id) {
+          const openBtn = el("button", "btn compact", L("打开详情", "Open"));
+          openBtn.type = "button";
+          openBtn.onclick = async () => {
+            intent = "single";
+            await loadJob(activeItem.id);
+            render();
+          };
+          rightTools.append(openBtn);
+        }
+        head.append(rightTools);
+      }
+
+      if (detail && activeItem?.status === "running" && detail.analysis_frames?.length) {
+        const frame = detail.analysis_frames.at(-1);
+        const img = document.createElement("img");
+        img.src = authedUrl(frame.url);
+        img.alt = "";
+        stage.append(img);
+        stage.append(
+          el(
+            "div",
+            "ai-analysis-banner",
+            `#${frame.id} · ${fmt(frame.start)} — ${frame.summary || L("正在理解画面…", "Analyzing scene…")}`,
+          ),
+        );
+      } else if (detail && (detail.has_final && detail.final_url || detail.source_url)) {
+        const video = document.createElement("video");
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.src = authedUrl(detail.has_final && detail.final_url ? detail.final_url : detail.source_url);
+        stage.append(video);
+      } else {
+        stage.append(
+          el(
+            "div",
+            "ai-empty-preview",
+            activeItem
+              ? L("正在准备画面与分析进度，请稍候…", "Preparing live preview and progress…")
+              : L("上传多条视频后，这里会实时展示当前正在处理的视频画面与文案。", "Add videos to see live frame analysis and script progress here."),
+          ),
+        );
+      }
       right.append(head, stage);
+
+      if (detail) {
+        const liveNotes = el("div", "ai-card");
+        liveNotes.style.maxHeight = "180px";
+        liveNotes.style.overflowY = "auto";
+        if (detail.segments?.length) {
+          liveNotes.append(el("strong", "", L("已生成旁白", "Generated script")));
+          for (const seg of detail.segments) {
+            liveNotes.append(el("p", "ai-muted", `#${seg.id} · ${fmt(seg.start)}  ${seg.text}`));
+          }
+        } else if (detail.scenes?.length) {
+          liveNotes.append(el("strong", "", L(`已分析 ${detail.scenes.length} 个镜头`, `${detail.scenes.length} scenes analyzed`)));
+          for (const s of detail.scenes.slice(-4)) {
+            liveNotes.append(el("p", "ai-muted", `#${s.id} · ${fmt(s.start)}  ${s.summary || ""}`));
+          }
+        } else {
+          liveNotes.append(el("p", "ai-muted", L("正在提取关键帧并理解画面内容…", "Extracting keyframes and analyzing scenes…")));
+        }
+        right.append(liveNotes);
+      }
       return right;
     }
 
