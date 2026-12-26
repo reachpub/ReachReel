@@ -1176,6 +1176,31 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return card;
   }
 
+  function liveProgressFromDetail(detail) {
+    const events = Array.isArray(detail?.events) ? detail.events : [];
+    let focusId = null;
+    let done = 0;
+    let total = 0;
+    let elapsed = 0;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (!ev) continue;
+      if (focusId === null && ev.type === "scene_focus" && ev.scene_id) focusId = ev.scene_id;
+      if (!total && ev.type === "progress" && ev.total) {
+        done = Number(ev.done) || 0;
+        total = Number(ev.total) || 0;
+      }
+      if (!elapsed && ev.type === "log" && typeof ev.msg === "string") {
+        const m = ev.msg.match(/(\d+)s elapsed/);
+        if (m) elapsed = Number(m[1]);
+      }
+      if (focusId !== null && total && elapsed) break;
+    }
+    const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const duration = Number(detail?.video?.duration) || 0;
+    return { focusId, done, total, pct, elapsed, duration };
+  }
+
   function renderBatchLeft() {
     const scroll = el("div", "ai-left-scroll");
     const pickerCard = el("div", "ai-card");
@@ -1248,11 +1273,13 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         if (item.error) left.append(el("p", "ai-status-line error", item.error));
         const badgeCls =
           item.status === "done" ? "ai-badge ok" : item.status === "failed" ? "ai-badge err" : "ai-badge busy";
+        const prog = item.id && batchActiveDetail?.id === item.id ? liveProgressFromDetail(batchActiveDetail) : null;
+        const pctLabel = item.status === "running" && prog?.total ? ` ${prog.pct}%` : "";
         const badgeText =
           item.status === "done" ? L("已完成", "Done")
             : item.status === "review" ? L("待审阅", "Review")
               : item.status === "failed" ? L("失败", "Failed")
-                : item.status === "running" ? stageLabel(item.stage)
+                : item.status === "running" ? (stageLabel(item.stage) + pctLabel)
                   : L("排队中", "Queued");
         card.append(left, el("span", badgeCls, badgeText));
         if (item.id && (item.id === (batchSelectedId || batchItems.find((i) => i.status === "running")?.id))) {
@@ -1572,13 +1599,19 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       }
 
       if (detail && activeItem?.status === "running" && detail.analysis_frames?.length) {
-        const frame = detail.analysis_frames.at(-1);
+        const prog = liveProgressFromDetail(detail);
+        const frame = (prog.focusId && detail.analysis_frames.find((f) => f.id === prog.focusId))
+          || detail.analysis_frames.find((f) => f.summary)
+          || detail.analysis_frames[0];
         stage.append(reuseImg(authedUrl(frame.url)));
+        const durText = prog.duration ? ` / ${fmt(prog.duration)}` : "";
+        const pctText = prog.total ? ` · ${prog.done}/${prog.total} (${prog.pct}%)` : "";
+        const elText = prog.elapsed ? ` · ${L("已用 ", "elapsed ")}${fmt(prog.elapsed)}` : "";
         stage.append(
           el(
             "div",
             "ai-analysis-banner",
-            `#${frame.id} · ${fmt(frame.start)} — ${frame.summary || L("正在理解画面…", "Analyzing scene…")}`,
+            `#${frame.id} · ${fmt(frame.start)}${durText}${pctText}${elText} — ${frame.summary || L("正在理解画面…", "Analyzing scene…")}`,
           ),
         );
       } else if (detail && (detail.has_final && detail.final_url || detail.source_url)) {
@@ -1599,8 +1632,18 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
       if (detail) {
         const liveNotes = el("div", "ai-card");
-        liveNotes.style.maxHeight = "180px";
+        liveNotes.style.maxHeight = "190px";
         liveNotes.style.overflowY = "auto";
+        const prog = liveProgressFromDetail(detail);
+        if (activeItem?.status === "running" && prog.total) {
+          const pbar = el("progress", "ai-progress");
+          pbar.max = prog.total;
+          pbar.value = prog.done;
+          liveNotes.append(pbar);
+          const durText = prog.duration ? ` · ${L("视频总长", "Duration")} ${fmt(prog.duration)}` : "";
+          const elText = prog.elapsed ? ` · ${L("已耗时", "Elapsed")} ${fmt(prog.elapsed)}` : "";
+          liveNotes.append(el("p", "ai-status-line", `${L("进度", "Progress")} ${prog.done}/${prog.total} (${prog.pct}%)${durText}${elText}`));
+        }
         if (detail.segments?.length) {
           liveNotes.append(el("strong", "", L("已生成旁白", "Generated script")));
           for (const seg of detail.segments) {
