@@ -114,7 +114,10 @@ contextual = "Write at most {segments} segments. Look across all scenes and choo
 literal = "Start with the first supported key detail that fits. Aim for about {segments} segments. Skip repetitive or incidental details and leave room for the footage and location sound."
 
 [script.output_format]
-contextual = '''Return only a JSON array. Each segment uses scene_ids and text for a short, natural line grounded in those scenes:
+inform = '''Select one complete fact about the main concept or demonstration. Avoid incidental objects and unsupported explanations. Return only a JSON array such as [{"evidence_id":"1:1"}] with an ID from the list. Return [] when none fits.'''
+action = '''Choose one complete, natural fact about the main action. Prefer a confirmed timed action over incidental objects. Return only a JSON array such as [{"evidence_id":"1:1"}] using an actual listed ID. Return [] if no fact is suitable.'''
+observation = '''Select one natural, complete spoken observation that best conveys the subject. Return a JSON array such as [{"evidence_id":"1:1"}] with an actual listed ID. Return [] if none fits.'''
+contextual = '''Return only a JSON array. Prefer an exact, natural observation using {"evidence_id":"1:1"} with a listed ID. For original wording, use the following format. Each segment uses scene_ids and text for a short, natural line grounded in those scenes:
 [{"scene_ids": [2], "text": "The actual narration for scene 2 goes here"}]'''
 literal = '''Return only a JSON array. Use evidence_id to quote a fitting listed fact verbatim, or scene_ids and text for wording allowed by the evidence rule:
 [{"evidence_id": "1:1"}]'''

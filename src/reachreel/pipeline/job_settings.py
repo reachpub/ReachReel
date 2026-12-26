@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import secrets
 from collections.abc import Mapping
 from copy import copy
 from pathlib import Path
@@ -9,7 +10,13 @@ from typing import Any
 
 from ..core.config import Settings, normalize_quality, normalize_subtitle_render
 from ..i18n import t
-from .context import effective_overrides, resolve_config_path, saved_job_settings
+from .context import (
+    MANIFEST_SCHEMA_VERSION,
+    effective_overrides,
+    read_manifest_for_update,
+    resolve_config_path,
+    saved_job_settings,
+)
 
 # Each field owns a stage and an optional inclusive interval. Validate a patch
 # before opening its job so a partially valid form can never publish a revision.
@@ -120,3 +127,40 @@ def batch_job_settings(base: Settings, manifest: dict[str, Any], explicit_fields
         if saved[key] is not None:
             setattr(settings, key, saved[key])
     return settings
+
+
+def prepare_settings_patch(
+    workdir: Path, changes: Mapping[str, Any], *, expected: Mapping[str, Any] | None,
+) -> tuple[dict, dict]:
+    """Validate and stage a patch while the caller holds the project write lock."""
+    if not changes or not changes.keys() <= EDITABLE_SETTING_NAMES:
+        raise ValueError(t("studio_settings.unsupported"))
+    updated = {key: validate_setting(key, value) for key, value in changes.items()}
+    configured = studio_overrides()
+    for key in updated.keys() & configured.keys():
+        if updated[key] != configured[key]:
+            raise ValueError(t("studio_settings.configured", field=key))
+    manifest = read_manifest_for_update(workdir, initialize=True)
+    assert manifest is not None
+    if expected is not None:
+        current = saved_job_settings(manifest)
+        if expected.keys() != updated.keys() or any(current.get(k) != v for k, v in expected.items()):
+            raise ValueError(t("studio_settings.changed"))
+    snapshot = manifest.setdefault("settings_snapshot", {})
+    render = manifest.get("render_settings", {})
+    inputs = manifest.setdefault("artifact_inputs", {})
+    stages = {EDITABLE_SETTINGS[key][1] for key in updated}
+    if not all(isinstance(item, dict) for item in (snapshot, render, inputs)) or any(
+        not isinstance(inputs.get(stage, {}), dict) for stage in stages
+    ):
+        raise ValueError(t("studio_settings.invalid_manifest"))
+    if "loudness" in updated and "mix_loudness" not in manifest and (workdir / "mix.wav").is_file():
+        manifest["mix_loudness"] = previous_mix_loudness(manifest)
+    snapshot.update(updated)
+    # Legacy readers prefer render_settings over a partial snapshot.
+    if manifest.get("schema_version") != MANIFEST_SCHEMA_VERSION:
+        render.update({key: value for key, value in updated.items() if key in render})
+    revision = secrets.token_hex(6)
+    for stage in stages:
+        inputs.setdefault(stage, {})["studio_settings_rev"] = revision
+    return manifest, updated

@@ -6,12 +6,14 @@ import base64
 import json
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import click
 
@@ -206,6 +208,57 @@ class StudioServerTest(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, dict(exc.headers), exc.read()
 
+    def test_cancel_between_stages_is_idempotent_and_allows_immediate_rerun(self) -> None:
+        runner = self.state.runner
+        original = runner._lock
+        release, gap = threading.Event(), threading.Event()
+        workdir = self.workdir
+
+        class PauseAfterStage:
+            def __enter__(self):
+                original.acquire()
+
+            def __exit__(self, *args):
+                original.release()
+                if threading.current_thread() is runner._worker and not gap.is_set():
+                    recent = runner.read_events(workdir)
+                    if recent and recent[-1]["type"] == "stage_end":
+                        gap.set()
+                        release.wait(4)
+
+        def cancel():
+            code, _, raw = self._req("POST", "/api/jobs/demo_job/cancel", token=self.token)
+            self.assertEqual(code, 200, raw)
+            return json.loads(raw)["canceled"]
+
+        def wait_idle():
+            deadline = time.monotonic() + 3
+            while runner.job_state("demo_job") != "idle":
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.005)
+
+        with patch.object(runner, "_lock", PauseAfterStage()), patch.object(
+            runner, "_run_stage", return_value=(0, [], {}),
+        ) as run:
+            self.assertIs(cancel(), False)
+            try:
+                code, _, raw = self._req(
+                    "POST", "/api/jobs/demo_job/stages", body={"stages": ["mix"]}, token=self.token,
+                )
+                self.assertEqual(code, 202, raw)
+                self.assertTrue(gap.wait(3))
+                self.assertIs(cancel(), True)
+                self.assertIs(cancel(), True)
+            finally:
+                release.set()
+            wait_idle()
+            self.assertIs(cancel(), False)
+            runner.enqueue("demo_job", workdir, ["qa"])
+            wait_idle()
+            self.assertEqual([call.args[1] for call in run.call_args_list], ["mix", "qa"])
+            ends = [e["status"] for e in runner.read_events(workdir) if e["type"] == "job_end"]
+            self.assertEqual(ends, ["canceled", "done"])
+
     def test_expand_stage_dependencies_and_cli_studio_parser(self) -> None:
         self.assertEqual(
             expand_stage_dependencies(["tts"]),
@@ -273,6 +326,24 @@ class StudioServerTest(unittest.TestCase):
         self.assertEqual(body, b"456789")
         self.assertEqual(hdrs.get("Content-Range"), "bytes 4-9/16")
 
+    def test_media_links_encode_project_and_frame_names(self) -> None:
+        job = _seed_studio_job(self.work_root, "Trip #1? 50%")
+        frame = job / "frames" / "shot #1?.jpg"
+        (job / "frames" / "s1.jpg").rename(frame)
+        code, _, raw = self._req("GET", "/api/jobs/Trip%20%231%3F%2050%25", token=self.token)
+        self.assertEqual(code, 200, raw)
+        detail = json.loads(raw)
+        card = self.state.job_card(job.name, job)
+        for url, path in (
+            (card["thumbnail"], frame),
+            (detail["source_url"], self.work_root / "clip.mp4"),
+            (detail["final_url"], job / "final.mp4"),
+            (detail["segments"][0]["audio_url"], job / "imports/seg_001.wav"),
+        ):
+            with self.subTest(url=url):
+                code, _, data = self._req("GET", f"{url}?token={self.token}")
+                self.assertEqual((code, data), (200, path.read_bytes()))
+
     def test_final_preview_follows_the_recorded_render_after_relocation(self) -> None:
         manifest_path = self.workdir / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -289,6 +360,15 @@ class StudioServerTest(unittest.TestCase):
         code, _, body = self._req("GET", detail["final_url"], token=self.token)
         self.assertEqual((code, body), (200, b"named render"))
 
+        revision = detail["final_revision"]
+        self.assertTrue(revision)
+        self.assertEqual(self.state.job_detail("demo_job", self.workdir)["final_revision"], revision)
+        replacement = self.workdir / "replacement.mp4"
+        replacement.write_bytes(b"other render")
+        replacement.replace(named_output)
+        updated = self.state.job_detail("demo_job", self.workdir)
+        self.assertNotEqual(updated["final_revision"], revision)
+        self.assertEqual(detail["final_url"], updated["final_url"])
         named_output.unlink()
         code, _, _ = self._req("GET", detail["final_url"], token=self.token)
         self.assertEqual(code, 404)
@@ -418,6 +498,13 @@ class StudioServerTest(unittest.TestCase):
         self.assertTrue(imp_res["dry_run"])
         self.assertEqual(imp_res["affected_stages"], ["render", "qa"])
 
+    def test_runner_preserves_desktop_bytecode_policy(self) -> None:
+        item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
+        for disabled in (True, False):
+            with self.subTest(disabled=disabled), patch("sys.dont_write_bytecode", disabled):
+                cmd = self.state.runner._build_stage_command(item, "vlm")
+                self.assertEqual("-B" in cmd[1:-2], disabled)
+
     def test_runner_uses_existing_job_directory_for_analysis(self) -> None:
         item = _QueuedRun(job_id="demo_job", workdir=self.workdir, stages=["vlm"])
         cmd = self.state.runner._build_stage_command(item, "vlm")
@@ -451,6 +538,105 @@ class StudioServerTest(unittest.TestCase):
         rc = run_request({"capability_id": "reel.nope.missing", "inputs": {}})
         self.assertEqual(rc, 2)
 
+    def test_job_discovery_excludes_outside_alias_except_exact_pinned_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = _seed_studio_job(Path(tmp).resolve(), "external")
+            (self.work_root / "alias").symlink_to(outside, target_is_directory=True)
+            self.assertIsNone(self.state.resolve_job("external"))
+            self.assertIsNone(self.state.resolve_job("alias"))
+            self.state.pinned_workdir = outside
+            self.assertEqual(self.state.resolve_job("external"), outside)
+            self.assertIsNone(self.state.resolve_job("alias"))
+            other = self.work_root / "indirect"
+            other.mkdir()
+            (other / "manifest.json").symlink_to(outside / "manifest.json")
+            self.assertIsNone(self.state.resolve_job("indirect"))
+
+    def test_job_reads_reject_redirected_metadata_and_keep_other_jobs_visible(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = Path(tmp)
+            for name in ("profile.json", "script.json", "timeline.json", "qa.json", "cuts.json", "subtitles.srt",
+                         "frames", ".history"):
+                target = outside / name
+                if target.suffix in {".json", ".srt"}:
+                    target.write_text("{}", encoding="utf-8")
+                else:
+                    target.mkdir()
+                job = self.work_root / f"redirected-{name}"
+                job.mkdir()
+                atomic_write_json(job / "manifest.json", {})
+                (job / name).symlink_to(target, target_is_directory=target.is_dir())
+                with self.subTest(name=name):
+                    code, _, _ = self._req("GET", f"/api/jobs/{job.name}", token=self.token)
+                    self.assertEqual(code, 404)
+
+            code, _, raw = self._req("GET", "/api/jobs", token=self.token)
+            self.assertEqual(code, 200, raw)
+            self.assertEqual([card["id"] for card in json.loads(raw)["jobs"]], ["demo_job"])
+
+    def test_edit_and_refresh_share_run_but_keep_independent_outcomes(self) -> None:
+        with self.assertLogs("reachreel.execution", "DEBUG") as logs:
+            code, _, raw = self._req("PATCH", "/api/jobs/demo_job/segments/1", token=self.token,
+                                     body={"text": "Changed."})
+        self.assertEqual(code, 200, raw)
+        edit, status = [json.loads(record.getMessage()) for record in logs.records]
+        self.assertEqual((edit["module_id"], status["module_id"]), ("reel.job.edit", "reel.job.status"))
+        self.assertEqual(edit["origin"], "studio")
+        self.assertEqual(edit["run_id"], status["run_id"])
+        self.assertNotIn(str(self.workdir), "".join(logs.output))
+
+    def test_pending_analysis_uses_one_supported_worker(self) -> None:
+        runner = self.state.runner
+        with patch.object(runner, "_run_stage", return_value=(0, [], {})) as run:
+            code, _, raw = self._req("POST", "/api/jobs/demo_job/stages", token=self.token,
+                                     body={"stages": "pending"})
+            self.assertEqual(code, 202, raw)
+            deadline = time.monotonic() + 3
+            while runner.job_state("demo_job") != "idle" and time.monotonic() < deadline:
+                time.sleep(0.005)
+            stages = json.loads(raw)["stages"]
+            self.assertEqual(stages.count("vlm"), 1)
+            self.assertNotIn("profile", stages)
+            self.assertEqual([call.args[1] for call in run.call_args_list], stages)
+            self.assertEqual(runner.read_events(self.workdir)[-1]["status"], "done")
+
+    def test_submitting_pending_stages_uses_server_generated_run_id(self) -> None:
+        with (
+            patch.object(self.state.runner, "enqueue", return_value={"queued": True}) as enqueue,
+            self.assertLogs("reachreel.execution", "DEBUG") as logs,
+        ):
+            code, _, raw = self._req("POST", "/api/jobs/demo_job/stages", token=self.token,
+                                     body={"stages": "pending", "run_id": "untrusted"})
+        self.assertEqual(code, 202, raw)
+        run_id = enqueue.call_args.kwargs["run_id"]
+        self.assertRegex(run_id, r"^[0-9a-f]{32}$")
+        self.assertEqual(json.loads(logs.records[0].getMessage())["run_id"], run_id)
+
+    def test_failed_refresh_does_not_replay_a_committed_edit(self) -> None:
+        from reachreel.pipeline.edit_service import edit_job
+
+        with (
+            patch("reachreel.pipeline.edit_service.edit_job", wraps=edit_job) as edit,
+            patch("reachreel.pipeline.diagnostics.workdir_status", side_effect=RuntimeError("refresh failed")),
+            self.assertLogs("reachreel.execution", "DEBUG") as logs,
+        ):
+            code, _, raw = self._req("PATCH", "/api/jobs/demo_job/segments/1", token=self.token,
+                                     body={"text": "Saved before refresh."})
+        edit.assert_called_once()
+        self.assertEqual(code, 500, raw)
+        self.assertIs(json.loads(raw)["error"]["retryable"], False)
+        self.assertEqual([json.loads(r.getMessage())["verdict"] for r in logs.records], ["ok", "error"])
+        detail = self.state.job_detail("demo_job", self.workdir)
+        self.assertEqual(detail["segments"][0]["text"], "Saved before refresh.")
+
+    def test_studio_export_rejects_symlink_destination(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            (self.workdir / "edit").symlink_to(tmp, target_is_directory=True)
+            code, _, raw = self._req("POST", "/api/jobs/demo_job/export", token=self.token, body={})
+            self.assertEqual(code, 400, raw)
+            self.assertEqual(json.loads(raw)["error"]["code"], "REEL_PATH_ESCAPE")
+            self.assertTrue((self.workdir / "edit").is_symlink())
+
     def test_runner_cancel_queued_job_does_not_deadlock(self) -> None:
         # Hold the worker by pre-marking a queued job canceled before it runs.
         runner = self.state.runner
@@ -459,7 +645,6 @@ class StudioServerTest(unittest.TestCase):
             runner._pending_ids.append("canceled_job")
         runner._queue.put(_QueuedRun(job_id="canceled_job", workdir=self.workdir, stages=["qa"]))
         # Worker must process the canceled item and remain responsive without deadlocking.
-        import time
 
         deadline = time.time() + 2.0
         while time.time() < deadline:
@@ -550,7 +735,6 @@ class StudioServerTest(unittest.TestCase):
         import os
         import subprocess
         import sys
-        import time
 
         pid_file = self.work_root / "child.pid"
         # Parent exits cleanly on SIGTERM, while spawning a child that ignores SIGTERM
@@ -595,6 +779,87 @@ class StudioServerTest(unittest.TestCase):
             self.state.runner._terminate_proc(proc, grace_seconds=0.1)
             if proc.stdout is not None:
                 proc.stdout.close()
+
+    def test_stale_timeline_is_ignored_when_tts_is_pending(self) -> None:
+        # Simulate a rewritten script whose segment #1 moved back to scene 1 (0.0s)
+        # while the stale timeline.json still has segment #1 at 12.2s with old audio.
+        atomic_write_json(
+            self.workdir / "timeline.json",
+            {
+                "segments": [
+                    {
+                        "id": 1,
+                        "scene_ids": [2],
+                        "text": "Old single segment.",
+                        "audio_path": str(self.workdir / "imports" / "seg_001.wav"),
+                        "duration": 2.4,
+                        "start": 12.2,
+                        "end": 14.6,
+                    }
+                ]
+            },
+        )
+        atomic_write_json(
+            self.workdir / "script.json",
+            {
+                "content_language": "en",
+                "segments": [
+                    {"id": 1, "scene_ids": [1], "text": "Fresh opening line."},
+                    {"id": 2, "scene_ids": [2], "text": "Fresh second line."},
+                ],
+            },
+        )
+
+        code, _, raw = self._req("GET", "/api/jobs/demo_job", token=self.token)
+        self.assertEqual(code, 200)
+        detail = json.loads(raw.decode("utf-8"))
+        self.assertIn("tts", detail["status"]["pending_stages"])
+        segs = detail["segments"]
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[0]["start"], 0.0)
+        self.assertEqual(segs[0]["duration"], 0.0)
+        self.assertIsNone(segs[0]["audio_url"])
+        self.assertEqual(segs[1]["start"], 10.0)
+        self.assertIsNone(segs[1]["audio_url"])
+
+    def test_setup_returns_hardware_tier_and_disk_space(self) -> None:
+        self.state.desktop = True
+        fake_doctor = {
+            "ok": False,
+            "checks": [
+                {"id": "ollama", "label": "Ollama", "ok": False, "required": True, "status": "missing"},
+                {"id": "memory", "label": "Memory", "ok": False, "required": True, "status": "missing"},
+            ],
+        }
+        with (
+            patch.object(self.state, "call_capability", return_value=fake_doctor),
+            patch("reachreel.server.system_tools.detect_memory_gb", return_value=8),
+            patch("reachreel.server.system_tools.local_endpoint", return_value=None),
+        ):
+            code, _, raw = self._req("POST", "/api/system/setup", body={}, token=self.token)
+        self.assertEqual(code, 200)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["memory_gb"], 8)
+        self.assertEqual(payload["recommended"]["tier"], "insufficient")
+        self.assertFalse(payload["recommended"]["supported"])
+        self.assertIsInstance(payload["disk_free_gb"], (int, float))
+        self.assertNotIn("Memory", payload["missing"])
+
+    def test_analysis_frames_include_summary_and_end_during_vlm(self) -> None:
+        with patch.object(
+            self.state.runner,
+            "run_snapshot",
+            return_value=("running", "run-vlm-1", "vlm"),
+        ):
+            code, _, raw = self._req("GET", "/api/jobs/demo_job", token=self.token)
+        self.assertEqual(code, 200)
+        detail = json.loads(raw.decode("utf-8"))
+        frames = detail["analysis_frames"]
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0]["id"], 1)
+        self.assertEqual(frames[0]["start"], 0.0)
+        self.assertEqual(frames[0]["end"], 10.0)
+        self.assertEqual(frames[0]["summary"], "Intro shot")
 
 
 if __name__ == "__main__":

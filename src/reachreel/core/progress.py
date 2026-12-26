@@ -20,6 +20,34 @@ ProgressSink = Callable[[int, int | None], None]
 _SINK: ContextVar[ProgressSink | None] = ContextVar("progress_sink", default=None)
 
 
+SceneFocusSink = Callable[[int], None]
+_SCENE_FOCUS: ContextVar[SceneFocusSink | None] = ContextVar("scene_focus", default=None)
+
+
+@contextmanager
+def use_scene_focus_sink(sink: SceneFocusSink) -> Iterator[None]:
+    token = _SCENE_FOCUS.set(sink)
+    try:
+        yield
+    finally:
+        _SCENE_FOCUS.reset(token)
+
+
+def scene_focus_sink() -> SceneFocusSink | None:
+    """Capture the invocation sink before dispatching scene analysis to threads."""
+    sink = _SCENE_FOCUS.get()
+    if sink is None:
+        return None
+
+    def publish(scene_id: int) -> None:
+        try:
+            sink(scene_id)
+        except Exception:  # noqa: BLE001 - preview updates are advisory
+            LOG.debug("Scene focus sink unavailable")
+
+    return publish
+
+
 @contextmanager
 def use_progress_sink(sink: ProgressSink | None) -> Iterator[None]:
     """Scope typed progress to the current invocation, independently of logging."""

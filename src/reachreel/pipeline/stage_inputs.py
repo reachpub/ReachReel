@@ -58,6 +58,18 @@ def continuation_stages(
     return pending
 
 
+def production_stages(status: dict[str, Any], start: str) -> list[str]:
+    """Continue a saved script through QA without authorizing analysis or a rewrite."""
+    starts = {"tts": ("tts",), "subtitles": ("subtitles",), "mix": ("mix",),
+              "subtitles+mix": ("subtitles", "mix"), "render": ("render",)}
+    if not isinstance(start, str) or start not in starts:
+        raise ValueError(t("studio_create.chat_invalid"))
+    stages = continuation_stages(status, starts[start])
+    if not set(stages) <= {"tts", "subtitles", "mix", "render", "qa"}:
+        raise ValueError(t("studio_create.task_changed"))
+    return stages
+
+
 def stage_name(stage: str) -> str:
     """Return the stage name shown in human-readable CLI output."""
     return STAGE_COMMANDS.get(stage, stage)

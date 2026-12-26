@@ -132,7 +132,7 @@ from .diagnostics import (
     print_status,  # noqa: F401
     workdir_status,
 )
-from .job_settings import EDITABLE_SETTINGS, previous_mix_loudness
+from .job_settings import EDITABLE_SETTINGS, prepare_settings_patch, previous_mix_loudness
 from .narration_timing import forecast_narration_issues, narration_windows
 from .stage_inputs import (
     NARRATION_OMITTED,
@@ -226,7 +226,7 @@ def _serialize_workdir_write(method: Callable[..., _Result]) -> Callable[..., _R
     return locked
 
 _ANALYSIS_OPTIONS = (
-    "vision_model", "content_language", "brief", "shot_sensitivity", "min_scene_seconds",
+    "vision_model", "content_language", "shot_sensitivity", "min_scene_seconds",
     "max_scene_seconds", "max_scenes", "vision_frames_per_shot", "vision_max_width", "vision_frame_dedup",
     "cut_completion",
 )
@@ -302,7 +302,11 @@ class Pipeline:
         create_dir: bool = True,
         batch_report: Path | None = None,
         expected_manifest: dict[str, Any] | None = None,
+        imported_video_review: bool | None = None,
+        imported_batch_id: str | None = None,
     ) -> None:
+        self.imported_video_review = imported_video_review
+        self.imported_batch_id = imported_batch_id
         self._expected_manifest = expected_manifest
         self.video = video.resolve()
         self.settings = settings
@@ -551,6 +555,9 @@ class Pipeline:
             else None
         )
         analysis_mode = _analysis_mode_for_preset(self.settings.resolved_style_preset())
+        if analysis_mode == "action" and self.settings.long_video_overview and self.load_video().duration >= 600:
+            analysis_mode = "overview"
+            LOG.info("Long video overview: sampling scene observations without timed action analysis")
         audio_context = ""
         continuous_take = False
         travel_arc_out: dict[str, Any] = {}
@@ -582,7 +589,7 @@ class Pipeline:
                 crop_frame=crop_frame,
                 decode_rgb=decode_rgb_frame,
                 cut_completion=self.settings.cut_completion,
-                entity_analysis=(analysis_mode != "travel"),
+                entity_analysis=(analysis_mode == "action"),
                 analysis_mode=analysis_mode,
                 audio_context=audio_context,
                 continuous_take=continuous_take,
@@ -606,6 +613,8 @@ class Pipeline:
                     atomic_write_json(self.travel_arc_path, {**existing_arc, "peak_window": peak_window})
         info = self.load_video()
         save_scenes(self.scenes_path, info, self._scenes, inputs_key=self._scene_inputs_key)
+        if self.settings.vision_model != self.settings.llm_model:
+            OllamaClient(self.settings.ollama_url, self.settings.vision_model).unload()
 
     def audio_profile_inputs_key(self, info: VideoInfo | None = None) -> str:
         """Fingerprint of everything that can change the source-audio profile."""
@@ -781,7 +790,11 @@ class Pipeline:
         options_key = {**options, "profile": profile.to_dict() if profile is not None else None,
                        "plan": asdict(plan)}
         inputs_key = _data_key((
-            "whole-video-profile-25",
+            "whole-video-profile-30", load_prompt(language, "recover_script"),
+            load_prompt(language, "story_polish"),
+            load_prompt(language, "story_outline"), load_prompt(language, "story_guard"),
+            load_prompt(language, "story_inference"), load_prompt(language, "story_filter"),
+            load_prompt(language, "story_review"), load_prompt(language, "story_intent"), load_prompt(language, "story_draft"),
             options_key, settings.ollama_url, settings.llm_model,
             load_prompt(language, "script"), load_content(language), load_prompt(language, "profile"),
             load_prompt(language, "short_scene_fact"), load_prompt(language, "short_fact_scope"),
@@ -820,7 +833,7 @@ class Pipeline:
                 LOG.info("Narration inputs changed; regenerating script")
         if not active_scenes:
             raise RuntimeError("No usable scene analysis. Rerun visual analysis or import a script.")
-        client = OllamaClient(settings.ollama_url, settings.llm_model)
+        client = OllamaClient(settings.ollama_url, settings.llm_model, direct_answer=True)
         segments = generate_script(active_scenes, client=client, plan=plan, **options)
         serialized = [segment.to_dict() for segment in segments]
         narrated = {sid for segment in segments for sid in segment.scene_ids}
@@ -846,6 +859,7 @@ class Pipeline:
             },
         )
         self._segments = segments
+        client.unload()
         if not segments:
             LOG.info(narration_status_text(omission))
 
@@ -1073,7 +1087,7 @@ class Pipeline:
 
     # ---------- fine-tuning & import (shared by CLI and future UI) ----------
 
-    def _save_history_snapshot(self, action: str) -> Path:
+    def _save_history_snapshot(self, action: str, *, settings_undo: dict | None = None) -> Path:
         """Save a lightweight JSON snapshot of editable job state before mutation."""
         self.history_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -1085,6 +1099,8 @@ class Pipeline:
             "script": read_json(self.script_path, None) if self.script_path.is_file() else None,
             "cuts": read_json(self.cuts_path, None) if self.cuts_path.is_file() else None,
         }
+        if settings_undo:
+            payload["settings_undo"] = settings_undo
         atomic_write_json(snap_path, payload)
         snapshots = sorted(self.history_dir.glob("*.json"))
         for old in snapshots[:-MAX_HISTORY_SNAPSHOTS]:
@@ -1104,6 +1120,11 @@ class Pipeline:
             raise TypeError(f"Corrupted history snapshot: {latest.name}")
         restored: list[str] = []
         if not dry_run:
+            restore_manifest = None
+            if undo := snap.get("settings_undo"):
+                restore_manifest, _ = prepare_settings_patch(
+                    self.workdir, undo["before"], expected=undo["after"],
+                )
             if snap.get("script") is not None:
                 atomic_write_json(self.script_path, snap["script"])
                 restored.append("script.json")
@@ -1113,6 +1134,9 @@ class Pipeline:
             elif self.cuts_path.is_file():
                 self.cuts_path.unlink()
                 restored.append("cuts.json (removed)")
+            if restore_manifest is not None:
+                atomic_write_json(self.manifest_path, restore_manifest)
+                restored.append("manifest.json")
             latest.unlink(missing_ok=True)
             self._sync_manifest_cuts()
         else:
@@ -1612,6 +1636,16 @@ class Pipeline:
         """Preview removals of quiet stationary holds around confirmed source actions."""
         return self._suggest_cuts(*self._cut_preview_inputs())
 
+    @_serialize_workdir_write
+    def save_cut_preview(self) -> dict[str, Any]:
+        """Checkpoint a review without changing any cut or narration."""
+        preview = self.suggest_cuts()
+        _require_cut_preview_revisions(preview, self._cut_preview_inputs()[-1])
+        manifest = read_job_manifest(self.workdir) or {}
+        manifest["studio_cut_preview"] = {"revision": _data_key(preview), "preview": preview}
+        atomic_write_json(self.manifest_path, manifest)
+        return {"ok": True}
+
     def _suggest_cuts(
         self, info: VideoInfo, scenes: list[Scene], cuts: CutList, segments: list[NarrationSegment],
         revisions: dict[str, str], *, forecast_timing: bool = True,
@@ -1873,6 +1907,41 @@ class Pipeline:
         for row in sorted(selected, key=lambda item: item["start"]):
             planned = _remove_preview_interval(planned, row["start"], row["end"])
         return planned, selected, round(cuts.edited_duration - planned.edited_duration, 3)
+
+    @_serialize_workdir_write
+    def revise_narration(
+        self, before: dict[str, str], after: dict[str, str], *,
+        changes: dict | None = None, expected: dict | None = None,
+    ) -> None:
+        """Check every approved revision under the script lock before publishing any of them."""
+        if self.script_path.is_symlink() or self.history_dir.is_symlink():
+            raise ValueError(t("error.studio_path_escape"))
+        data = _read_dict_json(self.script_path)
+        segments = _load_segments(data)
+        targets = {str(seg.id): seg for seg in segments if seg.enabled and not seg.audio_override}
+        if (before.keys() != after.keys() or not after or len(segments) != len(data.get("segments", []))
+                or any(key not in targets or targets[key].text != text for key, text in before.items())):
+            raise ValueError(t("studio_create.chat_stale"))
+        for key, text in after.items():
+            targets[key].text = text.strip()
+            targets[key].action_evidence = None
+        manifest = undo = None
+        if changes:
+            if expected is None:
+                raise ValueError(t("studio_create.chat_invalid"))
+            manifest, updated = prepare_settings_patch(self.workdir, changes, expected=expected)
+            undo = {"before": {k: getattr(self.settings, k) for k in updated}, "after": updated}
+        snapshot = self._save_history_snapshot("revise_narration", settings_undo=undo)
+        try:
+            self._write_script_data(segments, data)
+            if manifest is not None:
+                atomic_write_json(self.manifest_path, manifest)
+        except Exception:
+            if manifest is not None:
+                atomic_write_json(self.script_path, data)
+                self._segments = _load_segments(data)
+            snapshot.unlink(missing_ok=True)
+            raise
 
     @_serialize_workdir_write
     def tune(
@@ -2392,6 +2461,8 @@ class Pipeline:
         if any(key in saved and saved[key] != getattr(self.settings, key)
                for key in _ANALYSIS_OPTIONS):
             return True
+        if saved.get("long_video_overview", False) != self.settings.long_video_overview:
+            return True
         if "style_preset" in saved:
             return (
                 _analysis_mode_for_preset(saved.get("style_preset"))
@@ -2404,6 +2475,7 @@ class Pipeline:
             public_ollama_url(self.settings.ollama_url),
             [getattr(self.settings, key) for key in _ANALYSIS_OPTIONS],
             _analysis_mode_for_preset(self.settings.resolved_style_preset()),
+            *((load_prompt(self.settings.content_language, "vlm_overview"),) if self.settings.long_video_overview else ()),
         ))
 
     def stage_tts(self) -> None:
@@ -3194,6 +3266,10 @@ class Pipeline:
                 **({"travel_arc": str(self.travel_arc_path)} if self.travel_arc_path.is_file() else {}),
             },
         }
+        if self.imported_video_review is not None and not existing:
+            data["studio_import"] = {"review_script": self.imported_video_review}
+            if self.imported_batch_id:
+                data["studio_import"]["batch_id"] = self.imported_batch_id
         pending_settings = set(existing.get("pending_settings_stages") or ()) | set(self._invalidated_settings_stages)
         if pending_settings := pending_settings - self.refreshed_stages:
             data["pending_settings_stages"] = [stage for stage in STAGE_ORDER if stage in pending_settings]

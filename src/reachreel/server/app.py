@@ -9,24 +9,29 @@ import re
 import secrets
 import shutil
 import threading
+import wave
 import webbrowser
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from tempfile import TemporaryDirectory, mkdtemp
+from typing import Any, Literal
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from apcore_kit.core import ModuleError
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
 
 from .. import __version__
 from ..capabilities import create_runtime
-from ..capabilities.errors import HTTP_STATUS_CODES
+from ..capabilities.errors import HTTP_STATUS_CODES, make_module_error, translate_exception
+from ..capabilities.outcomes import execution_run
 from ..core.config import STYLE_PRESETS
 from ..core.util import host_platform, read_json
 from ..domain.cuts import load_cuts
-from ..domain.models import Cue
+from ..domain.models import Cue, Scene
 from ..engines.tts import (
     KOKORO_EN_GB_VOICES,
     KOKORO_EN_US_VOICES,
@@ -35,17 +40,40 @@ from ..engines.tts import (
     QWEN3_ZH_VOICES,
     voice_metadata,
 )
+from ..i18n import request_language, supported_languages, t, translated_section
 from ..media.audio import AUDIO_EXTS
 from ..media.edit_export import NARRATION_MODES
 from ..media.scenes import load_scenes, project_source_scenes
 from ..media.subtitles import read_srt, write_srt
-from ..pipeline.context import HostContext, use_host_context
-from ..pipeline.job_settings import editable_changes, studio_overrides
-from ..pipeline.orchestrator import EDIT_FORMATS, _load_segments
-from ..pipeline.stage_inputs import LEGACY_RENDER_NAME, continuation_stages, resolve_rendered_output
+from ..pipeline.context import (
+    STUDIO_VIDEO_TYPES,
+    ContextError,
+    HostContext,
+    job_video,
+    saved_job_settings,
+    studio_source,
+    use_host_context,
+    validate_job_paths,
+)
+from ..pipeline.diagnostics import STATUS_ARTIFACT_FILES, qa_report_summary
+from ..pipeline.job_settings import EDITABLE_SETTING_NAMES, studio_overrides
+from ..pipeline.orchestrator import EDIT_FORMATS, _load_segments, review_stages
+from ..pipeline.production_service import configured_video_language, validate_video_header
+from ..pipeline.stage_inputs import (
+    LEGACY_RENDER_NAME,
+    continuation_stages,
+    production_stages,
+    resolve_rendered_output,
+)
+from ..pipeline.studio_tools_service import project_results, project_revision, translated_files
+from .catalog import abandon_upload, accept_file, get_catalog, post_catalog
+from .events import MAX_EVENT_SEQ, stream_id, task_snapshot
+from .project_tools import StudioApproval, queue_tool, scene_bundle, voice_get, voice_post
 from .runner import JobRunner, expand_stage_dependencies
+from .system_tools import system_request
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+MAX_VIDEO_BYTES = 8 * 1024**3
 MAX_JSON_BODY_BYTES = 128 * 1024 * 1024  # 128 MB cap for uploaded audio/XML payloads.
 
 _PREVIEW_ROOT_FILES = {
@@ -76,6 +104,10 @@ def _read_dict(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _job_url(job_id: str, route: str) -> str:
+    return f"/api/jobs/{quote(job_id, safe='')}/{quote(route)}"
+
+
 def _is_allowed_preview_path(workdir: Path, relpath: str) -> Path | None:
     cleaned = relpath.strip().lstrip("/")
     if not cleaned or "\\" in cleaned:
@@ -83,12 +115,18 @@ def _is_allowed_preview_path(workdir: Path, relpath: str) -> Path | None:
     parts = Path(cleaned).parts
     if not parts or any(part in {"..", "."} for part in parts):
         return None
+    if cleaned.startswith("subtitles.") and cleaned.endswith(".srt") and cleaned != "subtitles.srt":
+        return (workdir / cleaned if cleaned in translated_files(workdir, _read_dict(workdir / "manifest.json"))
+                else None)
     allowed = (
         (len(parts) == 1 and parts[0] in _PREVIEW_ROOT_FILES)
         or (len(parts) == 2 and parts[0] == "tts" and Path(parts[1]).suffix.lower() == ".wav")
         or (len(parts) == 2 and parts[0] == "imports" and Path(parts[1]).suffix.lower() in AUDIO_EXTS)
         or (len(parts) == 2 and parts[0] == "frames" and Path(parts[1]).suffix.lower() in _IMAGE_EXTS)
     )
+    if re.fullmatch(r"publish/[a-zA-Z0-9_-]+/cover[.]jpg|evidence/cut-[a-f0-9]{12}/(before|after)[.]mp4", cleaned):
+        candidate = workdir / cleaned
+        return candidate if candidate.resolve() == candidate and candidate.is_file() else None
     if not allowed:
         return None
     resolved_workdir = workdir.resolve()
@@ -125,35 +163,78 @@ class StudioState:
         config_path: Path | None = None,
         token: str | None = None,
         default_lang: str = "zh-CN",
+        desktop: bool = False,
     ) -> None:
         self.work_root = work_root.expanduser().resolve()
         self.pinned_workdir = pinned_workdir.expanduser().resolve() if pinned_workdir else None
         self.config_path = config_path.expanduser().resolve() if config_path else None
         self.token = token or secrets.token_urlsafe(24)
         self.default_lang = default_lang
+        self.desktop = desktop
+        self.fixed_language = configured_video_language(self.config_path)
+        self.create_labels = {lang: translated_section("studio_create", lang) for lang in supported_languages()}
         self.runner = JobRunner()
-        self.runtime = create_runtime(include_internal=True)
-        self._lock = threading.Lock()
+        self.runtime = create_runtime(include_internal=True, approval_handler=StudioApproval())
+        self.catalog_lock = threading.Lock()
+        self.pending_catalogs: set[str] = set()
+        self._chat_lock = threading.Lock()
+        self._import_lock = threading.Lock()
+        self._importing: set[Path] = set()
 
     def close(self) -> None:
         self.runner.stop()
+        with self.catalog_lock:
+            for key in list(self.pending_catalogs):
+                abandon_upload(self, key)
         self.runtime.close()
+
+    def _allowed_job(self, path: Path) -> bool:
+        """Check the canonical directory and the files used by Studio."""
+        try:
+            if path.resolve(strict=True) != path or not path.is_dir():
+                return False
+            if path != self.pinned_workdir and self.work_root not in path.parents:
+                return False
+            validate_job_paths(path, *STATUS_ARTIFACT_FILES, "events.jsonl", "frames", ".history")
+            return True
+        except (OSError, RuntimeError):
+            return False
+
+    @contextmanager
+    def importing_job(self) -> Iterator[Path]:
+        """Keep a fresh import out of discovery while upload and queue admission run."""
+        workdir = Path(mkdtemp(dir=self.work_root, prefix="studio-"))
+        with self._import_lock:
+            self._importing.add(workdir)
+        try:
+            yield workdir
+        except Exception:
+            shutil.rmtree(workdir, ignore_errors=True)
+            raise
+        finally:
+            with self._import_lock:
+                self._importing.remove(workdir)
 
     def discover_jobs(self) -> dict[str, Path]:
         jobs: dict[str, Path] = {}
-        if self.pinned_workdir is not None and self.pinned_workdir.is_dir():
+        if self.pinned_workdir is not None and self._allowed_job(self.pinned_workdir):
             jobs[self.pinned_workdir.name] = self.pinned_workdir
         if self.work_root.is_dir():
             candidates: list[tuple[float, Path]] = []
             for entry in self.work_root.iterdir():
-                if not entry.is_dir() or entry.name.startswith("."):
+                if entry.name.startswith("."):
                     continue
-                if any((entry / marker).is_file() for marker in ("manifest.json", "scenes.json")):
-                    try:
-                        mtime = entry.stat().st_mtime
-                    except OSError:
-                        mtime = 0.0
-                    candidates.append((mtime, entry.resolve()))
+                try:
+                    path = entry.resolve(strict=True)
+                    if path.name.startswith(".") or not self._allowed_job(path):
+                        continue
+                    if any((path / marker).is_file() for marker in ("manifest.json", "scenes.json")):
+                        with self._import_lock:
+                            if path in self._importing:
+                                continue
+                        candidates.append((path.stat().st_mtime, path))
+                except (OSError, RuntimeError):
+                    continue
             candidates.sort(key=lambda item: item[0], reverse=True)
             for _, path in candidates:
                 jobs.setdefault(path.name, path)
@@ -166,14 +247,52 @@ class StudioState:
 
     def call_capability(self, capability_id: str, inputs: dict[str, Any]) -> dict[str, Any]:
         """Invoke a registered capability with Studio's bound config_path."""
+        if "workdir" in inputs:
+            workdir = Path(inputs["workdir"])
+            if not self._allowed_job(workdir):
+                raise make_module_error("REEL_PATH_ESCAPE", t("error.studio_path_escape"))
+            if (
+                capability_id == "reel.delivery.export" and inputs.get("overwrite")
+                and (inputs.get("output_dir") or (workdir / "edit").is_symlink())
+            ):
+                raise make_module_error("REEL_PATH_ESCAPE", t("error.studio_path_escape"))
         host = HostContext(
             config_path=str(self.config_path) if self.config_path is not None else None,
         )
         with use_host_context(host):
             return self.runtime.call(capability_id, inputs)
 
+    @staticmethod
+    def task_info(workdir: Path, status: dict[str, Any], runtime_state: str) -> dict[str, Any]:
+        if runtime_state != "idle":
+            return {}
+        task = task_snapshot(workdir)
+        if (task.get("outcome") in ("failed", "canceled", "interrupted")
+                and task.get("scope") in ("analysis", "review", "production")
+                and status["video"].get("exists") and status["pending_stages"]):
+            pending = status["pending_stages"]
+            if task["scope"] == "analysis" and pending[0] not in ("probe", "profile", "vlm"):
+                return task
+            if task["scope"] == "review" and "script" not in pending:
+                return task
+            task["revision"] = project_revision(workdir)
+        return task
+
     def job_card(self, job_id: str, workdir: Path) -> dict[str, Any]:
         status = self.call_capability("reel.job.status", {"workdir": str(workdir)})
+        imported = _read_dict(workdir / "manifest.json").get("studio_import")
+        batch = {}
+        if isinstance(imported, dict) and re.fullmatch(r"[a-f0-9]{32}", str(imported.get("batch_id", ""))):
+            batch = {"batch_id": imported["batch_id"], "review_script": imported.get("review_script") is True,
+                     "edit_only": imported.get("edit_only") is True}
+            if not any(stage in status["pending_stages"] for stage in ("probe", "profile", "vlm")):
+                scenes = _read_dict(workdir / "scenes.json").get("scenes")
+                if isinstance(scenes, list):
+                    batch["scene_count"] = len(scenes)
+                    batch["scene_summary"] = " ".join(
+                        scene["summary"][:180] for scene in scenes[:3]
+                        if isinstance(scene, dict) and isinstance(scene.get("summary"), str)
+                    )[:360]
         thumb = None
         frames_dir = workdir / "frames"
         if frames_dir.is_dir():
@@ -182,33 +301,112 @@ class StudioState:
                 None,
             )
             if first_frame is not None:
-                thumb = f"/api/jobs/{job_id}/preview/frames/{first_frame.name}"
+                thumb = _job_url(job_id, f"preview/frames/{first_frame.name}")
+        runtime_state, run_id, active_stage = self.runner.run_snapshot(job_id)
         return {
             "id": job_id,
             "workdir": str(workdir),
+            "task": self.task_info(workdir, status, runtime_state),
+            "active_stage": active_stage,
+            "active_run_id": run_id,
+            "queue": self.runner.queue_info(job_id),
             "complete": status["complete"],
+            "narration_status": status.get("narration_status"),
             "video": status["video"],
             "cuts": status["cuts"],
             "qa": status["qa"],
             "pending_stages": status["pending_stages"],
-            "runtime_state": self.runner.job_state(job_id),
+            "runtime_state": runtime_state,
             "thumbnail": thumb,
+            **batch,
             "has_final": "output" in status["artifacts"],
         }
 
     def job_detail(self, job_id: str, workdir: Path) -> dict[str, Any]:
+        # Leave events arriving during the artifact reads for SSE replay.
+        generation = stream_id(workdir)
+        _, run_id = self.runner.job_snapshot(job_id)
+        events = self.runner.recent_events(workdir, limit=80, run_id=run_id)
+        runtime_state, run_id, active_stage = self.runner.run_snapshot(job_id)
         status = self.call_capability("reel.job.status", {"workdir": str(workdir)})
         manifest = _read_dict(workdir / "manifest.json")
         script_data = _read_dict(workdir / "script.json")
         timeline_data = _read_dict(workdir / "timeline.json")
+        qa_status = status.get("qa")
         qa_data = _read_dict(workdir / "qa.json")
+        if not qa_status or qa_status["stale"] or qa_report_summary(qa_data) != qa_status["summary"]:
+            qa_data = None
 
-        # Merge script segments with latest timeline placement so UI shows both editable fields & timing.
+        cuts_obj = None
+        try:
+            cuts_obj = load_cuts(workdir / "cuts.json")
+        except (ValueError, TypeError):
+            cuts_obj = None
+
+        scenes_out: list[dict[str, Any]] = []
+        analysis_frames: list[dict[str, Any]] = []
+        evidence_scenes: list[dict[str, Any]] = []
+
+        def frame_urls(scene: Scene) -> list[str]:
+            urls = []
+            for raw in scene.frames:
+                fp = (workdir / raw).resolve()
+                if fp.is_file() and fp.is_relative_to(workdir.resolve()):
+                    rel = fp.relative_to(workdir.resolve()).as_posix()
+                    urls.append(_job_url(job_id, f"preview/{rel}"))
+            return urls
+        if (workdir / "scenes.json").is_file():
+            try:
+                info, raw_scenes = load_scenes(workdir / "scenes.json")
+                evidence_scenes = [{"id": scene.id, "start": scene.start} for scene in raw_scenes]
+                if active_stage == "vlm":
+                    analysis_frames = [
+                        {
+                            "id": scene.id,
+                            "start": scene.start,
+                            "end": scene.end,
+                            "summary": scene.summary,
+                            "url": urls[0],
+                        }
+                        for scene in raw_scenes if (urls := frame_urls(scene))
+                    ]
+                active_scenes = raw_scenes
+                if cuts_obj is not None:
+                    source = Path(source_path).resolve() if (source_path := status["video"]["path"]) else None
+                    if source is not None and source == Path(info.path).resolve():
+                        active_scenes, _ = project_source_scenes(source, cuts_obj, raw_scenes)
+                    else:
+                        active_scenes, _ = cuts_obj.project_scenes(raw_scenes)
+                for scene in active_scenes:
+                    entry = scene.to_dict()
+                    entry["frame_urls"] = frame_urls(scene)
+                    scenes_out.append(entry)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+
+        # Merge script segments with latest timeline placement unless TTS is stale relative to script.json.
         script_segs = _load_segments(script_data)
-        tl_by_id = {seg.id: seg for seg in _load_segments(timeline_data)}
+        pending_stages = status.get("pending_stages") or []
+        tl_by_id = {} if "tts" in pending_stages else {seg.id: seg for seg in _load_segments(timeline_data)}
+        scene_starts = {entry["id"]: entry["start"] for entry in scenes_out}
         merged_segments: list[dict[str, Any]] = []
         for seg in script_segs:
             tl = tl_by_id.get(seg.id)
+            if tl is not None:
+                start = tl.start
+                end = tl.end
+                duration = tl.duration
+                tts_speed = tl.tts_speed
+            else:
+                start = seg.start
+                if start == 0.0:
+                    if seg.start_override is not None:
+                        start = seg.start_override
+                    elif seg.scene_ids and seg.scene_ids[0] in scene_starts:
+                        start = scene_starts[seg.scene_ids[0]]
+                end = seg.end
+                duration = seg.duration
+                tts_speed = seg.tts_speed
             item = {
                 "id": seg.id,
                 "scene_ids": list(seg.scene_ids),
@@ -220,10 +418,10 @@ class StudioState:
                 "gain_db": seg.gain_db,
                 "audio_override": seg.audio_override,
                 "enabled": seg.enabled,
-                "start": tl.start if tl is not None else seg.start,
-                "end": tl.end if tl is not None else seg.end,
-                "duration": tl.duration if tl is not None else seg.duration,
-                "tts_speed": tl.tts_speed if tl is not None else seg.tts_speed,
+                "start": start,
+                "end": end,
+                "duration": duration,
+                "tts_speed": tts_speed,
                 "audio_url": None,
             }
             audio_raw = (tl.audio_path if tl is not None and tl.audio_path else seg.audio_path) or ""
@@ -237,42 +435,8 @@ class StudioState:
                     audio_path = audio_path.resolve()
                 if audio_path.is_file() and audio_path.is_relative_to(workdir.resolve()):
                     rel = audio_path.relative_to(workdir.resolve()).as_posix()
-                    item["audio_url"] = f"/api/jobs/{job_id}/preview/{rel}"
+                    item["audio_url"] = _job_url(job_id, f"preview/{rel}")
             merged_segments.append(item)
-
-        cuts_obj = None
-        try:
-            cuts_obj = load_cuts(workdir / "cuts.json")
-        except (ValueError, TypeError):
-            cuts_obj = None
-
-        scenes_out: list[dict[str, Any]] = []
-        if (workdir / "scenes.json").is_file():
-            try:
-                info, raw_scenes = load_scenes(workdir / "scenes.json")
-                active_scenes = raw_scenes
-                if cuts_obj is not None:
-                    source = Path(source_path).resolve() if (source_path := status["video"]["path"]) else None
-                    if source is not None and source == Path(info.path).resolve():
-                        active_scenes, _ = project_source_scenes(source, cuts_obj, raw_scenes)
-                    else:
-                        active_scenes, _ = cuts_obj.project_scenes(raw_scenes)
-                for scene in active_scenes:
-                    frame_urls: list[str] = []
-                    for frame in scene.frames:
-                        fp = Path(frame)
-                        if not fp.is_absolute():
-                            fp = (workdir / fp).resolve()
-                        else:
-                            fp = fp.resolve()
-                        if fp.is_file() and fp.is_relative_to(workdir.resolve()):
-                            rel = fp.relative_to(workdir.resolve()).as_posix()
-                            frame_urls.append(f"/api/jobs/{job_id}/preview/{rel}")
-                    entry = scene.to_dict()
-                    entry["frame_urls"] = frame_urls
-                    scenes_out.append(entry)
-            except (OSError, ValueError, KeyError, TypeError):
-                pass
 
         cues = [asdict(cue) for cue in read_srt(workdir / "subtitles.srt")]
 
@@ -281,35 +445,68 @@ class StudioState:
             sum(1 for _ in history_dir.glob("*.json")) if history_dir.is_dir() else 0
         )
 
-        snapshot = manifest.get("settings_snapshot") or {}
-        render_settings = manifest.get("render_settings") or {}
-        merged_settings = {**render_settings, **snapshot}
+        configured = studio_overrides(self.config_path)
+        merged_settings = {**saved_job_settings(manifest), **configured}
         has_final = "output" in status["artifacts"]
+        final_revision = None
+        if has_final:
+            try:
+                target = _is_allowed_preview_path(workdir, LEGACY_RENDER_NAME)
+                if target:
+                    info = target.stat()
+                    final_revision = f"{info.st_dev}-{info.st_ino}-{info.st_size}-{info.st_mtime_ns}"
+            except OSError:
+                # A render may be replaced between status and preview reads.
+                pass
 
         return {
             "id": job_id,
             "workdir": str(workdir),
+            "edit_only": isinstance(manifest.get("studio_import"), dict) and manifest["studio_import"].get("edit_only") is True,
             "status": status,
-            "runtime_state": self.runner.job_state(job_id),
+            "tools": project_results(workdir, manifest),
+            "task": self.task_info(workdir, status, runtime_state),
+            "runtime_state": runtime_state,
+            "active_run_id": run_id,
+            "queue": self.runner.queue_info(job_id),
+            "active_stage": active_stage,
+            "event_stream_id": generation,
             "video": status["video"],
             "has_final": has_final,
+            "final_revision": final_revision,
             "has_source": bool(status["video"].get("exists")),
-            "final_url": f"/api/jobs/{job_id}/preview/{LEGACY_RENDER_NAME}" if has_final else None,
-            "source_url": f"/api/jobs/{job_id}/source-video"
-            if status["video"].get("exists")
-            else None,
-            "narration_url": f"/api/jobs/{job_id}/preview/narration.wav"
+            "final_url": _job_url(job_id, f"preview/{LEGACY_RENDER_NAME}") if has_final else None,
+            "source_url": _job_url(job_id, "source-video") if status["video"].get("exists") else None,
+            "narration_url": _job_url(job_id, "preview/narration.wav")
             if (workdir / "narration.wav").is_file()
             else None,
             "scenes": scenes_out,
+            "analysis_frames": analysis_frames,
+            "evidence_scenes": evidence_scenes,
             "segments": merged_segments,
             "cuts": cuts_obj.to_dict() if cuts_obj is not None else None,
             "subtitles": cues,
             "settings": merged_settings,
-            "qa": qa_data if qa_data else None,
+            "configured_settings": sorted(configured),
+            "qa": qa_data,
             "history_count": history_count,
-            "events": self.runner.read_events(workdir, since=0)[-80:],
+            "events": events,
         }
+
+
+class _VoiceRecording(BaseModel):
+    """The browser decodes a short local clip to mono 24 kHz signed PCM."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    authorized: StrictBool
+    name: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,47}$")
+    pcm: str = Field(max_length=1_152_000)
+    voice_engine: Literal["indextts", "qwen3"]
+    content_language: Literal["zh", "en"]
+    reference_text: str = Field(default="", max_length=500)
+    speed: float = Field(default=1.0, ge=0.7, le=1.5)
+    pitch: float = Field(default=0, ge=-4, le=4)
+    voice_polish: Literal["raw", "crisp", "crisp_magnetic", "ultra_clear"] = "crisp"
 
 
 def _voices_payload() -> dict[str, Any]:
@@ -338,9 +535,25 @@ def _voices_payload() -> dict[str, Any]:
     }
 
 
+def _event_cursor(value: str | None) -> int:
+    """Keep query and EventSource reconnect cursors in the same exact integer range."""
+    if not value or len(value) > 16 or not value.isascii() or not value.isdecimal():
+        return 0
+    cursor = int(value)
+    return cursor if cursor <= MAX_EVENT_SEQ else 0
+
+
 def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
     class StudioHandler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+
+        def handle_one_request(self) -> None:
+            with execution_run("studio") as run:
+                self.run_id = run.run_id
+                try:
+                    super().handle_one_request()
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True
 
         def log_message(self, format: str, *args: Any) -> None:
             # Keep server stdout/stderr clean unless debugging.
@@ -373,6 +586,18 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 error_obj["retryable"] = retryable
             self._send_json(status, {"ok": False, "error": error_obj})
 
+        def _send_updated_job(self, job_id: str, workdir: Path, result: dict[str, Any]) -> None:
+            """A failed refresh after a committed write must not invite a second write."""
+            try:
+                detail = state.job_detail(job_id, workdir)
+            except (ModuleError, OSError, RuntimeError, ValueError, TypeError, KeyError):
+                self._send_error_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR, "job_refresh_failed",
+                    t("error.studio_refresh_failed"), retryable=False,
+                )
+                return
+            self._send_json(HTTPStatus.OK, {**result, "job": detail})
+
         def _send_module_error(self, exc: ModuleError, fallback_code: str) -> None:
             code = exc.code or fallback_code
             status = HTTP_STATUS_CODES.get(code, int(HTTPStatus.BAD_REQUEST))
@@ -384,7 +609,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 retryable=exc.retryable,
             )
 
-        def _read_json_body(self) -> dict[str, Any]:
+        def _read_json_body(self, *, limit: int = MAX_JSON_BODY_BYTES) -> dict[str, Any]:
             raw_len = self.headers.get("Content-Length")
             if not raw_len:
                 return {}
@@ -392,7 +617,8 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 length = int(raw_len)
             except ValueError as exc:
                 raise ValueError("Invalid Content-Length header.") from exc
-            if length < 0 or length > MAX_JSON_BODY_BYTES:
+            if length < 0 or length > limit:
+                self.close_connection = True
                 raise ValueError("Request body too large.")
             if length == 0:
                 return {}
@@ -532,6 +758,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         "version": __version__,
                         "platform": host_platform(),
                         "default_lang": state.default_lang,
+                        "desktop": state.desktop,
                         "work_root": str(state.work_root),
                         "pinned_job": state.pinned_workdir.name if state.pinned_workdir else None,
                         **state.runner.status_summary(),
@@ -543,11 +770,33 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
             if not self._check_auth(query, allow_query_token=allow_q):
                 return
 
+            if path == "/api/catalogs" or path.startswith("/api/catalogs/"):
+                self._catalog_request(path, query, post=False)
+                return
+
             if path == "/api/doctor":
                 try:
-                    self._send_json(HTTPStatus.OK, state.call_capability("reel.diagnostics.doctor", {}))
+                    language = query.get("ui_language", [state.default_lang])[0]
+                    with request_language(language):
+                        self._send_json(HTTPStatus.OK, state.call_capability("reel.diagnostics.doctor", {}))
                 except ModuleError as exc:
                     self._send_module_error(exc, "doctor_failed")
+                return
+
+            if path.startswith("/api/voice-profiles/"):
+                self._voice_request(path, post=False)
+                return
+            if path == "/api/voice-profiles":
+                try:
+                    profiles = state.call_capability("reel.voice_profile.list", {})["profiles"]
+                except ModuleError as exc:
+                    self._send_module_error(exc, "profiles_failed")
+                    return
+                self._send_json(200, {"ok": True, "profiles": [
+                    {"name": item["name"], "engine": item.get("engine")}
+                    for item in profiles if isinstance(item.get("name"), str)
+                    and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", item["name"])
+                ]})
                 return
 
             if path == "/api/voices":
@@ -556,13 +805,23 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
             if path == "/api/jobs":
                 jobs = state.discover_jobs()
-                cards = [state.job_card(jid, wd) for jid, wd in jobs.items()]
+                try:
+                    cards = [state.job_card(jid, wd) for jid, wd in jobs.items()]
+                except ModuleError as exc:
+                    self._send_module_error(exc, "job_list_failed")
+                    return
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
                         "pinned_job": state.pinned_workdir.name if state.pinned_workdir else None,
                         "jobs": cards,
+                        "import_options": {
+                            "translations": state.create_labels,
+                            "fixed_language": state.fixed_language,
+                            "extensions": sorted(STUDIO_VIDEO_TYPES),
+                            "max_bytes": MAX_VIDEO_BYTES,
+                        },
                     },
                 )
                 return
@@ -577,7 +836,12 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if len(parts) == 3:
-                    self._send_json(HTTPStatus.OK, state.job_detail(job_id, workdir))
+                    try:
+                        detail = state.job_detail(job_id, workdir)
+                    except (ModuleError, OSError, RuntimeError, ValueError, TypeError, KeyError) as exc:
+                        self._send_module_error(translate_exception(exc), "job_detail_failed")
+                        return
+                    self._send_json(HTTPStatus.OK, detail)
                     return
 
                 sub = parts[3]
@@ -595,17 +859,17 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     return
 
                 if sub == "events" and len(parts) == 4:
-                    since = 0
-                    try:
-                        since = int((query.get("since") or ["0"])[0])
-                    except ValueError:
-                        since = 0
-                    self._stream_events(job_id, workdir, since=since)
+                    since = max(
+                        _event_cursor((query.get("since") or ["0"])[0]),
+                        _event_cursor(self.headers.get("Last-Event-ID")),
+                    )
+                    generation = (query.get("generation") or [""])[0]
+                    self._stream_events(job_id, workdir, since=since, generation=generation)
                     return
 
                 if sub == "source-video" and len(parts) == 4:
                     manifest = _read_dict(workdir / "manifest.json")
-                    src = str((manifest.get("video") or {}).get("path") or "").strip()
+                    src = str(job_video(workdir, manifest).get("path") or "")
                     src_path = Path(src) if src else Path()
                     if not src or not src_path.is_file():
                         self._send_error_json(
@@ -617,6 +881,21 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
                 if sub == "preview" and len(parts) >= 5:
                     rel = "/".join(parts[4:])
+                    match = re.fullmatch(r"scene-([1-9][0-9]{0,8})[.]zip", rel)
+                    if match:
+                        try:
+                            data = scene_bundle(workdir, int(match[1]))
+                        except (OSError, KeyError, TypeError, ValueError, AttributeError, RuntimeError):
+                            self._send_error_json(HTTPStatus.NOT_FOUND, "preview_not_found", "Evidence unavailable.")
+                            return
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/zip")
+                        self.send_header("Content-Disposition", f'attachment; filename="{rel}"')
+                        self.send_header("Content-Length", str(len(data)))
+                        self.send_header("Cache-Control", "no-store")
+                        self.end_headers()
+                        self.wfile.write(data)
+                        return
                     target = _is_allowed_preview_path(workdir, rel)
                     if target is None:
                         self._send_error_json(
@@ -628,16 +907,31 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", f"Unknown route: {path}")
 
-        def _stream_events(self, job_id: str, workdir: Path, *, since: int) -> None:
+        def _stream_events(self, job_id: str, workdir: Path, *, since: int, generation: str) -> None:
+            # EOF tells EventSource to reconnect after a slow subscriber is dropped.
+            self.close_connection = True
+            self.connection.settimeout(15)
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
             self.send_header("Cache-Control", "no-cache")
-            self.send_header("Connection", "keep-alive")
+            self.send_header("Connection", "close")
             self.end_headers()
             try:
-                for event in state.runner.subscribe(job_id, workdir, since=since):
+                options = {"generation": generation} if generation else {}
+                for event in state.runner.subscribe(job_id, workdir, since=since, **options):
+                    kind = event.get("type", "message")
+                    if not isinstance(kind, str) or not re.fullmatch(r"[a-z_]+", kind):
+                        continue
+                    if kind in {"job_queued", "job_start", "heartbeat"}:
+                        _, active_run_id, active_stage = state.runner.run_snapshot(job_id)
+                        event = {**event, "active_run_id": active_run_id}
+                        if kind == "heartbeat":
+                            event["active_stage"] = active_stage
+                            event["queue"] = state.runner.queue_info(job_id)
+                    seq = event.get("seq")
+                    event_id = f"id: {seq}\n" if type(seq) is int and 0 < seq <= MAX_EVENT_SEQ else ""
                     data = json.dumps(event, ensure_ascii=False)
-                    chunk = f"event: {event.get('type', 'message')}\ndata: {data}\n\n"
+                    chunk = f"{event_id}event: {kind}\ndata: {data}\n\n"
                     self.wfile.write(chunk.encode("utf-8"))
                     self.wfile.flush()
             except (BrokenPipeError, ConnectionResetError, OSError):
@@ -696,7 +990,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "tune_failed", str(exc))
                     return
-                self._send_json(HTTPStatus.OK, {**res, "job": state.job_detail(job_id, workdir)})
+                self._send_updated_job(job_id, workdir, res)
                 return
 
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", f"Unknown route: {path}")
@@ -740,7 +1034,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                         self._send_error_json(HTTPStatus.BAD_REQUEST, "cuts_failed", str(exc))
                         return
-                    self._send_json(HTTPStatus.OK, {**res, "job": state.job_detail(job_id, workdir)})
+                    self._send_updated_job(job_id, workdir, res)
                     return
 
                 if sub == "subtitles":
@@ -769,38 +1063,241 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                         self._send_error_json(HTTPStatus.BAD_REQUEST, "subtitles_failed", str(exc))
                         return
-                    self._send_json(HTTPStatus.OK, {**res, "job": state.job_detail(job_id, workdir)})
+                    self._send_updated_job(job_id, workdir, res)
                     return
 
                 if sub == "settings":
+                    changes = {key: value for key, value in body.items() if key in EDITABLE_SETTING_NAMES}
+                    if "target_lufs" in body:
+                        if "loudness" in changes and changes["loudness"] != body["target_lufs"]:
+                            self._send_error_json(
+                                HTTPStatus.BAD_REQUEST, "REEL_INVALID_ARGUMENT", t("studio_settings.conflict"),
+                            )
+                            return
+                        changes["loudness"] = body["target_lufs"]
                     try:
-                        expected = body.get("expected") if isinstance(body.get("changes"), dict) else None
-                        changes = body["changes"] if isinstance(body.get("changes"), dict) else body
-                        req: dict[str, Any] = {"workdir": str(workdir), "changes": changes}
-                        if expected is not None:
-                            req["expected"] = expected
-                        if state.config_path is not None:
-                            req["config_path"] = str(state.config_path)
-                        res = state.call_capability("reel.internal.update_settings", req)
+                        res = state.call_capability(
+                            "reel.internal.update_settings",
+                            {"workdir": str(workdir), "changes": changes, "expected": body.get("_expected")},
+                        )
                     except ModuleError as exc:
                         self._send_module_error(exc, "settings_failed")
                         return
-                    except (OSError, TypeError, ValueError) as exc:
-                        self._send_error_json(HTTPStatus.BAD_REQUEST, "settings_failed", str(exc))
-                        return
-                    self._send_json(
-                        HTTPStatus.OK,
-                        {"ok": True, "updated": res.get("updated", {}), "job": state.job_detail(job_id, workdir)},
-                    )
+                    self._send_updated_job(job_id, workdir, res)
                     return
 
             self._send_error_json(HTTPStatus.NOT_FOUND, "not_found", f"Unknown route: {path}")
+
+        def _create_voice(self) -> None:
+            """Only the server chooses a temporary file, never a client path or an overwrite."""
+            self.close_connection = True
+            self.connection.settimeout(60)
+            try:
+                if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
+                    raise ValueError
+                request = _VoiceRecording.model_validate(self._read_json_body(limit=1_200_000))
+                if not request.authorized or (request.voice_engine == "qwen3" and not request.reference_text.strip()):
+                    raise ValueError
+                pcm = base64.b64decode(request.pcm, validate=True)
+                if not 5 * 48000 <= len(pcm) <= 18 * 48000 or len(pcm) % 2:
+                    raise ValueError
+                with TemporaryDirectory(prefix="studio-voice-") as tmp:
+                    audio = Path(tmp) / "reference.wav"
+                    with wave.open(str(audio), "wb") as recording:
+                        recording.setparams((1, 2, 24000, 0, "NONE", ""))
+                        recording.writeframes(pcm)
+                    state.call_capability("reel.voice_profile.create", {
+                        **request.model_dump(exclude={"pcm", "authorized"}), "audio_path": str(audio),
+                    })
+            except (TypeError, ValueError, RecursionError):
+                self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
+                return
+            except ModuleError as exc:
+                exists = exc.code == "REEL_VOICE_PROFILE_EXISTS"
+                key = "voice_exists" if exists else "voice_failed"
+                self._send_error_json(409 if exists else 400, key, t("studio_create." + key))
+                return
+            except OSError:
+                self._send_error_json(500, "voice_failed", t("studio_create.voice_failed"))
+                return
+            self._send_json(200, {"ok": True, "name": request.name, "engine": request.voice_engine})
+
+        def _voice_request(self, path: str, *, post: bool) -> None:
+            try:
+                result = voice_post(state, path, self._read_json_body(limit=16384)) if post else voice_get(state, path)
+                if isinstance(result, Path):
+                    self._serve_file(result)
+                else:
+                    self._send_json(200, result)
+            except ModuleError as exc:
+                self._send_module_error(exc, "voice_failed")
+            except (OSError, ValueError, TypeError, RuntimeError):
+                self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
+
+        def _catalog_request(self, path: str, query: dict, *, post: bool) -> None:
+            try:
+                with request_language(query.get("ui_language", [state.default_lang])[0]):
+                    if post:
+                        result = post_catalog(state, path, self._read_json_body(limit=65536))
+                    else:
+                        result = get_catalog(state, path)
+                    if isinstance(result, Path):
+                        self._serve_file(result)
+                    else:
+                        self._send_json(200, result)
+            except ModuleError as exc:
+                self._send_module_error(exc, "catalog_failed")
+            except (RuntimeError, ValueError, TypeError, KeyError) as exc:
+                self._send_error_json(400, "catalog_failed", str(exc))
+            except OSError:
+                self._send_error_json(400, "catalog_failed", t("studio_create.cat_missing"))
+
+        def _system_request(self, action: str, language: str) -> None:
+            with request_language(language):
+                try:
+                    body = self._read_json_body(limit=65536)
+                    result = system_request(state, action, body, language)
+                    self._send_json(200, {"ok": True, **result})
+                except ModuleError as exc:
+                    self._send_module_error(exc, "sys_invalid")
+                except (ValidationError, TypeError, KeyError, AttributeError, RecursionError, OSError, OverflowError):
+                    self._send_error_json(400, "invalid_request", t("studio_create.sys_invalid"))
+                except (ValueError, RuntimeError) as exc:
+                    self._send_error_json(409, "system_request", str(exc))
+
+        def _create_job(self, query: dict[str, list[str]], collection: str | None = None, *, plan: bool = False) -> None:
+            """Receive one raw browser File. Never parse a client path or a worker request."""
+            # An early rejection can leave unread bytes on this HTTP/1.1 connection.
+            self.close_connection = True
+            self.connection.settimeout(60)
+            raw_size = self.headers.get_all("Content-Length", [])
+            if (len(raw_size) != 1 or not re.fullmatch(r"[0-9]{1,19}", raw_size[0])
+                    or "Transfer-Encoding" in self.headers or int(raw_size[0]) == 0):
+                self._send_error_json(400, "invalid_size", t("studio_create.invalid_size"))
+                return
+            size = int(raw_size[0])
+            if size > MAX_VIDEO_BYTES:
+                self._send_error_json(413, "invalid_size", t("studio_create.invalid_size"))
+                return
+            folder = query.pop("folder", ["0"])[0] if collection else ""
+            language = query.get("language", [None])[0]
+            review = query.get("review", ["0"])[0]
+            analysis = query.get("analysis", ["0"])[0]
+            batch_id = query.get("batch", [None])[0]
+            if (query.keys() - {"filename", "language", "review", "analysis", "batch"}
+                    or any(len(v) != 1 for v in query.values()) or analysis not in {"0", "1"}
+                    or (batch_id is not None and not re.fullmatch(r"[0-9a-f]{32}", batch_id))
+                    or language not in {None, "en", "zh"} or review not in {"0", "1"}
+                    or self.headers.get_content_type() not in {"application/octet-stream", "video/mp4",
+                                                               "video/quicktime", "video/webm", "video/x-matroska"}):
+                self._send_error_json(400, "invalid_video", t("studio_create.invalid_video"))
+                return
+            if language and state.fixed_language:
+                self._send_error_json(400, "language_locked", t("studio_create.language_locked"))
+                return
+            profile = self.headers.get("X-ReachReel-Voice")
+            if profile is not None and not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,47}", profile):
+                self._send_error_json(400, "voice_invalid", t("studio_create.voice_invalid"))
+                return
+            brief = unquote(self.headers.get("X-ReachReel-Brief", "")).strip()
+            if len(brief) > 500 or "\x00" in brief:
+                self._send_error_json(400, "invalid_brief", t("studio_create.invalid_brief"))
+                return
+            filename = query.get("filename", [""])[0]
+            try:
+                root = state.work_root
+                if root.resolve() != root:
+                    raise ValueError(t("error.studio_path_escape"))
+                root.mkdir(parents=True, exist_ok=True)
+                if shutil.disk_usage(root).free < size:
+                    self._send_error_json(507, "no_space", t("studio_create.no_space"))
+                    return
+                context = (TemporaryDirectory(dir=root, prefix=".preview-file-")
+                           if collection or plan else state.importing_job())
+                with context as directory:
+                    wd = Path(directory)
+                    source = studio_source(wd, filename)
+                    source.parent.mkdir(mode=0o700)
+                    with source.open("xb") as output:
+                        remaining = size
+                        while remaining:
+                            chunk = self.rfile.read(min(1024 * 1024, remaining))
+                            if not chunk:
+                                raise ValueError(t("studio_create.interrupted"))
+                            output.write(chunk)
+                            remaining -= len(chunk)
+                    if plan:
+                        validate_video_header(source)
+                        options = {
+                            "source": str(source), "content_language": language, "voice_profile": profile,
+                            "video_context": brief or None, "review_script": review == "1" and analysis != "1",
+                            "only": "probe,analyze" if analysis == "1" else None, "workspace": str(wd),
+                        }
+                        result = state.call_capability("reel.job.plan", options)
+                        result["video"]["path"] = filename
+                        result.pop("workdir", None)
+                    elif collection:
+                        accept_file(state, collection, folder, source)
+                        self._send_json(201, {"ok": True})
+                        return
+                    else:
+                        prepared = state.call_capability("reel.internal.prepare_video", {
+                            "workdir": str(wd), "filename": filename, "content_language": language,
+                            "review_script": review == "1", "video_context": brief or None, "voice_profile": profile,
+                            "analysis_only": analysis == "1", "batch_id": batch_id,
+                            "no_bgm": state.desktop,
+                        })
+                        info = state.runner.enqueue(
+                            wd.name, wd, prepared["stages"], config_path=state.config_path, run_id=self.run_id,
+                            asr_engine="none" if state.desktop else "mlx-whisper",
+                        )
+                if plan:
+                    self._send_json(200, result)
+                    return
+            except ModuleError as exc:
+                self._send_module_error(exc, "import_failed")
+                return
+            except ContextError as exc:
+                self._send_module_error(translate_exception(exc), "import_failed")
+                return
+            except (RuntimeError, ValueError) as exc:
+                self._send_error_json(400, "import_failed", str(exc))
+                return
+            except OSError:
+                self._send_error_json(500, "interrupted", t("studio_create.interrupted"))
+                return
+            self._send_json(202, {"ok": True, **info, "events_url": _job_url(wd.name, "events")})
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
             path = unquote(parsed.path)
             query = parse_qs(parsed.query)
             if not self._check_auth(query):
+                self.close_connection = True
+                return
+            if path == "/api/system/preview":
+                parameters = parse_qs(parsed.query, keep_blank_values=True)
+                with request_language(parameters.pop("ui_language", [state.default_lang])[0]):
+                    self._create_job(parameters, plan=True)
+                return
+            if path.startswith("/api/system/"):
+                self._system_request(path.removeprefix("/api/system/"), query.get("ui_language", [state.default_lang])[0])
+                return
+            upload = re.fullmatch("/api/catalogs/([a-f0-9]{32})/files", path)
+            if upload:
+                self._create_job(parse_qs(parsed.query, keep_blank_values=True), upload[1])
+                return
+            if path == "/api/catalogs" or path.startswith("/api/catalogs/"):
+                self._catalog_request(path, query, post=True)
+                return
+            if path.startswith("/api/voice-profiles/"):
+                self._voice_request(path, post=True)
+                return
+            if path == "/api/voice-profiles":
+                self._create_voice()
+                return
+            if path == "/api/jobs":
+                self._create_job(parse_qs(parsed.query, keep_blank_values=True))
                 return
 
             parts = [p for p in path.split("/") if p]
@@ -815,9 +1312,46 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 return
 
             try:
-                body = self._read_json_body()
+                if len(parts) == 4 and parts[3] == "tools":
+                    try:
+                        info = queue_tool(state, workdir, self._read_json_body(limit=16384), self.run_id)
+                    except ModuleError as exc:
+                        self._send_module_error(exc, "tool_invalid")
+                    except (OSError, RuntimeError, ValueError, TypeError) as exc:
+                        self._send_error_json(409, "tool_invalid", t("studio_create.tool_invalid") if
+                                              isinstance(exc, ValidationError) else str(exc))
+                    else:
+                        self._send_json(202, {"ok": True, **info})
+                    return
+                chat = len(parts) == 4 and parts[3] in {"chat", "revise-narration"}
+                body = self._read_json_body(limit=128 * 1024 if chat else MAX_JSON_BODY_BYTES)
             except (TypeError, ValueError) as exc:
                 self._send_error_json(HTTPStatus.BAD_REQUEST, "invalid_json", str(exc))
+                return
+
+            if chat:
+                preview = parts[3] == "chat"
+                allowed = {"message", "history", "ui_language", "draft"} if preview else {"before", "after", "changes", "expected"}
+                if not body.keys() <= allowed:
+                    self._send_error_json(400, "invalid_chat", t("studio_create.chat_invalid"))
+                    return
+                if state.runner.job_state(job_id) != "idle" or not state._chat_lock.acquire(blocking=False):
+                    self._send_error_json(409, "chat_busy", t("studio_create.chat_busy"))
+                    return
+                try:
+                    capability = "reel.internal.suggest_edit" if preview else "reel.internal.revise_narration"
+                    language = body.get("ui_language")
+                    with request_language(language if isinstance(language, str) else state.default_lang):
+                        result = state.call_capability(capability, {"workdir": str(workdir), **body})
+                except ModuleError as exc:
+                    self._send_module_error(exc, "chat_failed")
+                    return
+                finally:
+                    state._chat_lock.release()
+                if preview:
+                    self._send_json(200, result)
+                else:
+                    self._send_updated_job(job_id, workdir, result)
                 return
 
             # POST /api/jobs/{id}/segments/{seg_id}/audition
@@ -848,7 +1382,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         "ok": True,
                         "segment_id": seg_id,
                         "duration": res["duration"],
-                        "audio_url": f"/api/jobs/{job_id}/preview/{rel}",
+                        "audio_url": _job_url(job_id, f"preview/{rel}"),
                     },
                 )
                 return
@@ -866,7 +1400,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 except (OSError, RuntimeError, TypeError, ValueError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "undo_failed", str(exc))
                     return
-                self._send_json(HTTPStatus.OK, {**res, "job": state.job_detail(job_id, workdir)})
+                self._send_updated_job(job_id, workdir, res)
                 return
 
             if len(parts) == 4 and sub == "import":
@@ -912,7 +1446,7 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                 except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
                     self._send_error_json(HTTPStatus.BAD_REQUEST, "import_failed", str(exc))
                     return
-                self._send_json(HTTPStatus.OK, {**res, "job": state.job_detail(job_id, workdir)})
+                self._send_updated_job(job_id, workdir, res)
                 return
 
             if len(parts) == 4 and sub == "export":
@@ -953,21 +1487,44 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
             if len(parts) == 4 and sub == "stages":
                 try:
                     raw_stages = body.get("stages")
-                    no_qa = bool(body.get("no_qa", False))
-                    qa_strict = bool(body.get("qa_strict", False))
+                    no_qa = body.get("no_qa", False)
+                    qa_strict = body.get("qa_strict", False)
+                    for key, flag in (("no_qa", no_qa), ("qa_strict", qa_strict)):
+                        if type(flag) is not bool:
+                            self._send_error_json(400, "REEL_INVALID_ARGUMENT", t("studio_settings.invalid", field=key))
+                            return
                     asr_engine = str(body.get("asr") or "mlx-whisper").strip()
                     if asr_engine not in {"mlx-whisper", "none"}:
                         raise ValueError(f"Unsupported ASR mode: {asr_engine}")
-                    if raw_stages is None or raw_stages == "pending":
+                    if raw_stages is None or raw_stages in ("pending", "after_analysis", "resume"):
                         status = state.call_capability("reel.job.status", {"workdir": str(workdir)})
-                        manifest = _read_dict(workdir / "manifest.json")
-                        changed = editable_changes(manifest, studio_overrides(state.config_path))
-                        stages = continuation_stages(
-                            status,
-                            changed,
-                            qa=not no_qa,
-                            strict=qa_strict,
-                        )
+                        stages = continuation_stages(status, qa=not no_qa, strict=qa_strict)
+                        if raw_stages == "resume":
+                            task = state.task_info(workdir, status, state.runner.job_state(job_id))
+                            if (not task.get("revision") or body.get("revision") != task["revision"]
+                                    or body.get("run_id") != task["run_id"] or no_qa or qa_strict):
+                                self._send_error_json(409, "task_changed", t("studio_create.task_changed"))
+                                return
+                            if task["scope"] == "analysis":
+                                stages = ["vlm"]
+                            elif task["scope"] == "review":
+                                stages = review_stages(stages)
+                            if "asr" not in body and task.get("asr") == "none":
+                                asr_engine = "none"
+                        if raw_stages == "after_analysis" and stages[:1] != ["script"]:
+                            self._send_error_json(409, "batch_changed", t("studio_create.batch_changed"))
+                            return
+                        if "script" in stages:
+                            imported = _read_dict(workdir / "manifest.json").get("studio_import")
+                            if isinstance(imported, dict) and imported.get("review_script") is True:
+                                stages = review_stages(stages)
+                    elif raw_stages == "produce":
+                        if (set(body) - {"stages", "start", "revision", "asr"}
+                                or body.get("revision") != project_revision(workdir)):
+                            self._send_error_json(409, "task_changed", t("studio_create.task_changed"))
+                            return
+                        status = state.call_capability("reel.job.status", {"workdir": str(workdir)})
+                        stages = production_stages(status, body.get("start", ""))
                     elif isinstance(raw_stages, list):
                         stages = expand_stage_dependencies(
                             [str(s) for s in raw_stages],
@@ -975,11 +1532,17 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         )
                     else:
                         raise TypeError("'stages' must be a list of stage names or 'pending'.")
+                    if not state._allowed_job(workdir):
+                        raise make_module_error("REEL_PATH_ESCAPE", t("error.studio_path_escape"))
                     run_info = state.runner.enqueue(
                         job_id,
                         workdir,
                         stages,
+                        run_id=self.run_id,
                         asr_engine=asr_engine,
+                        resume_run=task["run_id"] if raw_stages == "resume" else "",
+                        resume_revision=(task["revision"] if raw_stages == "resume"
+                                         else body["revision"] if raw_stages == "produce" else ""),
                         no_qa=no_qa,
                         qa_strict=qa_strict,
                         config_path=state.config_path,
@@ -995,13 +1558,13 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                     {
                         "ok": True,
                         **run_info,
-                        "events_url": f"/api/jobs/{job_id}/events",
+                        "events_url": _job_url(job_id, "events"),
                     },
                 )
                 return
 
             if len(parts) == 4 and sub == "cancel":
-                canceled = state.runner.cancel(job_id)
+                canceled = state.runner.cancel(job_id, expected_run=body.get("run_id"))
                 self._send_json(HTTPStatus.OK, {"ok": True, "canceled": canceled})
                 return
 
@@ -1029,6 +1592,7 @@ def create_server(
     token: str | None = None,
     default_lang: str = "zh-CN",
     write_token_file: bool = True,
+    desktop: bool = False,
 ) -> tuple[ThreadingHTTPServer, StudioState]:
     """Create a configured ReachReel Studio HTTP server without blocking."""
     state = StudioState(
@@ -1037,6 +1601,7 @@ def create_server(
         config_path=config_path,
         token=token,
         default_lang=default_lang,
+        desktop=desktop,
     )
     if write_token_file:
         _write_token_file(state.token)

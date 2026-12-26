@@ -21,6 +21,8 @@ Give it a local video and it automatically:
 
 Everything runs locally; no cloud API is required. The first run needs to download the Kokoro and Whisper models.
 
+After installation, run `reachreel studio --open` once to [make your first video in the browser](#open-studio).
+
 ### What it is not for
 
 - Word-by-word karaoke subtitles or simultaneous bilingual captions on the picture.
@@ -28,8 +30,6 @@ Everything runs locally; no cloud API is required. The first run needs to downlo
 - Smart vertical reframing (automatically cropping a landscape subject to 9:16);
 - Multiple camera angles, transitions, animated text, or intro/outro templates;
 - Automatic folder watching or direct publishing.
-
-Use `reachreel studio --open` to review and edit existing jobs in a local browser. [Open Studio](#open-studio)
 
 ---
 
@@ -1271,7 +1271,7 @@ Before handing off a bundle, verify the import in the receiving editor. Check cl
 
 `reachreel edit` saves changes to an existing job. Add `--update-video` to update the finished video in the same command, or run `reachreel make` after making several changes. Use `--preview-only` to preview an edit before saving it.
 
-Editing narration **does not rerun the whole pipeline**: ReachReel only reruns `tts` → `subtitles` → `mix` → `render` → `qa`, skipping video analysis and script generation. Voiceover is cached per segment, so unchanged lines reuse their existing audio and only edited lines are synthesized again. If you prefer editing in a browser and auditioning a single line before rendering, run `reachreel studio --open` (see [10.9 Open the editing panel in your browser](#open-studio)).
+Editing narration **does not rerun the whole pipeline**: ReachReel only reruns `tts` → `subtitles` → `mix` → `render` → `qa`, skipping video analysis and script generation. Voiceover is cached per segment, so unchanged lines reuse their existing audio and only edited lines are synthesized again. If you prefer editing in a browser and auditioning a single line before rendering, run `reachreel studio --open` (see [10.9 Make a video in Studio](#open-studio)).
 
 In these examples, `output/my-job` is the path to an existing job. If you run the command from inside `output`, use `my-job` as the path.
 
@@ -1412,7 +1412,144 @@ reachreel import output/my-job --background-music-path new-bgm.mp3 --update-vide
 
 <a name="open-studio"></a>
 
-### 10.9 Open the editing panel in your browser
+### 10.9 Make a video in Studio
+
+**macOS test build.** Open the DMG on an Apple Silicon Mac running macOS 14 or later. Drag ReachReel to Applications and open it. If Ollama is missing, use **Open or download Ollama** and open the installed app. Return to Studio and select **Check again**. Download missing models, or switch to the lightweight profile first. Select **Use system voice** to avoid downloading a separate voice model. Choose **Choose video** to begin. To work without Ollama, select **Join clips only**, choose videos, confirm the scan and review the order before exporting.
+
+Keep the desktop app open while it works. If the model leaves the script empty, choose **Write narration**, enter a line and save it. Choose **Continue production** to create speech and captions. Use **Save a copy** to choose a destination.
+
+**Browser version.** After installation, start the local service and leave Terminal open.
+
+```bash
+reachreel studio --open
+```
+
+1. If a project is open, choose **New** in AI Create or **Single** in the editor. Drop one video onto the composer or click **Choose video**. Studio accepts MP4, MOV, M4V, MKV and WebM up to 8 GiB. Allow space for a copy of the source, working files and the finished video.
+2. Leave the brief blank to write from the footage. For more direction, try “Describe the scenery along the way in a relaxed tone.” Keep the configured language or open **Options** in AI Create and use **Language and voice** to choose Chinese or English for the video. An explicit language set by `--config` or the environment takes precedence. Changing the interface language does not change the video.
+3. Choose **Generate video** for automatic production. To check the script first, select **Review the script before voiceover** and choose **Write narration**. Select a line below the video, click **Ask AI to edit**, then add your request and send it. To proceed without changes, click **Confirm and generate video** in the AI panel.
+4. Follow progress and checks in the AI panel. Play the MP4, click **Show in folder** on macOS or **Save a copy**. For a warning or failed check, click **View report**.
+
+During production, type one change and choose **Send when done**. Keep this project and tab open. You can unqueue the request. Studio sends it to local Ollama after this run succeeds and keeps the draft on failure. By default, review the suggestion and confirm to update the video.
+
+For videos of a minute or longer, specify the number of passages, audience, sequence and exclusions together. Try “Explain the pendulum experiment to beginners in five passages. Introduce the apparatus, describe the observations and end on the formula. Do not guess measurements.” Studio plans up to 16 passages and may use fewer if evidence or time is limited.
+
+For a first narration of a video lasting at least ten minutes, search Settings for **Long video overview** or ask “Enable long video overview” in the settings conversation. Review and save, then import the video. Travel styles retain their own analysis. For accurate action timing, turn overview off and analyze again. Check instrument readings, units and foreign captions in teaching footage.
+
+Once the video is ready, try “Shorten the opening, set subtitles to 56 pixels, lower original audio to 20% and render again.” Review the combined changes and steps before applying them. Or ask “Use the saved narration to regenerate voiceover through final output and QA.” Enable **Automatically apply chat edits and run production steps in this project** to reduce confirmations. Use **Save a copy** first to keep the previous version. Review suggestions when manual changes are pending. Switching projects or reloading clears the option.
+
+While Studio analyzes the picture, the monitor follows the current scene's keyframe. Choose another scene or open Source preview to pause following. Select **Back to live** to follow the current scene again. If the live connection stalls, Studio reloads the latest progress automatically.
+
+After import, closing the tab leaves the job running while the service stays open. After cancellation or interruption, reopen the project from the list and choose **Continue production**. Check the error details first if a stage failed. Each import creates a separate project under the workspace (default `~/reach-workspace/reachreel/output/`). Keep its `source/` copy for future edits.
+
+#### Desktop preview and layout
+
+**AI Create** opens by default. Start with your idea in the center. Press Enter to choose a video, then Enter again to start a single video. Shift+Enter adds a line. **Add** also accepts multiple videos or a folder. The preview appears on the right after selection. During review, select a line below the preview to edit with AI. After production, open **Narration** to see these lines. Choose **Projects** on the left to search previous work by filename, project ID or status.
+
+- **Switch tasks.** Choose **New** or **More → Batch** in AI Create. The editor uses **Single** and **Batch**. Each keeps its videos, brief, language, voice and review choice separately. Click **Back to project** at the top to resume editing and chat. Save edits before reloading. Reloading clears unsubmitted drafts and selections.
+- **Change the voice.** In AI Create, open **More → Voices** to browse local profiles or create one from an authorized recording. Choose a profile before importing. It applies only to the videos you are about to import. Existing projects keep their narration.
+- **Check this computer.** In AI Create, open **More → System** and address unmet requirements first. Follow the hints, then click **Check again**.
+
+Choose **Editing workspace** at the top for a familiar editing layout. With a project open, switch between **Media** and **Adjust** on the left, preview in the center and select a narration segment on the timeline below. Click **Ask AI to edit** or adjust the narration, subtitles and mix yourself. Save manual edits before asking AI to change the same field. Switching modes pauses playback and keeps your position, selection, conversation, suggestions and drafts. The browser remembers your mode for this Studio address.
+
+Use Studio on the computer running the service. It listens on `127.0.0.1` by default. Preview your selection, then switch between **Source Video** and **Final Output** after production. If the browser cannot play a codec, you can still try production. During import or in **AI Create**, open the media panel. The **Layout** menu offers **Auto**, **Side by side** and **Stacked**. Side by side places the media browser beside the preview. Stacked puts it below. Auto stacks them for landscape footage in narrower windows. AI Create keeps the conversation beside the preview. The editor keeps AI on the right. The browser remembers your choice.
+
+#### Scan a folder and make several videos
+
+1. Open **More → Batch** in AI Create or **Batch** in the editor and choose **Scan folder** or **Select videos**. The browser lists supported videos in the folder and its subfolders, skipping hidden files and files outside the size limit.
+2. Click file names to preview, select clips and set the brief, language, voice and review preference before import. Each project keeps a local copy. Keep the tab open during import. Stopping import leaves accepted projects in the queue.
+3. **Produce directly** with **Generate videos**. With review enabled, choose **Write scripts** and approve the scripts individually.
+4. **Analyze first** with **Analyze only**. Each video pauses before writing. Open **Batch results** for thumbnails, duration, scene counts and partial scene summaries. Search by name or summary. Changing the query clears your selections. Select analyzed clips and choose **Produce selected**. Writing starts with the original settings and review preference.
+5. Click a status to open a project, check progress, cancel, review, chat with AI or save the MP4. After a reload, use **Batch** → **Past batches** to reopen imported projects. Select any unsubmitted files again.
+
+Batch produces one video per clip. Open **Library** for duplicate grouping, theme selection or joining.
+
+#### Select and join footage in Library
+
+1. In AI Create, open **Add → Library** or **More → Library**. Select **Choose folder** or **Choose videos** and review the list. Confirming the scan copies every listed video to the local workspace. Allow room for copies, projects and renders. Keep the tab open during import. To index originals in place, use `scan`, `pick` and `run`.
+2. Ask “Analyze this folder, pick three distinct landscape beach clips, join them into one compilation and let me review the script.” Check the proposed controls, then click **Confirm scan**. Content, quality and duplicates are analyzed by default. **Quick scan** checks quality and duplicates without a vision model. You can choose settings manually when chat is unavailable.
+3. A regular scan opens the full library with no clips selected. Click a thumbnail to preview it. Check the clip or click **Add to selection** in the preview. Click again to remove it. The strip below shows the selection, order and total duration. Drag thumbnails to reorder clips or replace a selected take with a similar one.
+4. Ask AI to pick clips or choose **Smart selection**. Review the match count and reasons on selected cards. Theme matching uses titles, filenames and semantic tags. **More filters** includes an optional limit for smart selection. Running it again replaces the picks, order and trims. Use **Undo edit** to restore them. **One video per clip** creates separate projects. **Join continuous takes** groups by capture time, orientation and shared subject. Clips without enough evidence remain independent. Choose **One compilation in order** to guarantee a single output.
+5. Open **Narration direction** to choose a voice and brief. Review clip numbers, groups, order, estimated duration and output count. Click **Confirm and produce**. With script review enabled, each project pauses after writing. Open a project under **Latest production** to continue, review or save the MP4. **Stop this run** keeps completed work.
+6. Use **Open a saved library** to recover the index and latest jobs. Unsubmitted selections, order and chat stay in this page only. **Rescan** reads workspace copies. Choose the folder again for new videos. Reselect a failed group before preparation completes, or open an existing project to resume.
+
+Click a thumbnail in the bottom strip to preview a pick. Drag its left or right handle to trim. To remove a section, choose **Cut out a section**, mark the start and end in the preview, then choose **Remove section**. Both sides become separate clips in one compilation. Drag them independently. **Undo edit** reverses one change at a time in this tab.
+
+Pause the preview at each boundary and select **Start here** and **End here**. You can also enter exact times. Select **Keep this range** and check the estimated duration. **Import selection JSON** reads a file from pick after scanning the same footage. Fingerprints and ranges must match uniquely.
+
+Choose one compilation and select **Join with original audio only**, or ask AI to join the current selection without narration. Confirm and download the MP4 from Library or the project.
+
+#### Clone and fine-tune a voice
+
+Open **Language and voice**. Choose a saved **Narrator** or click **Clone voice**. Select 5–18 seconds of clear speech in a browser-readable recording up to 24 MiB. Listen and confirm your permission. Name the profile, select IndexTTS or Qwen3 Base, set the recording language, speed and pitch. Qwen3 requires the exact transcript. Choose **Save and select** to create the local profile. Existing names cannot be overwritten. Narration requires the corresponding speech model.
+
+During review or after production, in **AI Create**, expand **Narration** and choose **Fine-tune voice**, select a line, adjust speed, gain or voice instructions, then save and audition it. Support for voice instructions depends on the engine.
+
+#### Preview plans, choose models and manage local settings
+
+Open **Settings** on the left, even before creating a project. Ask AI to “Set default quality to balanced,” “Show cache usage” or “Show the inputs for make.” You can also select a tab manually. Chat opens a panel or fills a draft for review.
+
+| Task | What to do |
+|---|---|
+| Preview production | Select a video in Single or check several files in Batch. Open **Settings → Production plan → Preview plan**. Preview analysis only or select a saved project to see what would rerun. New files are temporarily copied to the local service one at a time, then removed. Preview creates no project and runs no production model. Preview join groups in Library. |
+| Adjust machine defaults | In **Global settings**, search by name or key and review the effective value, source and file location. Edit several fields, then choose **Review changes** to confirm. Drafts last only on this page. Use **Remove override** to clear a file setting. Create a starter file if none exists. |
+| Choose a model | In **Models**, choose vision or writing and chat, select an installed Ollama model and save. To download, enter its name and confirm the network and storage requirements. Select it separately after download. Voice engines, speech and recognition identifiers can be adjusted manually. |
+| Review cache | Check shared vision and voiceover paths, file counts and sizes. Verify the location and size before permanent removal. Only recognized shared files are removed. Project and unrelated files stay intact. The next run may take longer. |
+| Check advanced inputs | In **Inspect**, find a public command, expand the schemas, edit the JSON example and choose **Validate without running**. Passing preflight does not guarantee that local files or models are available. |
+| YouTube captions | After voiceover and mixing, ask for “Separate English and Japanese YouTube captions” or open **Production tools → YouTube captions**. Confirm `en, ja` and download the MP4, original SRT and both translations. Reuse current captions by default. Regeneration overwrites manual edits. Enter up to eight targets or leave blank to skip translation. Use Render to change the subtitle mode alone. |
+| Export translated subtitles | Generate captions first. Ask the project assistant to “Translate the captions into Japanese” or choose **Production tools → Translate captions** and enter a language tag such as `ja`. Run the step and click the file to download a separate SRT. Original captions and timings stay intact. Repeating the same language replaces its translation. Translate again when the source changes. |
+
+Saving and cache cleanup require an idle queue. When Studio starts without an explicit configuration, existing projects retain saved production settings. Paths, service addresses and environment overrides are read-only in the panel. On macOS, use **Open in text editor** to edit the bound file. Reopen settings after external edits and restart Studio for startup options. Model downloads require network access. Ollama may retain partial files after cancellation.
+
+#### Run one step, check the result and prepare a post
+
+Open one project, including a project from a batch. Ask AI to “Regenerate captions using segment timing” or “Prepare titles, a description and a cover.” Review the options in the left **Produce** panel and click **Run this step only**. Both layouts also offer **Production tools** in the header. Save any manual edits first. Other projects stay unchanged.
+
+In Library, select a thumbnail to preview it above the grid while picking clips. Closing the preview preserves your selection.
+
+- **Production.** Analysis includes probing and profiling. Writing accepts a brief, replaces the script and may refresh analysis. Choose a voice profile and speed for voiceover. Segment timing replaces captions without speech recognition. Mix, render and QA also run independently. Return to the project to continue the remaining stages.
+- **Fine adjustments.** Try “Set the height to 720 pixels and the frame rate to 25.” Or adjust line length, outline and margins, source ducking, music fades, loudness and quality manually. Render after saving to update the video.
+- **Voices.** Ask for “A calm, relaxed guide voice” or open **Voices → Design a voice**. Design requires local Qwen3 VoiceDesign. Enter a name, optional sample text, narration model, speed and pitch. Open **Listen and manage** to audition a saved reference. Choose **Pin for comparison**, then open another profile. Choose the profile in Voiceover when you return to the project. To permanently remove a local profile and reference, retype the exact name. Select a replacement before redoing narration in projects that use it.
+- **Review cuts.** Generate suggestions and compare a section before and after the proposed cut. Select and confirm the cuts to apply. You can undo edits. The original stays intact. Request fresh suggestions if the source, analysis, cuts or script change.
+- **Delivery.** Review individual QA results. Strict mode treats warnings as failures. Download recorded sources and license information from **Music credits**. **Prepare post** generates titles, a description and a cover locally. Choose a title, edit the text, then download the text and cover separately. Manual edits apply only to the downloaded file. Studio does not publish.
+
+#### Edit by talking to ReachReel
+
+At import, describe the video in up to 500 characters, for example “This was a weekend trip. Tell the story in the first person and keep it light.” Studio saves this guidance with the project for script writing.
+
+Send messages to **ReachReel AI** whenever the project is idle, including just after analysis. You can draft the next request while a job runs and send it when the job stops. Ask a question like “Which sentence could I cut from the opening?” or request a change.
+
+- “Make the first line sound like a conversation with a friend.” After reading the suggestion, try “Even shorter.”
+- “Set the subtitle size to 62 pixels and the original sound to 10%.” You can also ask to move subtitles up or lower the music.
+
+Compare **Current** and **Proposed** for each change. Choose **Save changes** to keep editing, **Apply and generate video** to save and update the video, or **Discard suggestion** to keep the original. Request narration and settings in separate messages. A suggestion can change several controls or rewrite up to 20 lines. Disabled lines and lines with recorded audio are excluded.
+
+Chat requires local Ollama and the writing model. Before saving, try “Four pixels larger” and check both size and volume. Failed follow-ups keep the last preview. Choose **Previous version** to go back up to five revisions without changing the saved project. Switching projects remembers recent messages in this tab and drops unconfirmed proposals. Reloading clears chat. Each message can contain up to 1,000 characters. Use **Adjust** for precise control, if the model is unavailable or if editable narration exceeds 16,000 characters.
+
+Open **Settings** from the left navigation. Ask about settings, models and cache in the right sidebar, where Tasks stays available. Close Settings to return to the previous workspace.
+
+Choose Simplified Chinese or English under **Settings → User preferences → System language**. The change applies immediately and is remembered in this browser. Set the content language in the project or importer.
+
+Select a narration segment to open its controls. Click the preview caption or **Subtitles** to edit text and size. For evidence images, choose a source scene under **Production tools → Scene evidence**, confirm and download the ZIP.
+
+#### Getting started and resuming tasks
+
+In an empty workspace choose **Choose a video and review narration first**. Add a brief, generate narration and approve it when ready. Reopen **Quick start** at any time.
+
+**Tasks.** In AI Create, follow the current step in the conversation. Select **Tasks** on the left for the full queue. In the editing workspace, select **Tasks** in the right sidebar. Click a heading to collapse or expand it. Use the icon at its right to maximize or restore. Drag the left edge for width or the horizontal divider for height. Double-click a divider to reset it, or focus it and use the arrow keys. The browser remembers your layout.
+
+**Select from batch results.** Ask “Select two videos with Niagara in the filename.” Check the count, choose **Select matches**, adjust the selection and confirm production. Only analyzed projects match by filename, current relative path or scene summary. Use Library for quality filters, duplicate detection or compilation.
+
+1. Ask the project assistant “Show failed jobs” or open **Tasks**. Search by filename to see the current step, elapsed time and queue position. Choose **Open** to inspect a project. Select analyzed footage or approve a draft before continuing.
+2. Read the details of a failure. For model issues choose **Check setup**. If speech recognition fails, **Use segment timing** aligns captions with narration segments.
+3. Select stopped jobs and choose **Resume selected**. Check filenames and stopping points before confirming. Analysis-only jobs still stop before writing. Review jobs pause before voiceover. An error on one item leaves others queued. For a standalone tool, reopen its project and check the options before retrying.
+
+**No narration** can mean the draft failed the evidence check or the plan called for silence. Choose **Rewrite narration**, review the brief and run the writing step. Leave the brief blank to reuse the current one. New context may restart analysis. You can also choose **Import script** to preview and import a matching `script.json`, or **Continue without narration**. After rewriting a finished video, continue production to update the output and QA.
+
+#### Editing an existing job
+
+Studio saves only the subtitle or mix fields you changed. Other forms keep their drafts. If someone changed the same field, copy your edits before refreshing the job and reapplying them. A subtitle bottom margin of 0 and zero audio levels are valid. Enter a number in every numeric field. If another process is updating the job, wait for it to finish before saving or checking the video. If Studio reports that a change was saved but the refresh failed, reload the job before making another edit.
+
+Cancel also works while a stage is starting. Wait for the canceled state before running the job again. Completed stages remain on disk.
 
 Run `reachreel studio --open` to open your jobs in a browser. If the panel asks for a session token, copy it from Terminal. Studio listens on `127.0.0.1` by default.
 
@@ -1423,9 +1560,14 @@ reachreel studio output/my-job --open
 
 The browser panel shares the exact same `Pipeline` methods and work directory files as the CLI, providing:
 - Final output / source video playback toggle with live subtitle overlay preview;
-- Interactive timeline with horizontal drag-to-lock narration segments (`start_override`), split/delete source hard-cut clips (`cuts.json`), and clickable scene keyframe thumbnails;
+- Open **Media** in the editing workspace or **Projects** in AI Create. **Import video** opens a new single-video preview. **Import edits** opens the current project’s file picker. Select the type and file, then check **Preview validation** before importing.
+- Use **Fit**, **−** and **+** to change the time scale. **Video clips** shows the kept ranges. Split or delete them to update `cuts.json`. Click **Analysis** thumbnails to seek within the footage. Drag narration to lock its start time (`start_override`);
 - Inspector tabs for per-segment text/voice/speed/instruction/gain editing, instant single-segment audition and custom audio upload, SRT cue & global style editing, mix sliders, file/NLE XML import (with dry-run preview), and NLE bundle export;
 - One-click undo (`.history/`) and minimal downstream stage rerun with live SSE logs and QA results.
+
+Studio shows the current stage and its progress during a rerun. For example, **Voiceover · 3 / 12** means three segments have been processed. When the total is unknown, only the completed count appears. After a connection drop, the panel resumes from its last event. Wait for the final status and check the QA report even if the counter has reached the total.
+
+Automatic reconnection keeps unsaved edits and refreshes the preview when the finished video changes. Save edits before switching jobs or refreshing manually. Batch reruns use each job’s saved mix and subtitle settings unless you explicitly override them. Studio hides outdated or inconsistent QA reports until you run the check again. Fields set explicitly with `--config` appear read-only in Studio. To edit them here, remove those entries from the configuration file and reload the job. Dragging another segment leaves your draft on its original segment. If a job fails to load, the editor stays on the previous job.
 
 ---
 

@@ -181,6 +181,7 @@ class EntityObservationTests(unittest.TestCase):
                 patch.object(vlm, "_subject_visibility", return_value=None),
                 patch.object(vlm, "_review_images", return_value={"changes": [{"active": 3}]}),
                 patch.object(vlm, "_confirm_action_phases", side_effect=confirm) as phase_review,
+                patch.dict("os.environ", {"REACHREEL_DEEP_ACTION_PHASES": "1"}),
             ):
                 vlm._apply(scene, vlm.analyze_scene(
                     client, scene, entity_analysis=True, content_language="en",

@@ -53,7 +53,7 @@ from reachreel.pipeline.diagnostics import doctor_report
 from reachreel.pipeline.orchestrator import Pipeline, _parse_script_md_updates
 from reachreel.pipeline.qa import _freeze_intervals
 from reachreel.server.app import STATIC_DIR, create_server
-from reachreel.server.runner import JobRunner, _normalize_studio_stages
+from reachreel.server.runner import JobRunner
 
 
 def _write_wav(path: Path, *, duration: float = 0.5, sample_rate: int = 16000, value: int = 1000) -> None:
@@ -111,21 +111,17 @@ class StudioUiAndGovernanceTests(unittest.TestCase):
 
     def test_studio_html_separates_i18n_label_from_seg_gain_val(self) -> None:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        self.assertIn('<span data-i18n="seg_gain">Gain (dB)</span>: <strong id="seg-gain-val">0.0</strong>', html)
+        self.assertIn('<span data-i18n="seg_gain">Gain (dB)</span>', html)
+        self.assertIn('<strong id="seg-gain-val">0.0</strong>', html)
         self.assertNotIn('data-i18n="seg_gain">Gain (dB): <strong', html)
 
     def test_studio_js_uses_canonical_loudness_and_source_split_and_localized_logs(self) -> None:
         js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn("loudness: parseFloat($(\"set-lufs\").value)", js)
-        self.assertNotIn("target_lufs", js)
+        self.assertIn('loudness: "set-lufs"', js)
         self.assertIn("isSourcePreview", js)
-        self.assertIn("formatEventLine", js)
-        self.assertIn("renderLogs(state.events)", js)
+        self.assertIn("loadVersion", js)
 
     def test_runner_normalizes_profile_and_vlm_and_handles_stop_and_spawn_cancel(self) -> None:
-        self.assertEqual(_normalize_studio_stages(["probe", "profile", "vlm", "script"]), ["vlm", "script"])
-        self.assertEqual(_normalize_studio_stages(["profile"]), ["vlm"])
-
         runner = JobRunner()
         try:
             with tempfile.TemporaryDirectory() as tmp:
@@ -149,7 +145,7 @@ class StudioUiAndGovernanceTests(unittest.TestCase):
                 class _FakeProc:
                     pid = 999999
                     stdin = None
-                    stdout = iter(())
+                    stdout = None
 
                     def poll(self) -> int | None:
                         return None if not terminated.is_set() else -15
@@ -172,7 +168,8 @@ class StudioUiAndGovernanceTests(unittest.TestCase):
                     patch("reachreel.server.runner.subprocess.Popen", side_effect=_slow_popen),
                     patch.object(runner, "_terminate_proc", side_effect=lambda p, **kw: terminated.set()),
                 ):
-                    runner.enqueue("job1", wd, ["script"])
+                    enqueued = runner.enqueue("job1", wd, ["probe", "profile", "vlm"])
+                    self.assertEqual(enqueued["stages"], ["vlm"])
                     self.assertTrue(entered_spawn.wait(timeout=3.0))
                     self.assertTrue(runner.cancel("job1"))
                     release_spawn.set()
@@ -246,7 +243,7 @@ class StudioUiAndGovernanceTests(unittest.TestCase):
 
             try:
                 # 1. Invalid patch key rejected with 400
-                code, payload = _req("PUT", "/api/jobs/pinned_job/settings", {"target_lufs": -16.0})
+                code, payload = _req("PUT", "/api/jobs/pinned_job/settings", {"unknown_key": 123})
                 self.assertEqual(code, 400)
                 self.assertFalse(payload.get("ok", True))
 

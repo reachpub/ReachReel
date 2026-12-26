@@ -1,0 +1,1 @@
+[,;.]\s+(?:which (?:may |might )?(?:indicates|suggests|proves)|suggesting|indicating|possibly|presumably|this (?:implies|suggests|proves|indicates))\b

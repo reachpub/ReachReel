@@ -5,9 +5,11 @@ import base64
 import json
 import logging
 import math
+import os
 import re
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -18,13 +20,14 @@ from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
 from socket import gaierror
 from tempfile import TemporaryDirectory
+from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 
 import cv2
 import numpy as np
 
-from ..core.progress import count_progress
+from ..core.progress import count_progress, scene_focus_sink
 from ..core.util import atomic_write_json, read_json, sha1_file, sha1_text
 from ..domain.catalog import QUALITY_TIERS, CatalogItem, SemanticSummary
 from ..domain.models import (
@@ -246,8 +249,30 @@ class OllamaEndpointError(OllamaError):
     """The configured Ollama endpoint or model cannot be reached or used."""
 
 
+def _default_num_ctx() -> int:
+    """Choose one constant Ollama context size by system RAM to prevent llama-server reloads."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            memory_gb = round(pages * page_size / (1024 ** 3))
+            if memory_gb >= 48:
+                return 32768
+            if memory_gb >= 24:
+                return 16384
+            return 8192
+    except (AttributeError, OSError, ValueError):
+        pass
+    return 16384
+
+
 class OllamaClient:
-    def __init__(self, base_url: str, model: str, timeout: float = 300.0) -> None:
+    def __init__(self, base_url: str, model: str, timeout: float = 300.0, *, direct_answer: bool = False) -> None:
+        # A thinking model can exhaust a short writing budget before emitting any answer.
+        self._local_writer = direct_answer and urllib.parse.urlsplit(base_url).hostname in {
+            "127.0.0.1", "localhost", "::1",
+        }
+        self._num_ctx = _default_num_ctx()
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -278,8 +303,77 @@ class OllamaClient:
                 "type": "json_schema",
                 "json_schema": {"name": "visual_evidence", "schema": response_schema},
             }
+        is_local = urllib.parse.urlsplit(self.base_url).hostname in {"127.0.0.1", "localhost", "::1"}
+        text_only = self._local_writer and all(isinstance(row.get("content"), str) for row in messages)
+        family = self.model.split(":")[0].lower()
+        direct = family == "qwen3.5"
+        # Convert local vision requests to native /api/chat so Ollama honors num_ctx
+        # instead of reserving a 262K KV cache (~44 GB RAM for qwen3-vl:8b).
+        has_images = any(isinstance(row.get("content"), list) for row in messages)
+        vision_native = False
+        vision_messages: list[dict[str, Any]] | None = None
+        image_count = 0
+        if is_local and has_images and family in {"qwen3-vl", "qwen3", "qwen3.5"}:
+            converted: list[dict[str, Any]] = []
+            ok = True
+            for row in messages:
+                content = row.get("content")
+                if isinstance(content, str):
+                    converted.append({"role": row["role"], "content": content})
+                    continue
+                if not isinstance(content, list):
+                    ok = False
+                    break
+                texts: list[str] = []
+                images: list[str] = []
+                for part in content:
+                    if not isinstance(part, dict):
+                        ok = False
+                        break
+                    ptype = part.get("type")
+                    if ptype == "text":
+                        texts.append(str(part.get("text") or ""))
+                    elif ptype == "image_url":
+                        url_val = str((part.get("image_url") or {}).get("url") or "")
+                        if url_val.startswith("data:") and ";base64," in url_val:
+                            images.append(url_val.split(";base64,", 1)[1])
+                        else:
+                            ok = False
+                            break
+                    else:
+                        ok = False
+                        break
+                if not ok:
+                    break
+                image_count += len(images)
+                entry: dict[str, Any] = {"role": row["role"], "content": "\n".join(texts)}
+                if images:
+                    entry["images"] = images
+                converted.append(entry)
+            if ok and image_count:
+                vision_native = True
+                vision_messages = converted
+        # Always use one constant num_ctx per local Ollama model session so
+        # llama-server never kills and reloads weights mid-run when prompt size
+        # or image count changes.
+        use_fixed_ctx = is_local and family in {"qwen3-vl", "qwen3", "qwen3.5"}
+        native = (text_only and (direct or use_fixed_ctx)) or vision_native
+        if native:
+            options = {"temperature": temperature, "num_predict": max_tokens}
+            if use_fixed_ctx:
+                options["num_ctx"] = self._num_ctx
+            payload = {
+                "model": self.model,
+                "messages": vision_messages if vision_native and vision_messages is not None else messages,
+                "stream": False,
+                "options": options,
+            }
+            if direct and text_only:
+                payload["think"] = False
+            if response_schema is not None:
+                payload["format"] = response_schema
         body = json.dumps(payload).encode("utf-8")
-        url = f"{self.base_url}/v1/chat/completions"
+        url = self.base_url + ("/api/chat" if native else "/v1/chat/completions")
         last_error: Exception | None = None
         for attempt in range(1, retries + 1):
             request = urllib.request.Request(
@@ -296,15 +390,18 @@ class OllamaClient:
                     data = json.loads(response.read().decode("utf-8", errors="replace"))
                 if not isinstance(data, dict):
                     raise TypeError(f"Malformed Ollama response: expected JSON object, got {type(data).__name__}")
-                choices = data.get("choices")
-                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-                    raise ValueError("Malformed Ollama response: missing or empty 'choices'")
-                choice = choices[0]
+                if native:
+                    choice = data
+                else:
+                    choices = data.get("choices")
+                    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                        raise ValueError("Malformed Ollama response: missing or empty 'choices'")
+                    choice = choices[0]
                 message = choice.get("message")
                 if not isinstance(message, dict):
                     raise TypeError("Malformed Ollama response: missing 'message' object")
                 content = (message.get("content") or "").strip()
-                reason = choice.get("finish_reason")
+                reason = choice.get("done_reason" if native else "finish_reason")
                 if reason in ("stop", "length", "tool_calls", "content_filter", "function_call"):
                     self.last_finish_reason = reason
                 return content
@@ -317,7 +414,7 @@ class OllamaClient:
                 if exc.code in {400, 422}:
                     break
             except (urllib.error.URLError, HTTPException, ConnectionError, TimeoutError,
-                    gaierror, KeyError, IndexError, TypeError, ValueError) as exc:
+                    gaierror, KeyError, ValueError, IndexError, TypeError, AttributeError) as exc:
                 last_error = exc
             if attempt < retries:
                 wait = min(2 ** attempt, 15)
@@ -326,6 +423,26 @@ class OllamaClient:
         reason = last_error.reason if isinstance(last_error, urllib.error.URLError) else last_error
         error_type = OllamaEndpointError if isinstance(reason, (ConnectionRefusedError, gaierror)) else OllamaError
         raise error_type(f"Ollama call failed: {last_error}") from last_error
+
+    def unload(self) -> bool:
+        """Best-effort unload of a local Ollama model to free unified memory between stages."""
+        if urllib.parse.urlsplit(self.base_url).hostname not in {"127.0.0.1", "localhost", "::1"}:
+            return False
+        body = json.dumps({"model": self.model, "prompt": "", "keep_alive": 0, "stream": False}).encode("utf-8")
+        request = urllib.request.Request(
+            f"{self.base_url}/api/generate",
+            data=body,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer ollama"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=5.0) as response:
+                response.read(256)
+            LOG.debug("Unloaded local Ollama model %s", self.model)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            LOG.debug("Skipping Ollama model unload for %s: %s", self.model, exc)
+            return False
 
 
 def _json_from_text(text: str, *, array_field: str = "") -> dict[str, Any]:
@@ -2752,6 +2869,10 @@ def _confirm_action_phases(
     return phrase, visual.witnesses, verified, visual.identity
 
 
+def _deep_action_phases_enabled() -> bool:
+    return os.environ.get("REACHREEL_DEEP_ACTION_PHASES", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _recover_action_phases(
     client: OllamaClient, scene: Scene, entities: list[SceneEntity], events: list[EntityEventCandidate],
     visibility: SubjectVisibility | None, sample_frames: FrameSampler, crop_frame: FrameCropper | None, language: str,
@@ -2844,7 +2965,10 @@ def _iter_actor_phase_reviews(
             if action_visibility_gap({**gap, "end": following["time"]}, visibility):
                 break
             context_end = following["time"]
-        for index in range(0, max(1, len(samples) - 4), 8):
+        max_batches = 8 if _deep_action_phases_enabled() else 1
+        for batch_index, index in enumerate(range(0, max(1, len(samples) - 4), 8)):
+            if batch_index >= max_batches:
+                break
             batch = samples[index:index + _PHASE_BATCH_SIZE]
             if len(batch) < 5 or (sheet := _action_phase_sheet(batch)) is None:
                 continue
@@ -3714,6 +3838,32 @@ def analyze_travel_arc(
     return arc, results
 
 
+def _overview_scene(
+    client: OllamaClient, scene: Scene, *, max_width: int, context: str, content_language: str,
+) -> dict[str, Any]:
+    """Describe representative images without assigning continuous motion or event timing."""
+    if not scene.frames:
+        raise ValueError("No overview frames")
+    frames = scene.frames
+    if len(frames) > 3:
+        frames = [frames[0], frames[len(frames) // 2], frames[-1]]
+    content = _encode_frames_content(frames, max_width)
+    content.append({"type": "text", "text": load_prompt(content_language, "vlm_overview")
+                    + json.dumps({"brief": context}, ensure_ascii=False)})
+    raw = client.chat([{"role": "user", "content": content}], temperature=0, max_tokens=512,
+                      response_schema={"type": "object", "required": ["summary", "details"],
+                                       "additionalProperties": False, "properties": {
+                                           "summary": {"type": "string"},
+                                           "details": {"type": "array", "maxItems": 4, "items": {"type": "string"}},
+                                       }})
+    data = json.loads(raw)
+    if (not isinstance(data, dict) or not isinstance(data.get("summary"), str) or not data["summary"].strip()
+            or not isinstance(data.get("details"), list) or not all(isinstance(d, str) for d in data["details"])):
+        raise ValueError("Invalid overview response")
+    return {"summary": data["summary"].strip()[:300], "details": [d[:300] for d in data["details"][:4]],
+            "actions": [], "timed_actions": [], "entities": [], "frame_facts": []}
+
+
 def analyze_scene_travel(
     client: OllamaClient,
     scene: Scene,
@@ -4176,7 +4326,7 @@ def _analyze_shot(
 
     frame_facts = _verified_frame_facts(client, candidates, scene, evidence, content_language)
     if not timed_actions and sample_frames is not None:
-        if not cut_candidates:
+        if not cut_candidates and (visibility is not None or _deep_action_phases_enabled()):
             timed_actions = _recover_action_phases(client, scene, entities, entity_events, visibility,
                                                   sample_frames, crop_frame, content_language, evidence=evidence)
         if not frame_facts and visibility is not None:
@@ -4233,6 +4383,9 @@ def settings_key(
         endpoint = ("", sha1_text(base_url), "")
     else:
         endpoint = (url.scheme, url.netloc.rsplit("@", 1)[-1].lower(), url.path)
+    if analysis_mode == "overview":
+        return sha1_text(json.dumps(["overview-1", endpoint, content_language, model, max_width, frame_dedup,
+                                     context, load_prompt(content_language, "vlm_overview")], ensure_ascii=False))
     if analysis_mode == "travel":
         travel_settings = {
             "endpoint": endpoint,
@@ -4734,6 +4887,9 @@ def analyze_scenes(
         and len(pending) == len(scenes)
     ):
         LOG.info("Analyzing continuous travel take (%d windows) in a single VLM pass...", len(scenes))
+        travel_focus = scene_focus_sink()
+        if travel_focus:
+            travel_focus(scenes[0].id)
         try:
             arc, arc_results = analyze_travel_arc(
                 OllamaClient(base_url, model),
@@ -4746,6 +4902,9 @@ def analyze_scenes(
         except Exception as exc:  # noqa: BLE001 - fall back to per-scene travel analysis
             LOG.warning("Continuous travel arc analysis unavailable; falling back per-scene: %s", exc)
             arc, arc_results = None, None
+        finally:
+            if travel_focus:
+                travel_focus(0)
         if arc is not None and arc_results is not None and len(arc_results) == len(scenes):
             for idx, (scene, res, key) in enumerate(zip(scenes, arc_results, keys, strict=True)):
                 results[idx] = res
@@ -4765,34 +4924,40 @@ def analyze_scenes(
         LOG.debug("Analyzing %d scenes with the local VLM (%s)", len(pending), model)
         failed = 0
         partial_scenes = 0
+        focus = scene_focus_sink()
+        focus_lock = Lock()
+        active: dict[int, None] = {}
+
+        def run_scene(index: int) -> dict[str, Any]:
+            scene = scenes[index]
+            if focus:
+                with focus_lock:
+                    active[scene.id] = None
+                    focus(scene.id)
+            client = OllamaClient(base_url, model)
+            try:
+                if analysis_mode == "overview":
+                    return _overview_scene(client, scene, max_width=max_width, context=context,
+                                           content_language=content_language)
+                if is_travel:
+                    return analyze_scene_travel(
+                        client, scene, max_width=max_width, context=context, content_language=content_language,
+                    )
+                return analyze_scene(
+                    client, scene, max_width=max_width, context=context, content_language=content_language,
+                    sample_frames=sample_frames, crop_frame=crop_frame, decode_rgb=decode_rgb,
+                    cut_completion=cut_completion, entity_analysis=entity_analysis,
+                )
+            finally:
+                if focus:
+                    with focus_lock:
+                        current = next(reversed(active))
+                        del active[scene.id]
+                        if current == scene.id:
+                            focus(next(reversed(active), 0))
+
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-            futures = {
-                (
-                    pool.submit(
-                        analyze_scene_travel,
-                        OllamaClient(base_url, model),
-                        scenes[index],
-                        max_width=max_width,
-                        context=context,
-                        content_language=content_language,
-                    )
-                    if is_travel
-                    else pool.submit(
-                        analyze_scene,
-                        OllamaClient(base_url, model),
-                        scenes[index],
-                        max_width=max_width,
-                        context=context,
-                        content_language=content_language,
-                        sample_frames=sample_frames,
-                        crop_frame=crop_frame,
-                        decode_rgb=decode_rgb,
-                        cut_completion=cut_completion,
-                        entity_analysis=entity_analysis,
-                    )
-                ): (index, key)
-                for index, key in pending
-            }
+            futures = {pool.submit(run_scene, index): (index, key) for index, key in pending}
             for completed, future in enumerate(as_completed(futures), start=1):
                 index, key = futures[future]
                 scene = scenes[index]
@@ -4820,7 +4985,7 @@ def analyze_scenes(
                 if cache_path and completed % 3 == 0:
                     _save_scene_cache(cache_path, settings_key_value, scene_cache)
     boundary_review_failures: dict[int, int] = {}
-    if not is_travel and sample_frames is not None and crop_frame is not None and decode_rgb is not None:
+    if analysis_mode == "action" and sample_frames is not None and crop_frame is not None and decode_rgb is not None:
         if total > 1:
             report(t("progress.scene_review"))
         boundary_client = OllamaClient(base_url, model)

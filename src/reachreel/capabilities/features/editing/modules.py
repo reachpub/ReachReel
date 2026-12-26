@@ -1,6 +1,7 @@
 """apcore Module implementations for the editing feature plugin."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, ClassVar
 
 from apcore_kit.core import Context, ModuleAnnotations, ModuleExample
@@ -11,7 +12,10 @@ from .schemas import (
     EditingOutput,
     EditInput,
     ImportArtifactsInput,
+    ReviseNarrationInput,
+    StudioCutsInput,
     SuggestCutsInput,
+    SuggestEditInput,
     UndoInput,
     UpdateSettingsInput,
 )
@@ -101,6 +105,35 @@ class UndoModule:
             raise translate_exception(exc) from exc
 
 
+class UpdateSettingsModule:
+    input_schema = UpdateSettingsInput
+    output_schema = EditingOutput
+    native_inputs = True
+    description = "Save Studio settings and mark the affected stages for a rerun."
+    annotations = ModuleAnnotations(
+        readonly=False, destructive=False, idempotent=False, open_world=False, discoverable=False,
+    )
+    tags: ClassVar[list[str]] = ["plugin:editing", "internal", "local"]
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "update-settings"}}}
+    examples: ClassVar[list[ModuleExample]] = [
+        ModuleExample(
+            title="Set mix loudness",
+            inputs={"workdir": "/path/to/job", "changes": {"loudness": -18}},
+            output={"ok": True, "updated": {"loudness": -18}},
+        )
+    ]
+
+    def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
+        from reachreel.pipeline.edit_service import update_settings
+
+        try:
+            return update_settings(
+                Path(inputs["workdir"]).expanduser().resolve(), inputs["changes"], expected=inputs.get("expected"),
+            )
+        except Exception as exc:
+            raise translate_exception(exc) from exc
+
+
 class AuditionSegmentModule:
     input_schema = AuditionSegmentInput
     output_schema = EditingOutput
@@ -124,28 +157,78 @@ class AuditionSegmentModule:
             raise translate_exception(exc) from exc
 
 
-class UpdateSettingsModule:
-    input_schema = UpdateSettingsInput
+class SuggestEditModule:
+    input_schema = SuggestEditInput
     output_schema = EditingOutput
     native_inputs = True
-    description = "Update editable global settings for a ReachReel job under the workdir write lock."
+    description = "Preview an edit with the local text model."
     annotations = ModuleAnnotations(
-        readonly=False, destructive=False, idempotent=True, open_world=False, discoverable=False,
+        readonly=True, destructive=False, idempotent=False, open_world=True, discoverable=False,
     )
     tags: ClassVar[list[str]] = ["plugin:editing", "internal", "local"]
-    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "update-settings"}}}
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "suggest-edit"}}}
     examples: ClassVar[list[ModuleExample]] = [
         ModuleExample(
-            title="Update job loudness",
-            inputs={"workdir": "/path/to/job", "changes": {"loudness": -14.0}},
+            title="Preview an edit with the local text model.",
+            inputs={"workdir": "/path/to/job", "message": "Make the subtitles larger."},
             output={"ok": True},
         )
     ]
 
     def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
-        from reachreel.pipeline.edit_service import update_settings_job
+        from reachreel.pipeline.studio_chat_service import suggest_edit
 
         try:
-            return update_settings_job(inputs)
+            return suggest_edit(**inputs)
+        except Exception as exc:
+            raise translate_exception(exc) from exc
+
+
+class ReviseNarrationModule:
+    input_schema = ReviseNarrationInput
+    output_schema = EditingOutput
+    native_inputs = True
+    description = "Save approved narration changes together."
+    annotations = ModuleAnnotations(
+        readonly=False, destructive=False, idempotent=False, open_world=False, discoverable=False,
+    )
+    tags: ClassVar[list[str]] = ["plugin:editing", "internal", "local"]
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "revise-narration"}}}
+    examples: ClassVar[list[ModuleExample]] = [
+        ModuleExample(
+            title="Save approved narration changes together.",
+            inputs={"workdir": "/path/to/job", "before": {"1": "Morning"}, "after": {"1": "Dawn"}},
+            output={"ok": True},
+        )
+    ]
+
+    def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
+        from reachreel.pipeline.studio_chat_service import revise_narration
+
+        try:
+            return revise_narration(**inputs)
+        except Exception as exc:
+            raise translate_exception(exc) from exc
+
+
+class StudioCutsModule:
+    input_schema = StudioCutsInput
+    output_schema = EditingOutput
+    native_inputs = True
+    description = "Review source-bound cut suggestions and apply only the selected changes."
+    annotations = ModuleAnnotations(readonly=False, destructive=False, idempotent=False,
+                                    open_world=False, discoverable=False)
+    tags: ClassVar[list[str]] = ["plugin:editing", "internal", "local"]
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "studio-cuts"}}}
+    examples: ClassVar[list[ModuleExample]] = [
+        ModuleExample(title="Review pauses", inputs={"workdir": "/path/to/job", "operation": "suggest"},
+                      output={"ok": True})
+    ]
+
+    def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
+        from reachreel.pipeline.edit_service import studio_cuts
+
+        try:
+            return studio_cuts(inputs)
         except Exception as exc:
             raise translate_exception(exc) from exc

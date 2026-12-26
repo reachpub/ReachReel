@@ -12,7 +12,7 @@ from typing import Any
 
 from ..core.cache import video_key
 from ..core.config import Settings
-from ..core.util import media_filename, sha1_text
+from ..core.util import find_ffprobe, media_filename, sha1_text
 from ..domain.catalog import PickOptions
 from ..i18n import t
 from .batch import BatchOptions, BatchPipeline
@@ -26,6 +26,7 @@ from .context import (
     resolve_output_dir,
     resolve_source_context,
     resolve_workdir_context,
+    studio_source,
     validate_job_paths,
 )
 from .diagnostics import workdir_status
@@ -63,6 +64,7 @@ def production_overrides(inputs: Mapping[str, Any]) -> dict[str, Any]:
         "vision_model": "vision_model",
         "vision_workers": "vision_workers",
         "vision_frames": "vision_frames_per_shot",
+        "long_video_overview": "long_video_overview",
         "vision_dedup": "vision_frame_dedup",
         "shot_sensitivity": "shot_sensitivity",
         "cut_completion": "cut_completion",
@@ -333,6 +335,68 @@ def _continue_job(
             invalidate_settings_stages=invalidated,
         )
     return pipeline.run_summary(out, qa_strict=qa_strict)
+
+
+def configured_video_language(config_path: Path | None) -> str | None:
+    """An explicit language layer will also apply to each independent stage worker."""
+    fields = Settings.config_values(config_path) if config_path else {}
+    fields.update(Settings.environment_values())
+    return fields.get("content_language")
+
+
+def validate_video_header(source: Path) -> None:
+    # Restrict imports to local containers, excluding playlists even if renamed.
+    with source.open("rb") as stream:
+        header = stream.read(12)
+    if source.suffix.lower() in {".webm", ".mkv"}:
+        valid = header.startswith(bytes.fromhex("1a45dfa3"))
+    else:
+        valid = header[4:8] in {b"ftyp", b"moov", b"mdat", b"wide", b"free"}
+    if not valid:
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.invalid_video"))
+
+
+def prepare_video(
+    workdir: str, filename: str, content_language: str | None = None, review_script: bool = False,
+    video_context: str | None = None, voice_profile: str | None = None,
+    analysis_only: bool = False, batch_id: str | None = None, no_bgm: bool = False, *, queued: bool = False,
+) -> dict[str, Any]:
+    """Checkpoint a single trusted upload before the serial worker takes ownership."""
+    wd = Path(workdir)
+    source = studio_source(wd, filename)
+    validate_job_paths(wd)
+    allowed = {"source", "events.jsonl"} if queued else {"source"}
+    if not source.is_file() or any(child.name not in allowed for child in wd.iterdir()):
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.invalid_video"))
+    validate_video_header(source)
+    if content_language and configured_video_language(resolve_config_path(None)):
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.language_locked"))
+    if voice_profile:
+        # Explicit configuration also applies on every resumed stage.
+        config = Settings.config_values(resolve_config_path(None))
+        fixed = Settings.environment_values().get("voice_profile", config.get("voice_profile"))
+        if fixed is not None and fixed != voice_profile:
+            raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.voice_locked"))
+    overrides = production_overrides({
+        "voice_profile": voice_profile,
+        "language": content_language, "workspace": str(wd.parent), "video_context": video_context,
+    })
+    settings, _ = load_settings(overrides=overrides)
+    pipeline = Pipeline(
+        source, settings, workdir=wd, expected_manifest={}, imported_video_review=review_script,
+        imported_batch_id=batch_id,
+    )
+    try:
+        pipeline.load_video()
+    except (RuntimeError, ValueError) as exc:
+        if not find_ffprobe():
+            raise ContextError("REEL_PREREQUISITE_MISSING", t("studio_create.missing_probe")) from exc
+        raise ContextError("REEL_INVALID_ARGUMENT", t("studio_create.invalid_video")) from exc
+    pipeline.run(only="probe", qa=False, no_bgm=no_bgm)
+    if analysis_only:
+        return {"ok": True, "stages": parse_only("analyze")}
+    stages = [stage for stage in STAGE_ORDER if stage != "probe"]
+    return {"ok": True, "stages": review_stages(stages) if review_script else stages}
 
 
 def run_make(inputs: Mapping[str, Any], *, preview_only: bool) -> dict[str, Any]:

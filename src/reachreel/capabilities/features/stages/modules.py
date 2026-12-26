@@ -113,7 +113,8 @@ class ScriptModule:
         pipeline, _ = _build_workdir_pipeline(inputs["workdir"], inputs, require_source=False)
         refresh_analysis = any(
             inputs.get(key) is not None
-            for key in ("ollama_url", "vision_model", "vision_workers", "vision_frames", "vision_dedup", "shot_sensitivity")
+            for key in ("ollama_url", "vision_model", "vision_workers", "vision_frames", "vision_dedup",
+                        "long_video_overview", "shot_sensitivity")
         )
         try:
             with contextlib.redirect_stdout(sys.stderr):

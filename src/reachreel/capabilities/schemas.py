@@ -51,6 +51,9 @@ class VisionOptionMixin(ReachReelInput):
     vision_model: str | None = Field(default=None, description="Vision-language model name.")
     vision_workers: int | None = Field(default=None, description="Concurrent vision workers.")
     vision_frames: int | None = Field(default=None, description="Keyframes analyzed per shot.")
+    long_video_overview: bool | None = Field(
+        default=None, description="Sample long videos for narration without detailed action timing.",
+    )
     vision_dedup: float | None = Field(default=None, description="Keyframe deduplication threshold.")
     shot_sensitivity: float | None = Field(default=None, description="Shot cut detection sensitivity.")
 

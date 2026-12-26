@@ -551,6 +551,52 @@ def _ffmpeg_on_path() -> Iterator[None]:
             os.environ["PATH"] = previous
 
 
+def _whisper_processor_repo(model: str) -> str:
+    """Map legacy mlx-community Whisper weight repos to matching HF processor repos."""
+    name = model.strip().split("/")[-1].lower()
+    if name.startswith("whisper-"):
+        for suffix in ("-fp16", "-q4", "-4bit", "-8bit", "-mlx", "-asr"):
+            name = name.removesuffix(suffix)
+        return f"openai/{name}"
+    return "openai/whisper-large-v3-turbo"
+
+
+def transcribe_whisper_audio(
+    audio_path: Path,
+    *,
+    model: str,
+    language: str = "zh",
+    word_timestamps: bool = False,
+    condition_on_previous_text: bool = True,
+) -> dict[str, Any]:
+    """Transcribe audio with mlx-audio's built-in Whisper backend (no torch/numba)."""
+    from mlx_audio.stt.utils import load_model
+
+    resolved_model = local_hf_model(model)
+    with _ffmpeg_on_path():
+        stt_model = load_model(resolved_model)
+        if getattr(stt_model, "_processor", None) is None:
+            from transformers import WhisperProcessor
+
+            processor_repo = local_hf_model(_whisper_processor_repo(model))
+            stt_model._processor = WhisperProcessor.from_pretrained(processor_repo)
+        output = stt_model.generate(
+            str(audio_path),
+            language=language,
+            word_timestamps=word_timestamps,
+            condition_on_previous_text=condition_on_previous_text,
+            return_timestamps=True,
+            verbose=False,
+        )
+    if isinstance(output, dict):
+        return output
+    return {
+        "text": str(getattr(output, "text", "") or ""),
+        "segments": list(getattr(output, "segments", None) or []),
+        "language": getattr(output, "language", language),
+    }
+
+
 def transcribe_with_mlx_whisper(
     audio_path: Path,
     *,
@@ -559,39 +605,36 @@ def transcribe_with_mlx_whisper(
     retries: int = 1,
 ) -> dict[str, Any] | None:
     try:
-        import mlx_whisper
+        import mlx_audio.stt.utils  # noqa: F401
     except ImportError:
-        LOG.warning("mlx-whisper is not installed; using the TTS timeline for subtitles")
+        LOG.warning("mlx-audio STT is not installed; using the TTS timeline for subtitles")
         return None
-    LOG.info("Transcribing narration with mlx-whisper (%s)...", model)
-    resolved_model = local_hf_model(model)
+    LOG.info("Transcribing narration with mlx-audio Whisper (%s)...", model)
     attempts = max(1, retries + 1)
     last_error: Exception | None = None
-    with _ffmpeg_on_path():
-        for attempt in range(1, attempts + 1):
-            try:
-                return mlx_whisper.transcribe(
-                    str(audio_path),
-                    path_or_hf_repo=resolved_model,
-                    language=language,
-                    word_timestamps=True,
-                    condition_on_previous_text=False,
-                    verbose=False,
+    for attempt in range(1, attempts + 1):
+        try:
+            return transcribe_whisper_audio(
+                audio_path,
+                model=model,
+                language=language,
+                word_timestamps=True,
+                condition_on_previous_text=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - mlx/ffmpeg failures vary
+            last_error = exc
+            if attempt < attempts:
+                wait = min(2**attempt, 5)
+                LOG.warning(
+                    "Whisper attempt %d/%d failed; retrying in %ss: %s",
+                    attempt,
+                    attempts,
+                    wait,
+                    exc,
                 )
-            except Exception as exc:  # noqa: BLE001 - mlx/ffmpeg failures vary
-                last_error = exc
-                if attempt < attempts:
-                    wait = min(2**attempt, 5)
-                    LOG.warning(
-                        "mlx-whisper attempt %d/%d failed; retrying in %ss: %s",
-                        attempt,
-                        attempts,
-                        wait,
-                        exc,
-                    )
-                    time.sleep(wait)
+                time.sleep(wait)
     LOG.warning(
-        "mlx-whisper failed after %d attempts; falling back to the TTS timeline: %s",
+        "Whisper failed after %d attempts; falling back to the TTS timeline: %s",
         attempts,
         last_error,
     )
