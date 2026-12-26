@@ -128,6 +128,11 @@ window.bindDesktop = function ({$, tr, state, api, switchImport, closeVoices, cl
   function close() {
     $("studio").dataset.setup = "";
     $("setup-page").hidden = true;
+    if ($("studio").dataset.mode === "ai") {
+      $("studio").dataset.aiShell = "on";
+      const ai = $("ai-studio");
+      if (ai) ai.hidden = false;
+    }
     notify({started:true});
   }
   function open() {
@@ -150,9 +155,8 @@ window.bindDesktop = function ({$, tr, state, api, switchImport, closeVoices, cl
   };
   start.onclick = () => {
     close();
+    if ($("studio").dataset.mode === "ai") return;
     switchImport(false);
-    $("review-first").checked = false;
-    $("review-first").dispatchEvent(new Event("change"));
     $("video-file").click();
   };
   return {open};

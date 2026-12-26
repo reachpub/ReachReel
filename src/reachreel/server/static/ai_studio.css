@@ -1,6 +1,10 @@
 /* Standalone Script-First AI Creation Workspace (decoupled from legacy #desk CSS overrides). */
 
-#studio[data-mode="ai"][data-ai-shell="on"] #guided {
+#studio[data-mode="ai"][data-ai-shell="on"]:not([data-setup="open"]) #guided {
+  display: none;
+}
+
+#studio[data-setup="open"] #ai-studio {
   display: none;
 }
 
