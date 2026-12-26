@@ -295,6 +295,10 @@
   gap: 8px;
 }
 
+.ai-seg-actions .btn[hidden] {
+  display: none;
+}
+
 .ai-chat-box {
   display: flex;
   gap: 8px;

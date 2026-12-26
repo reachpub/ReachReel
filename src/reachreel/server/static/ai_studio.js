@@ -261,8 +261,9 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         method: "POST",
         body: { message: msg, ui_language: state.lang || "zh-CN" },
       });
+      chatInput = "";
       if (res.proposal) {
-        chatProposal = { plan: res.proposal, stages: res.stages || [], reply: res.reply || "" };
+        chatProposal = { plan: res.proposal, stages: res.stages || [], reply: res.reply || "", prompt: msg };
         statusMsg = "";
       } else if (res.action) {
         chatProposal = null;
@@ -917,13 +918,39 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
 
     if (chatProposal?.plan) {
+      const plan = chatProposal.plan;
       const box = el("div", "ai-proposal");
-      box.append(el("strong", "", L("AI 修改预览", "AI edit preview")));
-      const lines = formatProposalLines(chatProposal.plan);
-      if (lines.length) {
-        for (const line of lines) box.append(el("p", "ai-muted", line));
+      box.append(el("strong", "", L("AI 修改预览（可直接改字）", "AI edit preview (editable)")));
+      if (chatProposal.prompt) {
+        box.append(el("p", "ai-muted", L(`你：${chatProposal.prompt}`, `You: ${chatProposal.prompt}`)));
+      }
+      if (plan.kind === "produce") {
+        box.append(el("p", "ai-muted", formatProposalLines(plan)[0]));
       } else {
-        box.append(el("p", "ai-muted", chatProposal.reply || L("没有检测到具体变更内容", "No concrete edits detected")));
+        const parts = plan.kind === "combined" ? [plan.lines, plan.settings].filter(Boolean) : [plan];
+        let renderedAny = false;
+        for (const part of parts) {
+          const after = part?.after || {};
+          const before = part?.before || {};
+          for (const [key, val] of Object.entries(after)) {
+            renderedAny = true;
+            if (part.kind === "lines") {
+              box.append(el("p", "ai-muted", `#${key} · ${L("原句：", "Before: ")}${before[key] ?? ""}`));
+              const edit = el("textarea", "ai-seg-text");
+              edit.value = String(val ?? "");
+              edit.disabled = busy;
+              edit.oninput = () => {
+                part.after[key] = edit.value;
+              };
+              box.append(edit);
+            } else {
+              box.append(el("p", "ai-muted", `${key}：${before[key] ?? ""}  →  ${val}`));
+            }
+          }
+        }
+        if (!renderedAny) {
+          box.append(el("p", "ai-muted", chatProposal.reply || L("没有检测到具体变更内容", "No concrete edits detected")));
+        }
       }
       const row = el("div", "ai-seg-actions");
       const dropBtn = el("button", "btn compact", L("放弃", "Discard"));
