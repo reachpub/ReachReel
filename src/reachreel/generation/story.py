@@ -115,25 +115,33 @@ def _outline(
 def polish_story(
     client: OllamaClient, language: str, brief: str, lines: list[NarrationSegment], *,
     feedback: dict[int, str] | None = None,
+    profile_hint: dict[str, str] | None = None,
+    max_chars: dict[int, int] | None = None,
 ) -> dict[int, str]:
     """Request one editorial pass when the writer copied most of the observations."""
     facts = {str(s.id): s.text for s in lines if not s.action_evidence}
     if not facts:
         return {}
     payload: dict = {"brief": brief, "facts": facts}
+    if max_chars:
+        payload["max_chars"] = {str(k): int(v) for k, v in max_chars.items() if str(k) in facts and v > 0}
+    if profile_hint:
+        payload["profile"] = {k: v for k, v in profile_hint.items() if isinstance(v, str) and v.strip()}
     if feedback:
         payload["feedback"] = {str(k): v for k, v in feedback.items() if str(k) in facts}
     try:
         raw = client.chat([
             {"role": "system", "content": load_prompt(language, "story_polish")},
             {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-        ], temperature=0.2, retries=1, max_tokens=2400,
+        ], temperature=0.35, retries=1, max_tokens=2400,
             response_schema=_object({i: {"type": "string", "maxLength": 500} for i in facts}))
         data = json.loads(raw)
         if not isinstance(data, dict) or data.keys() != facts.keys():
+            LOG.warning("Story polish returned unexpected keys; expected %s", sorted(facts))
             return {}
         return {int(i): v.strip() for i, v in data.items() if isinstance(v, str) and 0 < len(v.strip()) <= 500}
-    except (ValueError, OllamaError, RecursionError):
+    except (ValueError, OllamaError, RecursionError) as exc:
+        LOG.warning("Story polish call failed: %s", exc)
         return {}
 
 

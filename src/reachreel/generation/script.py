@@ -1773,7 +1773,26 @@ def generate_script(
         style=resolved_style, style_guidance=style_guidance, output_format=output_format,
     )
 
+    def _derive_tts_instruct() -> str:
+        if profile is None:
+            return ""
+        genre = (profile.genre or "").lower()
+        tone = f"{profile.tone} {profile.language_style}".lower()
+        for source in (genre, tone):
+            if any(k in source for k in ("sport", "action", "excited", "energetic", "crowd")):
+                return "energetic, excited, lively, upbeat"
+            if any(k in source for k in ("travel", "scenery", "storytelling", "nature")):
+                return "warm, awestruck, natural, conversational"
+            if any(k in source for k in ("tutorial", "edu", "tech", "explain")):
+                return "clear, calm, confident, friendly"
+            if any(k in source for k in ("event", "news", "observational")):
+                return "curious, alert, restrained surprise, conversational"
+        return "natural, warm, conversational"
+
     def finish(segments: list[NarrationSegment], *, expand_actions: bool = True) -> list[NarrationSegment]:
+        instruct = _derive_tts_instruct()
+        if instruct:
+            segments = [s if s.instruct else replace(s, instruct=instruct) for s in segments]
         if expand_actions and segments and not plan.contextual and not brief.strip():
             missing, replacements = _short_action_lines(segments, draft_scenes, content_language)
             for original, complete in replacements:
@@ -1814,12 +1833,42 @@ def generate_script(
             # independently so one unsupported phrase cannot discard the whole story.
             alternate = {}
             editable = [s for s in valid if not s.action_evidence]
-            if oral_polish and plan.contextual and len(editable) >= 2:
+            profile_hint = (
+                {
+                    "genre": profile.genre,
+                    "tone": profile.tone,
+                    "intent": profile.intent,
+                    "language_style": profile.language_style,
+                }
+                if profile is not None
+                else None
+            )
+            line_caps = {
+                s.id: max(
+                    10,
+                    int(
+                        max(
+                            0.0,
+                            (by_id[s.scene_ids[-1]].end - by_id[s.scene_ids[0]].start - min_gap_seconds),
+                        )
+                        * cps
+                        * 0.9,
+                    ),
+                )
+                for s in editable
+                if s.scene_ids and s.scene_ids[0] in by_id and s.scene_ids[-1] in by_id
+            }
+            if oral_polish and plan.contextual and editable:
                 copied = sum(not story[s.id - 1].spoken or
                              _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
-                if copied >= 2 or (len(editable) == 2 and copied >= 1):
-                    alternate = polish_story(client, content_language, brief, editable)
-                    LOG.info("Requested whole-story wording for %d copied observations", copied)
+                if copied >= 2 or (len(editable) <= 2 and copied >= 1):
+                    alternate = polish_story(
+                        client, content_language, brief, editable,
+                        profile_hint=profile_hint, max_chars=line_caps,
+                    )
+                    LOG.info("Requested whole-story wording for %d copied observations (got %d)",
+                             copied, len(alternate))
+            rejections: dict[int, str] = {}
             rewritten = []
             for original in valid:
                 wording = alternate.get(original.id, story[original.id - 1].spoken)
@@ -1827,9 +1876,15 @@ def generate_script(
                     continue
                 wording = _clean_text(wording, content_language)
                 candidate = replace(original, text=wording)
-                if wording != original.text and len(wording) <= 500 and fit([candidate]):
+                if wording == original.text:
+                    continue
+                if len(wording) <= 500 and fit([candidate]):
                     rewritten.append(candidate)
-            rejections: dict[int, str] = {}
+                else:
+                    cap = line_caps.get(original.id, 0)
+                    rejections[original.id] = f"too_long(chars={len(wording)},max={cap})"
+                    LOG.warning("Narration polish dropped segment_id=%d reason=budget_or_length chars=%d max=%d",
+                                original.id, len(wording), cap)
             story_sources = {s.id: s.text for s in valid}
             word_by_id = {s.id: s.text for s in rewritten}
             previous_by_id = {
@@ -1842,19 +1897,20 @@ def generate_script(
                                           previous_by_id=previous_by_id)
             retryable_prefixes = (
                 "new_guard_term(", "new_posture_state(", "inference_boundary",
-                "number_mismatch(", "review_issue(",
+                "number_mismatch(", "review_issue(", "too_long(",
             )
             if oral_polish and plan.contextual and rejections:
                 orig_by_id = {s.id: s for s in valid}
                 retry_sources = [
-                    orig_by_id[s.id] for s in rewritten
-                    if s.id in rejections and s.id in orig_by_id
+                    s for s in orig_by_id.values()
+                    if s.id in rejections and not s.action_evidence
                     and rejections[s.id].startswith(retryable_prefixes)
                 ]
                 if retry_sources:
                     retry_words = polish_story(
                         client, content_language, brief, retry_sources,
                         feedback={s.id: rejections[s.id] for s in retry_sources},
+                        profile_hint=profile_hint, max_chars=line_caps,
                     )
                     retry_candidates = []
                     for original in retry_sources:
