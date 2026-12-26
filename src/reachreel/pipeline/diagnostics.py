@@ -627,9 +627,10 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
         names = [m.get("name", "") for m in data.get("models", [])]
         add("ollama", t("doctor.ollama"), endpoint)
         for model in (settings.vision_model, settings.llm_model):
-            present = any(
-                name == model or name.startswith(model.split(":")[0] + ":") for name in names
-            )
+            if ":" in model:
+                present = any(name == model for name in names)
+            else:
+                present = any(name in {model, f"{model}:latest"} for name in names)
             add(
                 f"model.{model}",
                 t("doctor.model", name=model),

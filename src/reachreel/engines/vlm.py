@@ -294,8 +294,16 @@ class OllamaClient:
             try:
                 with urllib.request.urlopen(request, timeout=self.timeout) as response:
                     data = json.loads(response.read().decode("utf-8", errors="replace"))
-                choice = data["choices"][0]
-                content = (choice["message"].get("content") or "").strip()
+                if not isinstance(data, dict):
+                    raise TypeError(f"Malformed Ollama response: expected JSON object, got {type(data).__name__}")
+                choices = data.get("choices")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ValueError("Malformed Ollama response: missing or empty 'choices'")
+                choice = choices[0]
+                message = choice.get("message")
+                if not isinstance(message, dict):
+                    raise TypeError("Malformed Ollama response: missing 'message' object")
+                content = (message.get("content") or "").strip()
                 reason = choice.get("finish_reason")
                 if reason in ("stop", "length", "tool_calls", "content_filter", "function_call"):
                     self.last_finish_reason = reason
@@ -309,7 +317,7 @@ class OllamaClient:
                 if exc.code in {400, 422}:
                     break
             except (urllib.error.URLError, HTTPException, ConnectionError, TimeoutError,
-                    gaierror, KeyError, ValueError) as exc:
+                    gaierror, KeyError, IndexError, TypeError, ValueError) as exc:
                 last_error = exc
             if attempt < retries:
                 wait = min(2 ** attempt, 15)
@@ -3624,6 +3632,17 @@ def analyze_travel_arc(
         scene_windows=windows,
     )
     content = _encode_labeled_frames_content(labeled_frames, max_width)
+    encoded_images = sum(1 for item in content if item.get("type") == "image_url")
+    if encoded_images == 0:
+        return None, None
+    encoded_scene_ids = {
+        int(match.group(1))
+        for item in content
+        if item.get("type") == "text"
+        and (match := re.match(r"^\[scene_id=(\d+),", str(item.get("text") or "")))
+    }
+    if any(scene.id not in encoded_scene_ids for scene in scenes):
+        return None, None
     content.append({"type": "text", "text": prompt})
     raw = client.chat(
         [{"role": "user", "content": content}],
@@ -3733,6 +3752,25 @@ def analyze_scene_travel(
         context=context_block,
     )
     content = _encode_frames_content(scene.frames, max_width)
+    if not content:
+        return {
+            "summary": text(content_language, "vlm.no_frames", id=scene.id, start=scene.start, end=scene.end),
+            "place": text(content_language, "vlm.unknown"),
+            "details": [],
+            "mood": "",
+            "narration_hint": "",
+            "subjects": [],
+            "actions": [],
+            "timed_actions": [],
+            "frame_facts": [],
+            "entities": [],
+            "entity_event_candidates": [],
+            "quality": {
+                "code": "vlm.no_frames",
+                "params": {"scene": scene.id},
+                "severity": "warning",
+            },
+        }
     content.append({"type": "text", "text": prompt})
     raw = client.chat(
         [{"role": "user", "content": content}],
@@ -4652,6 +4690,19 @@ def analyze_scenes(
     results: list[dict[str, Any]] = [{} for _ in scenes]
     pending: list[tuple[int, str | None]] = []
     keys = [_scene_key(scene) for scene in scenes]
+    travel_arc_key: str | None = None
+    if is_travel and continuous_take and 2 <= len(scenes) <= _MAX_TRAVEL_ARC_SCENES and all(keys):
+        travel_arc_key = "travel-arc-v1:" + sha1_text(
+            json.dumps(
+                {
+                    "keys": keys,
+                    "analysis_mode": analysis_mode,
+                    "audio_context": audio_context,
+                },
+                sort_keys=True,
+                ensure_ascii=False,
+            )
+        )
     for index, (scene, key) in enumerate(zip(scenes, keys, strict=True)):
         if key is not None and (cached := scene_cache.get(key) or shared_cache.get(key)):
             scene_cache[key] = cached
@@ -4659,6 +4710,14 @@ def analyze_scenes(
             _apply(scene, cached)
         else:
             pending.append((index, key))
+
+    if travel_arc_key is not None and not pending:
+        cached_arc = scene_cache.get(travel_arc_key) or shared_cache.get(travel_arc_key)
+        if isinstance(cached_arc, dict) and cached_arc:
+            scene_cache[travel_arc_key] = cached_arc
+            if travel_arc_out is not None:
+                travel_arc_out.clear()
+                travel_arc_out.update(cached_arc)
 
     label = t("progress.scenes")
     total = len(scenes)
@@ -4693,6 +4752,8 @@ def analyze_scenes(
                 if key is not None:
                     scene_cache[key] = res
                 _apply(scene, res)
+            if travel_arc_key is not None:
+                scene_cache[travel_arc_key] = arc
             if travel_arc_out is not None:
                 travel_arc_out.clear()
                 travel_arc_out.update(arc)

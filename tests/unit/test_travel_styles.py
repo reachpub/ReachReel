@@ -198,7 +198,11 @@ class TravelVlmBranchTest(unittest.TestCase):
             '"details":["灰白雾气包裹桥塔","车流缓慢前行"],"mood":"朦胧安静",'
             '"narration_hint":"适合留白听环境声"}'
         )
-        result = analyze_scene_travel(client, scene, content_language="zh")  # type: ignore[arg-type]
+        from unittest.mock import patch
+
+        fake_encoded = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
+        with patch("reachreel.engines.vlm._encode_frames_content", return_value=fake_encoded):
+            result = analyze_scene_travel(client, scene, content_language="zh")  # type: ignore[arg-type]
         self.assertEqual(client.calls, 1)
         self.assertEqual(result["summary"], "雾里的金门大桥")
         self.assertEqual(result["place"], "金门大桥")
@@ -218,8 +222,10 @@ class TravelVlmBranchTest(unittest.TestCase):
             '{"summary":"街角阳光","place":"老街","subjects":["电车"],'
             '"details":["逆光"],"mood":"轻松","narration_hint":"看光线"}'
         )
+        fake_encoded = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
         with (
             patch("reachreel.engines.vlm.OllamaClient", return_value=fake_client),
+            patch("reachreel.engines.vlm._encode_frames_content", return_value=fake_encoded),
             patch("reachreel.engines.vlm._review_placement_boundary") as mock_review,
         ):
             flags = analyze_scenes(
