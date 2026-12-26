@@ -260,12 +260,14 @@ class ProfileScriptTests(unittest.TestCase):
                 b'{"message":{"content":"ok"},"choices":[{"message":{"content":"ok"}}]}'
             )
             client = OllamaClient("http://localhost:11434", "qwen3:30b-instruct", direct_answer=True)
-            for size, compact in [(50, True), (18000, False)]:
+            seen = set()
+            for size in (50, 18000):
                 client.chat([{"role": "user", "content": "x" * size}])
                 body = json.loads(send.call_args.args[0].data)
-                self.assertEqual(body.get("options", {}).get("num_ctx"), 16384 if compact else None)
+                seen.add(body.get("options", {}).get("num_ctx"))
                 self.assertEqual(len(body["messages"][0]["content"]), size)
                 self.assertNotIn("think", body)
+            self.assertEqual(seen, {client._num_ctx})
 
     def test_native_text_request_uses_configured_ollama_model_without_thinking(self) -> None:
         from reachreel.engines.vlm import OllamaClient

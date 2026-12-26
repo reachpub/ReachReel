@@ -5,6 +5,7 @@ import base64
 import json
 import logging
 import math
+import os
 import re
 import time
 import urllib.error
@@ -248,12 +249,30 @@ class OllamaEndpointError(OllamaError):
     """The configured Ollama endpoint or model cannot be reached or used."""
 
 
+def _default_num_ctx() -> int:
+    """Choose one constant Ollama context size by system RAM to prevent llama-server reloads."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            memory_gb = round(pages * page_size / (1024 ** 3))
+            if memory_gb >= 48:
+                return 32768
+            if memory_gb >= 24:
+                return 16384
+            return 8192
+    except (AttributeError, OSError, ValueError):
+        pass
+    return 16384
+
+
 class OllamaClient:
     def __init__(self, base_url: str, model: str, timeout: float = 300.0, *, direct_answer: bool = False) -> None:
         # A thinking model can exhaust a short writing budget before emitting any answer.
         self._local_writer = direct_answer and urllib.parse.urlsplit(base_url).hostname in {
             "127.0.0.1", "localhost", "::1",
         }
+        self._num_ctx = _default_num_ctx()
         self.base_url = base_url.rstrip("/")
         self.model = model
         self.timeout = timeout
@@ -334,19 +353,15 @@ class OllamaClient:
             if ok and image_count:
                 vision_native = True
                 vision_messages = converted
-        # Avoid reserving the full 262K context for a short local writing request.
-        # Count UTF-8 bytes conservatively and leave room for the template and reply.
-        compact = (text_only and family in {"qwen3", "qwen3.5"}
-                   and len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + max_tokens + 1024 <= 16384)
-        native = (text_only and (direct or compact)) or vision_native
+        # Always use one constant num_ctx per local Ollama model session so
+        # llama-server never kills and reloads weights mid-run when prompt size
+        # or image count changes.
+        use_fixed_ctx = is_local and family in {"qwen3-vl", "qwen3", "qwen3.5"}
+        native = (text_only and (direct or use_fixed_ctx)) or vision_native
         if native:
             options = {"temperature": temperature, "num_predict": max_tokens}
-            if vision_native:
-                # Keep one constant num_ctx across 1-image and 7-image VLM calls so
-                # Ollama never unloads and restarts llama-server between requests.
-                options["num_ctx"] = 32768
-            elif compact:
-                options["num_ctx"] = 16384
+            if use_fixed_ctx:
+                options["num_ctx"] = self._num_ctx
             payload = {
                 "model": self.model,
                 "messages": vision_messages if vision_native and vision_messages is not None else messages,
