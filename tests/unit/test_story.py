@@ -25,13 +25,14 @@ class StoryTest(unittest.TestCase):
     def test_directed_timeline_is_bounded_and_uses_local_citations(self):
         self.client.chat.side_effect = [
             '{"count":4,"direction":"Show a change","avoid":"names"}',
+            '{}',
             json.dumps({str(i): {"pick": f"{(i - 1) * 3 + 1}:1", "spoken": ""} for i in range(1, 5)}),
             '{}',
         ]
         result = self.generate()
         self.assertEqual([s.scene_ids for s in result], [[1], [4], [7], [10]])
         self.assertEqual([s.id for s in result], [1, 2, 3, 4])
-        payload = json.loads(self.client.chat.call_args_list[1].args[0][1]["content"])
+        payload = json.loads(self.client.chat.call_args_list[2].args[0][1]["content"])
         self.assertEqual(payload["direction"], "Show a change")
         self.assertEqual(payload["avoid"], "names")
         self.assertNotIn("10:1", payload["windows"]["1"])
@@ -39,6 +40,7 @@ class StoryTest(unittest.TestCase):
     def test_bad_window_retries_and_unsupported_rewrite_keeps_only_its_source(self):
         self.client.chat.side_effect = [
             '{"count":3,"direction":"","avoid":""}',
+            '{}',
             json.dumps({str(i): {"pick": "1:1", "spoken": ""} for i in range(1, 4)}),
             json.dumps({"1": {"pick": "1:1", "spoken": "Unverified claim."},
                         "2": {"pick": "skip", "spoken": "Ignored."},
@@ -47,7 +49,7 @@ class StoryTest(unittest.TestCase):
         with patch("reachreel.generation.script._grounded_segments", side_effect=lambda _, rows, *a, **k: rows[-1:]):
             result = self.generate()
         self.assertEqual([s.text for s in result], ["Observation 1.", "Last observation."])
-        self.assertEqual(self.client.chat.call_count, 3)
+        self.assertEqual(self.client.chat.call_count, 4)
 
     def test_silence_is_not_a_recovery_failure(self):
         self.client.chat.return_value = '{"count":0,"direction":"","avoid":""}'
@@ -60,7 +62,7 @@ class StoryTest(unittest.TestCase):
                             {s.id: s for s in self.scenes}, language="en", brief="", focus="", style="",
                             duration=144, budget=260, suggested=4)
         self.assertIsNone(result)
-        self.assertEqual(self.client.chat.call_count, 2)
+        self.assertEqual(self.client.chat.call_count, 3)
 
     def test_uneven_scene_windows_do_not_reuse_scenes(self):
         self.scenes[-1].end = 400
@@ -79,6 +81,8 @@ class StoryTest(unittest.TestCase):
                 return '{}'
             if "windows" not in data:
                 return '{"count":12,"direction":"","avoid":""}'
+            if "previous" not in data:
+                return '{}'
             self.assertLessEqual(len(data["windows"]), 6)
             return json.dumps({key: {"pick": next(iter(values)), "spoken": ""}
                                for key, values in data["windows"].items()})
@@ -86,14 +90,14 @@ class StoryTest(unittest.TestCase):
         result = self.generate("Use twelve passages")
         self.assertEqual(len(result), 12)
         self.assertEqual(result[-1].scene_ids, [12])
-        payload = json.loads(self.client.chat.call_args_list[2].args[0][1]["content"])
+        payload = json.loads(self.client.chat.call_args_list[3].args[0][1]["content"])
         self.assertEqual(payload["previous"], ["Observation 4.", "Observation 5.", "Observation 6."])
 
     def test_closing_reservation_and_repeated_retry(self):
         catalog = {str(i): NarrationSegment(i, [i], "The finishing flag.") for i in (1, 2, 3)}
         catalog["extra"] = NarrationSegment(2, [2], "The runner turns.")
         reply = json.dumps({str(i): {"pick": key, "spoken": ""} for i, key in enumerate(["1", "extra", "3"], 1)})
-        self.client.chat.side_effect = ['{"count":3,"direction":"","avoid":"","closing":"flag"}', reply, reply]
+        self.client.chat.side_effect = ['{"count":3,"direction":"","avoid":"","closing":"flag"}', '{}', reply, reply]
         result = plan_story(self.client, catalog, {s.id: s for s in self.scenes}, language="en",
                             brief="End with the flag", focus="", style="", duration=144, budget=260, suggested=3)
         self.assertEqual([line.evidence_id for line in result], ["extra", "3"])
@@ -105,7 +109,7 @@ class StoryTest(unittest.TestCase):
         catalog = {str(i): NarrationSegment(i, [i], f"Object {i}.") for i in (1, 2, 3)}
         catalog["topic"] = NarrationSegment(2, [2], "A pendulum swings.")
         reply = json.dumps({str(i): {"pick": key, "spoken": ""} for i, key in enumerate(["1", "topic", "3"], 1)})
-        self.client.chat.side_effect = ['{"count":3,"direction":"","avoid":"","subject":"pendulum"}', reply]
+        self.client.chat.side_effect = ['{"count":3,"direction":"","avoid":"","subject":"pendulum"}', '{}', reply]
         result = plan_story(self.client, catalog, {s.id: s for s in self.scenes}, language="en",
                             brief="Explain the pendulum", focus="", style="", duration=144, budget=260, suggested=3)
         self.assertEqual(len(result), 3)
@@ -297,3 +301,60 @@ class StoryTest(unittest.TestCase):
         self.client.chat.side_effect = ['{"1":true}', '[]', '[{"id":1,"supported":true}]']
         self.assertEqual(self.review(source, spoken)[0].text, spoken)
         self.assertEqual(self.client.chat.call_count, 3)
+
+    def test_short_clip_runs_story_filter_and_outline(self):
+        short_scenes = [
+            Scene(1, 0.0, 8.0, summary="No visible apparatus."),
+            Scene(2, 8.0, 16.0, summary="A tall plume erupts from the geyser vent."),
+            Scene(3, 16.0, 24.0, summary="Visitors walk along the wooden boardwalk."),
+        ]
+        catalog = {
+            "1:n": NarrationSegment(1, [1], "No visible apparatus."),
+            "1:a": NarrationSegment(1, [1], "Clear water pools across the mineral terrace."),
+            "2:a": NarrationSegment(2, [2], "A tall plume erupts from the geyser vent."),
+            "3:a": NarrationSegment(3, [3], "Visitors walk along the wooden boardwalk."),
+        }
+        self.client.chat.side_effect = [
+            (
+                '{"1":{"anchor":"1:a","purpose":"Open"},"2":{"anchor":"2:a","purpose":"Peak"},'
+                '"3":{"anchor":"3:a","purpose":"Close"}}'
+            ),
+            (
+                '{"1":{"pick":"1:a","spoken":"Clear water gathers on the terrace."},'
+                '"2":{"pick":"2:a","spoken":"Then a tall plume erupts from the vent."},'
+                '"3":{"pick":"3:a","spoken":"Visitors watch from the wooden boardwalk."}}'
+            ),
+        ]
+        result = plan_story(
+            self.client, catalog, {s.id: s for s in short_scenes},
+            language="en", brief="", focus="", style="", duration=24.0, budget=180, suggested=3,
+        )
+        self.assertEqual([item.evidence_id for item in result], ["1:a", "2:a", "3:a"])
+        draft_payload = json.loads(self.client.chat.call_args_list[1].args[0][1]["content"])
+        self.assertNotIn("1:n", draft_payload["windows"]["1"])
+        self.assertIn("outline", draft_payload)
+
+    def test_two_segment_clip_polishes_when_one_line_is_copied(self):
+        short_scenes = [
+            Scene(1, 0.0, 8.0, summary="Geyser steam rises above the basin."),
+            Scene(2, 8.0, 16.0, summary="Visitors walk along the wooden boardwalk."),
+            Scene(3, 16.0, 24.0, summary="Clear water pools around the rim."),
+        ]
+        self.client.chat.side_effect = [
+            '{"count":2,"direction":"","avoid":""}',
+            (
+                '{"1":{"pick":"1:1","spoken":"Steam rises above the basin."},'
+                '"2":{"pick":"2:1","spoken":""}}'
+            ),
+            '{"1":"Steam rises above the basin.","2":"Ahead, visitors stroll along the wooden boardwalk."}',
+            '{"1":true,"2":true}',
+            '[{"id":1,"supported":true},{"id":2,"supported":true}]',
+        ]
+        result = generate_script(
+            short_scenes, duration=24.0, client=self.client, style="", brief="Short travel clip.",
+            profile=self.profile, content_language="en", cps=14,
+        )
+        self.assertEqual(
+            [s.text for s in result],
+            ["Steam rises above the basin.", "Ahead, visitors stroll along the wooden boardwalk."],
+        )

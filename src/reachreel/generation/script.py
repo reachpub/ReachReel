@@ -1817,7 +1817,7 @@ def generate_script(
             if oral_polish and plan.contextual and len(editable) >= 2:
                 copied = sum(not story[s.id - 1].spoken or
                              _clean_text(story[s.id - 1].spoken, content_language) == s.text for s in editable)
-                if copied >= 2:
+                if copied >= 2 or (len(editable) == 2 and copied >= 1):
                     alternate = polish_story(client, content_language, brief, editable)
                     LOG.info("Requested whole-story wording for %d copied observations", copied)
             rewritten = []

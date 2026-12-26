@@ -1653,7 +1653,7 @@ class UnitTests(unittest.TestCase):
         ]
         draft = '[{"scene_ids":[4],"text":"A bird lands."}]'
         selections = '[{"scene_id":4,"fact":2,"text":"Fake"},{"scene_id":8,"fact":1},{"scene_id":8,"fact":2}]'
-        with patch.object(OllamaClient, "chat", side_effect=[draft, '[]', selections]):
+        with patch.object(OllamaClient, "chat", side_effect=[draft, '[]', '[]', selections]):
             segments = generate_script(
                 scenes, duration=16, client=OllamaClient("http://localhost", "fake"),
                 style="Plain", cps=10, content_language="en",

@@ -780,6 +780,48 @@ class StudioServerTest(unittest.TestCase):
             if proc.stdout is not None:
                 proc.stdout.close()
 
+    def test_stale_timeline_is_ignored_when_tts_is_pending(self) -> None:
+        # Simulate a rewritten script whose segment #1 moved back to scene 1 (0.0s)
+        # while the stale timeline.json still has segment #1 at 12.2s with old audio.
+        atomic_write_json(
+            self.workdir / "timeline.json",
+            {
+                "segments": [
+                    {
+                        "id": 1,
+                        "scene_ids": [2],
+                        "text": "Old single segment.",
+                        "audio_path": str(self.workdir / "imports" / "seg_001.wav"),
+                        "duration": 2.4,
+                        "start": 12.2,
+                        "end": 14.6,
+                    }
+                ]
+            },
+        )
+        atomic_write_json(
+            self.workdir / "script.json",
+            {
+                "content_language": "en",
+                "segments": [
+                    {"id": 1, "scene_ids": [1], "text": "Fresh opening line."},
+                    {"id": 2, "scene_ids": [2], "text": "Fresh second line."},
+                ],
+            },
+        )
+
+        code, _, raw = self._req("GET", "/api/jobs/demo_job", token=self.token)
+        self.assertEqual(code, 200)
+        detail = json.loads(raw.decode("utf-8"))
+        self.assertIn("tts", detail["status"]["pending_stages"])
+        segs = detail["segments"]
+        self.assertEqual(len(segs), 2)
+        self.assertEqual(segs[0]["start"], 0.0)
+        self.assertEqual(segs[0]["duration"], 0.0)
+        self.assertIsNone(segs[0]["audio_url"])
+        self.assertEqual(segs[1]["start"], 10.0)
+        self.assertIsNone(segs[1]["audio_url"])
+
 
 if __name__ == "__main__":
     unittest.main()

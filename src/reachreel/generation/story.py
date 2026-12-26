@@ -68,7 +68,9 @@ def _repeats_adjacent(left: str, right: str) -> bool:
     if min(len(left), len(right)) < 18 or re.findall(r"\d+", left) != re.findall(r"\d+", right):
         return False
     matcher = SequenceMatcher(None, left, right)
-    return matcher.ratio() >= 0.38 and matcher.find_longest_match().size >= 4
+    if re.search(r"[\u3400-\u9fff]", left + right):
+        return matcher.ratio() >= 0.38 and matcher.find_longest_match().size >= 4
+    return matcher.ratio() >= 0.55 and matcher.find_longest_match().size >= 10
 
 
 def _object(properties: dict) -> dict:
@@ -173,15 +175,14 @@ def plan_story(
         except (OllamaError, ValueError, RecursionError):
             return None
     groups = _groups(catalog, scenes, count)
-    if duration >= 60:
-        noise, identity_request, roles = map(re.compile, load_prompt(language, "story_filter").splitlines())
-        avoid_roles = identity_request.search(context.get("avoid", ""))
-        for i, group in enumerate(groups):
-            # Filter before topic matching so a negated mention cannot win the opening.
-            allowed = {k: v for k, v in group.items() if not (avoid_roles and roles.search(v))}
-            preferred = {k: v for k, v in allowed.items() if not noise.search(v)}
-            substantive = {k: v for k, v in (preferred or allowed).items() if len(v.strip()) >= 10}
-            groups[i] = substantive or preferred or allowed
+    noise, identity_request, roles = map(re.compile, load_prompt(language, "story_filter").splitlines())
+    avoid_roles = identity_request.search(context.get("avoid", ""))
+    for i, group in enumerate(groups):
+        # Filter before topic matching so a negated mention cannot win the opening.
+        allowed = {k: v for k, v in group.items() if not (avoid_roles and roles.search(v))}
+        preferred = {k: v for k, v in allowed.items() if not noise.search(v)}
+        substantive = {k: v for k, v in (preferred or allowed).items() if len(v.strip()) >= 10}
+        groups[i] = substantive or preferred or allowed
     for index, key in ((0, "opening"), (-1, "closing")):
         if key in context and count > 1:
             matches = {k: v for k, v in groups[index].items() if context[key] in v.casefold()}
@@ -198,7 +199,7 @@ def plan_story(
             if topical and (not i or any(not any(_similar(v, prior) for prior in groups[i - 1].values())
                                          for v in topical.values())):
                 groups[i] = topical
-    if duration >= 180 and count >= 3:
+    if count >= 3:
         outline = _outline(client, language, {**context, "count": count}, groups)
         if outline:
             context["outline"] = outline

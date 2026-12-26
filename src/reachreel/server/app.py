@@ -337,43 +337,6 @@ class StudioState:
         if not qa_status or qa_status["stale"] or qa_report_summary(qa_data) != qa_status["summary"]:
             qa_data = None
 
-        # Merge script segments with latest timeline placement so UI shows both editable fields & timing.
-        script_segs = _load_segments(script_data)
-        tl_by_id = {seg.id: seg for seg in _load_segments(timeline_data)}
-        merged_segments: list[dict[str, Any]] = []
-        for seg in script_segs:
-            tl = tl_by_id.get(seg.id)
-            item = {
-                "id": seg.id,
-                "scene_ids": list(seg.scene_ids),
-                "text": seg.text,
-                "voice": seg.voice,
-                "instruct": seg.instruct,
-                "speed": seg.speed,
-                "start_override": seg.start_override,
-                "gain_db": seg.gain_db,
-                "audio_override": seg.audio_override,
-                "enabled": seg.enabled,
-                "start": tl.start if tl is not None else seg.start,
-                "end": tl.end if tl is not None else seg.end,
-                "duration": tl.duration if tl is not None else seg.duration,
-                "tts_speed": tl.tts_speed if tl is not None else seg.tts_speed,
-                "audio_url": None,
-            }
-            audio_raw = (tl.audio_path if tl is not None and tl.audio_path else seg.audio_path) or ""
-            if not audio_raw and seg.audio_override:
-                audio_raw = seg.audio_override
-            if audio_raw:
-                audio_path = Path(audio_raw)
-                if not audio_path.is_absolute():
-                    audio_path = (workdir / audio_path).resolve()
-                else:
-                    audio_path = audio_path.resolve()
-                if audio_path.is_file() and audio_path.is_relative_to(workdir.resolve()):
-                    rel = audio_path.relative_to(workdir.resolve()).as_posix()
-                    item["audio_url"] = _job_url(job_id, f"preview/{rel}")
-            merged_segments.append(item)
-
         cuts_obj = None
         try:
             cuts_obj = load_cuts(workdir / "cuts.json")
@@ -414,6 +377,60 @@ class StudioState:
                     scenes_out.append(entry)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
+
+        # Merge script segments with latest timeline placement unless TTS is stale relative to script.json.
+        script_segs = _load_segments(script_data)
+        pending_stages = status.get("pending_stages") or []
+        tl_by_id = {} if "tts" in pending_stages else {seg.id: seg for seg in _load_segments(timeline_data)}
+        scene_starts = {entry["id"]: entry["start"] for entry in scenes_out}
+        merged_segments: list[dict[str, Any]] = []
+        for seg in script_segs:
+            tl = tl_by_id.get(seg.id)
+            if tl is not None:
+                start = tl.start
+                end = tl.end
+                duration = tl.duration
+                tts_speed = tl.tts_speed
+            else:
+                start = seg.start
+                if start == 0.0:
+                    if seg.start_override is not None:
+                        start = seg.start_override
+                    elif seg.scene_ids and seg.scene_ids[0] in scene_starts:
+                        start = scene_starts[seg.scene_ids[0]]
+                end = seg.end
+                duration = seg.duration
+                tts_speed = seg.tts_speed
+            item = {
+                "id": seg.id,
+                "scene_ids": list(seg.scene_ids),
+                "text": seg.text,
+                "voice": seg.voice,
+                "instruct": seg.instruct,
+                "speed": seg.speed,
+                "start_override": seg.start_override,
+                "gain_db": seg.gain_db,
+                "audio_override": seg.audio_override,
+                "enabled": seg.enabled,
+                "start": start,
+                "end": end,
+                "duration": duration,
+                "tts_speed": tts_speed,
+                "audio_url": None,
+            }
+            audio_raw = (tl.audio_path if tl is not None and tl.audio_path else seg.audio_path) or ""
+            if not audio_raw and seg.audio_override:
+                audio_raw = seg.audio_override
+            if audio_raw:
+                audio_path = Path(audio_raw)
+                if not audio_path.is_absolute():
+                    audio_path = (workdir / audio_path).resolve()
+                else:
+                    audio_path = audio_path.resolve()
+                if audio_path.is_file() and audio_path.is_relative_to(workdir.resolve()):
+                    rel = audio_path.relative_to(workdir.resolve()).as_posix()
+                    item["audio_url"] = _job_url(job_id, f"preview/{rel}")
+            merged_segments.append(item)
 
         cues = [asdict(cue) for cue in read_srt(workdir / "subtitles.srt")]
 
