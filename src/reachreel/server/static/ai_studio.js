@@ -680,6 +680,11 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return { scroll, footer };
   }
 
+  const videoLabel = (item) => {
+    const raw = item?.video?.name || item?.video?.path || "";
+    return raw ? String(raw).split("/").pop() : item?.id || "";
+  };
+
   function renderProjectsLeft() {
     const scroll = el("div", "ai-left-scroll");
     scroll.append(el("h3", "ai-section-title", L("最近项目", "Recent projects")));
@@ -688,7 +693,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     for (const card of jobsCache) {
       const row = el("div", "ai-project-item");
       const info = el("div");
-      info.append(el("strong", "", card.video?.name || card.id));
+      info.append(el("strong", "", videoLabel(card)));
       info.append(el("p", "ai-muted", card.complete ? L("已完成", "Done") : L("待继续", "In progress")));
       row.append(info);
       row.onclick = async () => {
@@ -1267,8 +1272,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       return right;
     }
 
-    const toggles = el("div", "ai-intents");
     if (job) {
+      const toggles = el("div", "ai-intents");
       const srcBtn = el("button", "", L("原片预览", "Source"));
       srcBtn.type = "button";
       const finalActive = previewMode === "final" || (previewMode === "auto" && job.has_final && !(job.status?.pending_stages || []).length);
@@ -1280,9 +1285,11 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       finBtn.setAttribute("aria-pressed", String(finalActive));
       finBtn.onclick = () => { previewMode = "final"; render(); };
       toggles.append(srcBtn, finBtn);
+      head.append(toggles);
+      head.append(el("span", "ai-muted", videoLabel(job)));
+    } else {
+      head.append(el("span", "ai-muted", L("画面预览", "Preview")));
     }
-    head.append(toggles);
-    if (job?.video?.name) head.append(el("span", "ai-muted", job.video.name));
     right.append(head);
 
     if (phase === "analyze" && state.stage === "vlm" && job?.analysis_frames?.length) {
