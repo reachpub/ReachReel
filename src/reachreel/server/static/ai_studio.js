@@ -95,6 +95,37 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   let catPreviewIdx = -1;
   let catPollTimer = null;
 
+  let cachedVideo = null;
+  let cachedVideoUrl = "";
+  let cachedImg = null;
+  let cachedImgUrl = "";
+
+  function reuseImg(src) {
+    if (cachedImg && cachedImgUrl === src) return cachedImg;
+    const img = document.createElement("img");
+    img.src = src;
+    img.alt = "";
+    cachedImg = img;
+    cachedImgUrl = src;
+    return img;
+  }
+
+  function reuseVideo(src, id = "") {
+    if (cachedVideo && cachedVideoUrl === src) {
+      if (id) cachedVideo.id = id;
+      return cachedVideo;
+    }
+    const video = document.createElement("video");
+    if (id) video.id = id;
+    video.controls = true;
+    video.playsInline = true;
+    video.preload = "metadata";
+    video.src = src;
+    cachedVideo = video;
+    cachedVideoUrl = src;
+    return video;
+  }
+
   function el(tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -1542,10 +1573,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
       if (detail && activeItem?.status === "running" && detail.analysis_frames?.length) {
         const frame = detail.analysis_frames.at(-1);
-        const img = document.createElement("img");
-        img.src = authedUrl(frame.url);
-        img.alt = "";
-        stage.append(img);
+        stage.append(reuseImg(authedUrl(frame.url)));
         stage.append(
           el(
             "div",
@@ -1554,12 +1582,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
           ),
         );
       } else if (detail && (detail.has_final && detail.final_url || detail.source_url)) {
-        const video = document.createElement("video");
-        video.controls = true;
-        video.playsInline = true;
-        video.preload = "metadata";
-        video.src = authedUrl(detail.has_final && detail.final_url ? detail.final_url : detail.source_url);
-        stage.append(video);
+        const src = authedUrl(detail.has_final && detail.final_url ? detail.final_url : detail.source_url);
+        stage.append(reuseVideo(src));
       } else {
         stage.append(
           el(
@@ -1617,10 +1641,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
     if (phase === "analyze" && state.stage === "vlm" && job?.analysis_frames?.length) {
       const activeFrame = job.analysis_frames.find((f) => f.id === state.focusScene) || job.analysis_frames.at(-1);
-      const img = el("img");
-      img.src = authedUrl(activeFrame.url);
-      img.alt = "";
-      stage.append(img);
+      stage.append(reuseImg(authedUrl(activeFrame.url)));
       stage.append(
         el(
           "div",
@@ -1631,12 +1652,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     } else if (job) {
       const src = effectivePreviewUrl(job);
       if (src) {
-        const video = document.createElement("video");
-        video.id = "ai-video";
-        video.controls = true;
-        video.playsInline = true;
-        video.preload = "metadata";
-        video.src = src;
+        const video = reuseVideo(src, "ai-video");
         const caption = el("div", "ai-preview-caption");
         caption.hidden = true;
         video.ontimeupdate = () => {
