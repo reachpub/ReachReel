@@ -28,8 +28,12 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   let chatProposal = null;
   let lastJobKey = "";
 
+  const VIDEO_EXTS = /\.(mp4|mov|m4v|mkv|webm|avi|mpg|mpeg)$/i;
+  const filterVideoFiles = (list) =>
+    Array.from(list || []).filter((f) => f && (f.type?.startsWith("video/") || VIDEO_EXTS.test(f.name || "")));
+
   // Batch state
-  let batchFiles = [];
+  let batchFiles = []; // { file, checked }
   let batchBrief = "";
   let batchReview = false; // Batch defaults to full-auto; user can switch to "review first"
   let batchItems = []; // { id, name, status, stage, complete, has_final, error }
@@ -37,7 +41,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   let batchPollTimer = null;
 
   // Analyze-only (Catalog) state
-  let catFiles = [];
+  let catFiles = []; // { file, checked }
   let catName = "";
   let catBasic = false;
   let catCollections = [];
@@ -157,7 +161,9 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       segDrafts.clear();
       chatProposal = null;
       statusMsg = "";
-      await loadJob(data.id);
+      const jobId = data.job_id || data.id;
+      if (!jobId) throw new Error(L("未获取到任务 ID", "Missing job ID in response"));
+      await loadJob(jobId);
     } catch (err) {
       statusMsg = err.message || String(err);
       statusTone = "error";
@@ -370,20 +376,23 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         batchPollTimer = setTimeout(refreshBatchQueue, 2500);
       }
     } catch {
-      // keep existing display
+      if (intent === "batch" && isActive()) {
+        batchPollTimer = setTimeout(refreshBatchQueue, 4000);
+      }
     }
   }
 
   async function startBatch() {
-    if (!batchFiles.length || busy) return;
+    const selected = batchFiles.filter((x) => x.checked).map((x) => x.file);
+    if (!selected.length || busy) return;
     busy = true;
-    statusMsg = L(`正在上传 ${batchFiles.length} 条视频…`, `Uploading ${batchFiles.length} videos…`);
+    statusMsg = L(`正在上传 ${selected.length} 条视频…`, `Uploading ${selected.length} videos…`);
     statusTone = "";
     const batchId = randomHex32();
     const created = [];
     render();
     try {
-      for (const file of batchFiles) {
+      for (const file of selected) {
         const query = new URLSearchParams({
           filename: file.name,
           batch: batchId,
@@ -394,10 +403,11 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         if (batchBrief.trim()) headers["X-ReachReel-Brief"] = encodeURIComponent(batchBrief.trim());
         const resp = await fetch("/api/jobs?" + query, { method: "POST", headers, body: file });
         const data = await resp.json().catch(() => ({}));
-        if (!resp.ok || data.error) {
+        const jobId = data.job_id || data.id || "";
+        if (!resp.ok || data.error || !jobId) {
           created.push({ id: "", name: file.name, status: "failed", stage: "", error: data.message || resp.statusText });
         } else {
-          created.push({ id: data.id, name: file.name, status: "queued", stage: "", error: "" });
+          created.push({ id: jobId, name: file.name, status: "queued", stage: "", error: "" });
         }
       }
       batchItems = created;
@@ -474,9 +484,10 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   }
 
   async function startCatalogScan() {
-    if (!catFiles.length || busy) return;
+    const selected = catFiles.filter((x) => x.checked).map((x) => x.file);
+    if (!selected.length || busy) return;
     busy = true;
-    statusMsg = L(`正在上传 ${catFiles.length} 个视频并创建分析任务…`, `Uploading ${catFiles.length} videos for analysis…`);
+    statusMsg = L(`正在上传 ${selected.length} 个视频并创建分析任务…`, `Uploading ${selected.length} videos for analysis…`);
     statusTone = "";
     catItems = [];
     catSelected.clear();
@@ -486,8 +497,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       const label = catName.trim() || L(`分析任务 ${new Date().toLocaleTimeString()}`, `Analysis ${new Date().toLocaleTimeString()}`);
       const created = await api("/api/catalogs", { method: "POST", body: { name: label } });
       catKey = created.id;
-      for (let i = 0; i < catFiles.length; i++) {
-        const file = catFiles[i];
+      for (let i = 0; i < selected.length; i++) {
+        const file = selected[i];
         const query = new URLSearchParams({ filename: file.name, folder: String(i + 1) });
         const headers = { "X-ReachReel-Token": state.token || "" };
         if (file.type) headers["Content-Type"] = file.type;
@@ -1022,32 +1033,78 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return { scroll, footer };
   }
 
+  function renderPickerChecklist(entries, onChange) {
+    const card = el("div", "ai-card");
+    const head = el("div", "ai-row");
+    head.style.justifyContent = "space-between";
+    const checkedCount = entries.filter((x) => x.checked).length;
+    head.append(el("strong", "", L(`已勾选 ${checkedCount} / ${entries.length} 个视频`, `${checkedCount} / ${entries.length} videos selected`)));
+    const tools = el("div", "ai-row");
+    const allBtn = el("button", "btn compact", L("全选", "All"));
+    allBtn.type = "button";
+    allBtn.onclick = () => { entries.forEach((x) => { x.checked = true; }); onChange(); };
+    const noneBtn = el("button", "btn compact", L("全不选", "None"));
+    noneBtn.type = "button";
+    noneBtn.onclick = () => { entries.forEach((x) => { x.checked = false; }); onChange(); };
+    tools.append(allBtn, noneBtn);
+    head.append(tools);
+    card.append(head);
+
+    const list = el("div", "ai-project-list");
+    list.style.marginTop = "8px";
+    list.style.maxHeight = "180px";
+    list.style.overflowY = "auto";
+    for (const entry of entries) {
+      const row = document.createElement("label");
+      row.className = "ai-project-item";
+      row.style.justifyContent = "flex-start";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = entry.checked;
+      cb.onchange = () => { entry.checked = cb.checked; onChange(); };
+      row.append(cb, el("span", "", entry.file.webkitRelativePath || entry.file.name));
+      list.append(row);
+    }
+    card.append(list);
+    return card;
+  }
+
   function renderBatchLeft() {
     const scroll = el("div", "ai-left-scroll");
-    const drop = el("label", "ai-drop");
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "video/*";
-    input.multiple = true;
-    input.hidden = true;
-    input.onchange = () => {
-      if (input.files?.length) {
-        batchFiles = Array.from(input.files);
-        render();
-      }
+    const pickerCard = el("div", "ai-card");
+    pickerCard.append(el("strong", "", L("添加视频到批量队列", "Add videos to batch queue")));
+    pickerCard.append(el("p", "ai-muted", L("可自由多选文件，或加载整个文件夹后勾选需要处理的视频。", "Pick specific files or load a folder and uncheck anything you want to skip.")));
+    const pickRow = el("div", "ai-row");
+    pickRow.style.marginTop = "10px";
+    const filesInput = document.createElement("input");
+    filesInput.type = "file";
+    filesInput.accept = "video/*";
+    filesInput.multiple = true;
+    filesInput.hidden = true;
+    filesInput.onchange = () => {
+      const picked = filterVideoFiles(filesInput.files).map((file) => ({ file, checked: true }));
+      if (picked.length) { batchFiles = picked; render(); }
     };
-    drop.append(input);
-    drop.append(
-      el(
-        "strong",
-        "",
-        batchFiles.length
-          ? L(`已选 ${batchFiles.length} 条视频`, `${batchFiles.length} videos selected`)
-          : L("选择多条视频进行批量出片", "Select multiple videos for batch production"),
-      ),
-    );
-    drop.append(el("p", "ai-muted", L("适合一次处理多条素材，队列自动串行完成。", "Processes clips sequentially with live status.")));
-    scroll.append(drop);
+    const dirInput = document.createElement("input");
+    dirInput.type = "file";
+    dirInput.setAttribute("webkitdirectory", "");
+    dirInput.multiple = true;
+    dirInput.hidden = true;
+    dirInput.onchange = () => {
+      const picked = filterVideoFiles(dirInput.files).map((file) => ({ file, checked: true }));
+      if (picked.length) { batchFiles = picked; render(); }
+    };
+    const pickFilesBtn = el("button", "btn", L("选择多个视频", "Choose videos"));
+    pickFilesBtn.type = "button";
+    pickFilesBtn.onclick = () => filesInput.click();
+    const pickDirBtn = el("button", "btn", L("选择文件夹", "Choose folder"));
+    pickDirBtn.type = "button";
+    pickDirBtn.onclick = () => dirInput.click();
+    pickRow.append(filesInput, dirInput, pickFilesBtn, pickDirBtn);
+    pickerCard.append(pickRow);
+    scroll.append(pickerCard);
+
+    if (batchFiles.length) scroll.append(renderPickerChecklist(batchFiles, render));
 
     const opt = el("div", "ai-card");
     const row = el("div", "ai-row");
@@ -1113,7 +1170,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     refresh.onclick = () => refreshBatchQueue();
     const start = el("button", "btn primary", busy ? L("正在上传…", "Uploading…") : L("开始批量出片", "Start Batch"));
     start.type = "button";
-    start.disabled = !batchFiles.length || busy;
+    start.disabled = !batchFiles.some((x) => x.checked) || busy;
     start.onclick = () => startBatch();
     cta.append(refresh, start);
     footer.append(cta);
@@ -1165,31 +1222,40 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       scroll.append(savedRow);
     }
 
-    const drop = el("label", "ai-drop");
-    drop.style.padding = "22px 18px";
-    const input = document.createElement("input");
-    input.type = "file";
-    input.accept = "video/*";
-    input.multiple = true;
-    input.hidden = true;
-    input.onchange = () => {
-      if (input.files?.length) {
-        catFiles = Array.from(input.files);
-        render();
-      }
+    const pickerCard = el("div", "ai-card");
+    pickerCard.append(el("strong", "", L("添加待分析视频（只分析不出片）", "Add videos to analyze only")));
+    pickerCard.append(el("p", "ai-muted", L("自动生成每个视频的标题、描述、标签和关键帧快照。选择文件夹会先列出清单供你勾选。", "Generates title, description, tags, and snapshots. Choosing a folder loads a checklist first.")));
+    const pickRow = el("div", "ai-row");
+    pickRow.style.marginTop = "10px";
+    const filesInput = document.createElement("input");
+    filesInput.type = "file";
+    filesInput.accept = "video/*";
+    filesInput.multiple = true;
+    filesInput.hidden = true;
+    filesInput.onchange = () => {
+      const picked = filterVideoFiles(filesInput.files).map((file) => ({ file, checked: true }));
+      if (picked.length) { catFiles = picked; render(); }
     };
-    drop.append(input);
-    drop.append(
-      el(
-        "strong",
-        "",
-        catFiles.length
-          ? L(`已选 ${catFiles.length} 条视频待分析`, `${catFiles.length} videos ready to analyze`)
-          : L("选择一堆视频，只做分析不出片", "Select videos to analyze only (no rendering)"),
-      ),
-    );
-    drop.append(el("p", "ai-muted", L("自动生成每个视频的标题、描述、标签和关键帧快照。", "Generates title, description, tags, and snapshots for every clip.")));
-    scroll.append(drop);
+    const dirInput = document.createElement("input");
+    dirInput.type = "file";
+    dirInput.setAttribute("webkitdirectory", "");
+    dirInput.multiple = true;
+    dirInput.hidden = true;
+    dirInput.onchange = () => {
+      const picked = filterVideoFiles(dirInput.files).map((file) => ({ file, checked: true }));
+      if (picked.length) { catFiles = picked; render(); }
+    };
+    const pickFilesBtn = el("button", "btn", L("选择多个视频", "Choose videos"));
+    pickFilesBtn.type = "button";
+    pickFilesBtn.onclick = () => filesInput.click();
+    const pickDirBtn = el("button", "btn", L("选择文件夹", "Choose folder"));
+    pickDirBtn.type = "button";
+    pickDirBtn.onclick = () => dirInput.click();
+    pickRow.append(filesInput, dirInput, pickFilesBtn, pickDirBtn);
+    pickerCard.append(pickRow);
+    scroll.append(pickerCard);
+
+    if (catFiles.length) scroll.append(renderPickerChecklist(catFiles, render));
 
     const optRow = el("div", "ai-row");
     const nameInput = el("input", "ai-input");
@@ -1299,7 +1365,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
     const scanBtn = el("button", "btn" + (catSelected.size ? "" : " primary"), L("开始分析", "Start Analysis"));
     scanBtn.type = "button";
-    scanBtn.disabled = !catFiles.length || busy;
+    scanBtn.disabled = !catFiles.some((x) => x.checked) || busy;
     scanBtn.onclick = () => startCatalogScan();
     rightBtns.append(scanBtn);
     row.append(leftBtns, rightBtns);
