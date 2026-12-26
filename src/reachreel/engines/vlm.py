@@ -284,20 +284,74 @@ class OllamaClient:
                 "type": "json_schema",
                 "json_schema": {"name": "visual_evidence", "schema": response_schema},
             }
+        is_local = urllib.parse.urlsplit(self.base_url).hostname in {"127.0.0.1", "localhost", "::1"}
         text_only = self._local_writer and all(isinstance(row.get("content"), str) for row in messages)
         family = self.model.split(":")[0].lower()
         direct = family == "qwen3.5"
+        # Convert local vision requests to native /api/chat so Ollama honors num_ctx
+        # instead of reserving a 262K KV cache (~44 GB RAM for qwen3-vl:8b).
+        has_images = any(isinstance(row.get("content"), list) for row in messages)
+        vision_native = False
+        vision_messages: list[dict[str, Any]] | None = None
+        image_count = 0
+        if is_local and has_images and family in {"qwen3-vl", "qwen3", "qwen3.5"}:
+            converted: list[dict[str, Any]] = []
+            ok = True
+            for row in messages:
+                content = row.get("content")
+                if isinstance(content, str):
+                    converted.append({"role": row["role"], "content": content})
+                    continue
+                if not isinstance(content, list):
+                    ok = False
+                    break
+                texts: list[str] = []
+                images: list[str] = []
+                for part in content:
+                    if not isinstance(part, dict):
+                        ok = False
+                        break
+                    ptype = part.get("type")
+                    if ptype == "text":
+                        texts.append(str(part.get("text") or ""))
+                    elif ptype == "image_url":
+                        url_val = str((part.get("image_url") or {}).get("url") or "")
+                        if url_val.startswith("data:") and ";base64," in url_val:
+                            images.append(url_val.split(";base64,", 1)[1])
+                        else:
+                            ok = False
+                            break
+                    else:
+                        ok = False
+                        break
+                if not ok:
+                    break
+                image_count += len(images)
+                entry: dict[str, Any] = {"role": row["role"], "content": "\n".join(texts)}
+                if images:
+                    entry["images"] = images
+                converted.append(entry)
+            if ok and image_count:
+                vision_native = True
+                vision_messages = converted
         # Avoid reserving the full 262K context for a short local writing request.
         # Count UTF-8 bytes conservatively and leave room for the template and reply.
         compact = (text_only and family in {"qwen3", "qwen3.5"}
                    and len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) + max_tokens + 1024 <= 16384)
-        native = text_only and (direct or compact)
+        native = (text_only and (direct or compact)) or vision_native
         if native:
             options = {"temperature": temperature, "num_predict": max_tokens}
-            if compact:
+            if vision_native:
+                options["num_ctx"] = 32768 if image_count >= 6 else 16384
+            elif compact:
                 options["num_ctx"] = 16384
-            payload = {"model": self.model, "messages": messages, "stream": False, "options": options}
-            if direct:
+            payload = {
+                "model": self.model,
+                "messages": vision_messages if vision_native and vision_messages is not None else messages,
+                "stream": False,
+                "options": options,
+            }
+            if direct and text_only:
                 payload["think"] = False
             if response_schema is not None:
                 payload["format"] = response_schema
