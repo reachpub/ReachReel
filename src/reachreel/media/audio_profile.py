@@ -126,16 +126,14 @@ def transcribe_source_speech(
     language: str = "zh",
     max_no_speech_prob: float = 0.55,
 ) -> list[dict[str, Any]]:
-    """Extract only confident on-camera spoken lines/reactions via local mlx-whisper."""
-    try:
-        import mlx_whisper
-    except ImportError:
-        return []
+    """Extract only confident on-camera spoken lines/reactions via local mlx-audio Whisper."""
+    from .subtitles import transcribe_whisper_audio
+
     lang = (language or "zh").strip().lower().split("-", 1)[0]
     try:
-        result = mlx_whisper.transcribe(
-            str(video),
-            path_or_hf_repo="mlx-community/whisper-large-v3-turbo",
+        result = transcribe_whisper_audio(
+            video,
+            model="mlx-community/whisper-large-v3-turbo",
             language=lang,
         )
     except Exception as exc:  # noqa: BLE001 - optional best-effort source-speech hint

@@ -562,7 +562,7 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
     except Exception as exc:  # noqa: BLE001
         add("filter_check", t("doctor.filter_check"), str(exc), False)
 
-    for module in ("mlx_audio", "mlx_whisper"):
+    for module in ("mlx_audio",):
         found = importlib.util.find_spec(module) is not None
         pkg = module.replace("_", "-")
         add(

@@ -127,13 +127,13 @@ def master_reference_audio(
 
 
 def transcribe_reference_audio(wav_path: Path, *, language: str = "zh") -> str:
-    """Transcribe a short reference clip with local mlx-whisper."""
-    import mlx_whisper
+    """Transcribe a short reference clip with local mlx-audio Whisper."""
+    from ..media.subtitles import transcribe_whisper_audio
 
     lang = (language or "zh").strip().lower().split("-", 1)[0]
-    result = mlx_whisper.transcribe(
-        str(wav_path),
-        path_or_hf_repo="mlx-community/whisper-large-v3-turbo",
+    result = transcribe_whisper_audio(
+        wav_path,
+        model="mlx-community/whisper-large-v3-turbo",
         language=lang,
     )
     return str(result.get("text") or "").strip()

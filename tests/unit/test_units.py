@@ -1327,14 +1327,25 @@ class UnitTests(unittest.TestCase):
 
         seen_paths: list[str] = []
 
-        def fake_transcribe(audio_path, **kwargs):
+        def fake_generate(audio_path, **kwargs):
             seen_paths.append(os.environ.get("PATH", ""))
-            return {"segments": []}
+            return SimpleNamespace(text="", segments=[], language="zh")
 
-        fake_module = SimpleNamespace(transcribe=fake_transcribe)
+        fake_utils = SimpleNamespace(
+            load_model=lambda model_id: SimpleNamespace(_processor=object(), generate=fake_generate)
+        )
+        fake_stt = SimpleNamespace(utils=fake_utils)
+        fake_audio = SimpleNamespace(stt=fake_stt)
         fake_ffmpeg = "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
         with (
-            patch.dict("sys.modules", {"mlx_whisper": fake_module}),
+            patch.dict(
+                "sys.modules",
+                {
+                    "mlx_audio": fake_audio,
+                    "mlx_audio.stt": fake_stt,
+                    "mlx_audio.stt.utils": fake_utils,
+                },
+            ),
             patch.dict("os.environ", {"PATH": "/usr/bin:/bin"}, clear=False),
             patch("reachreel.media.subtitles.find_ffmpeg", return_value=fake_ffmpeg),
             patch("reachreel.media.subtitles.local_hf_model", side_effect=lambda m: m),
@@ -1346,7 +1357,7 @@ class UnitTests(unittest.TestCase):
             )
             restored_path = os.environ.get("PATH", "")
 
-        self.assertEqual(result, {"segments": []})
+        self.assertEqual(result, {"text": "", "segments": [], "language": "zh"})
         self.assertEqual(len(seen_paths), 1)
         self.assertEqual(seen_paths[0].split(os.pathsep)[0], "/opt/homebrew/opt/ffmpeg-full/bin")
         self.assertEqual(restored_path, "/usr/bin:/bin")
