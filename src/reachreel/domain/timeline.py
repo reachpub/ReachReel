@@ -152,6 +152,7 @@ def place_segments(
         flags=None,
     )
     # Prevent a single long segment from spilling past its scene and pushing the next segment late.
+    applied_factors: dict[int, float] = {segment.id: 1.0 for segment in active}
     tightened = False
     for idx, segment in enumerate(active[:-1]):
         if segment.start_override is not None or segment.audio_override or not segment.scene_ids:
@@ -177,6 +178,7 @@ def place_segments(
                         seg_factor,
                     )
                     _apply_atempo(segment, seg_factor)
+                applied_factors[segment.id] = seg_factor
                 tightened = True
     if tightened:
         _place(
@@ -200,7 +202,11 @@ def place_segments(
         factor = clamp(factor, 1.0, settings.max_speedup)
         if estimate_only:
             for segment in scalable:
-                segment.duration = round(segment.duration / factor, 3)
+                headroom = max(1.0, settings.max_speedup / applied_factors.get(segment.id, 1.0))
+                seg_extra = min(factor, headroom)
+                if seg_extra > 1.02:
+                    segment.duration = round(segment.duration / seg_extra, 3)
+                    applied_factors[segment.id] = applied_factors.get(segment.id, 1.0) * seg_extra
         else:
             LOG.info(
                 "Narration exceeds the target by %.0f%%; applying %.2fx speed-up to fit the video",
@@ -208,7 +214,11 @@ def place_segments(
                 factor,
             )
             for segment in scalable:
-                _apply_atempo(segment, factor)
+                headroom = max(1.0, settings.max_speedup / applied_factors.get(segment.id, 1.0))
+                seg_extra = min(factor, headroom)
+                if seg_extra > 1.02:
+                    _apply_atempo(segment, seg_extra)
+                    applied_factors[segment.id] = applied_factors.get(segment.id, 1.0) * seg_extra
         _place(
             segments,
             starts,

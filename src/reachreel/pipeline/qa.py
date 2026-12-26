@@ -276,7 +276,9 @@ def _freeze_intervals(
     )
     starts = [float(m.group(1)) for m in re.finditer(r"freeze_start:\s*([0-9.]+)", proc.stderr or "")]
     ends = [float(m.group(1)) for m in re.finditer(r"freeze_end:\s*([0-9.]+)", proc.stderr or "")]
-    return list(zip(starts, ends or [float("inf")] * len(starts)))
+    if len(ends) < len(starts):
+        ends.extend([float("inf")] * (len(starts) - len(ends)))
+    return list(zip(starts, ends))
 
 
 def _motion_score(path: Path, start: float, end: float, *, sample_seconds: float = 20.0) -> float | None:

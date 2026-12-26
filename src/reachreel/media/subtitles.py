@@ -51,11 +51,15 @@ def _clean(text: str) -> str:
     return text
 
 
-def _merge_orphans(chunks: list[str]) -> list[str]:
+def _merge_orphans(chunks: list[str], max_chars: int | None = None) -> list[str]:
     cleaned: list[str] = []
     for chunk in chunks:
         chunk = chunk.strip()
-        if len(chunk) == 1 and cleaned:
+        if (
+            len(chunk) == 1
+            and cleaned
+            and (max_chars is None or len(cleaned[-1]) + len(chunk) <= max_chars)
+        ):
             cleaned[-1] += chunk
         elif chunk:
             cleaned.append(chunk)
@@ -178,7 +182,7 @@ def _split_text(text: str, max_chars: int) -> list[str]:
         current = piece
     if current:
         chunks.append(current)
-    return _merge_orphans(chunks)
+    return _merge_orphans(chunks, max_chars=max_chars)
 
 
 def _piece_weight(piece: str) -> float:
@@ -245,25 +249,27 @@ def cues_from_timeline(
                 pieces = sentence_pieces
         weights = [_piece_weight(piece) for piece in pieces]
         total_weight = sum(weights) or 1.0
+        n_pieces = len(pieces)
+        min_piece = min(0.8, window_duration / n_pieces)
         cursor = window_start
         for piece_index, (piece, weight) in enumerate(zip(pieces, weights, strict=True)):
             share = weight / total_weight
             raw_len = window_duration * share
-            if piece_index == len(pieces) - 1:
+            if piece_index == n_pieces - 1:
                 end = window_end
             else:
+                remaining_after = n_pieces - 1 - piece_index
+                max_allowed = max(min_piece, (window_end - cursor) - remaining_after * min_piece)
                 length = (
-                    max(0.8, min(max_seconds, raw_len))
-                    if window_duration <= max_seconds * len(pieces)
-                    else max(0.8, raw_len)
+                    max(min_piece, min(max_seconds, raw_len))
+                    if window_duration <= max_seconds * n_pieces
+                    else max(min_piece, raw_len)
                 )
-                end = min(window_end, cursor + length)
-                if end - cursor < 0.35:
-                    end = min(window_end, cursor + 0.8)
+                end = min(window_end, cursor + min(length, max_allowed))
             cues.append(Cue(start=cursor, end=end, text=piece))
             cursor = end
         if cues:
-            cues[-1].end = max(cues[-1].end, min(window_end, cues[-1].start + 0.6))
+            cues[-1].end = max(cues[-1].end, min(window_end, cues[-1].start + min_piece))
     return _dedupe(cues)
 
 
@@ -287,13 +293,18 @@ def cues_from_asr(
             continue
         weights = [_piece_weight(piece) for piece in pieces]
         total_weight = sum(weights) or 1.0
+        n_pieces = len(pieces)
+        min_piece = min(0.6, duration / n_pieces)
         cursor = start
-        for piece, weight in zip(pieces, weights):
+        for piece_index, (piece, weight) in enumerate(zip(pieces, weights, strict=True)):
             share = weight / total_weight
-            length = max(0.6, min(max_seconds, duration * share))
-            piece_end = min(end, cursor + length)
-            if piece_end - cursor < 0.3:
-                piece_end = min(end, cursor + 0.6)
+            if piece_index == n_pieces - 1:
+                piece_end = end
+            else:
+                remaining_after = n_pieces - 1 - piece_index
+                max_allowed = max(min_piece, (end - cursor) - remaining_after * min_piece)
+                length = max(min_piece, min(max_seconds, duration * share))
+                piece_end = min(end, cursor + min(length, max_allowed))
             cues.append(Cue(start=cursor, end=piece_end, text=piece))
             cursor = piece_end
     return _dedupe(cues)
@@ -357,28 +368,60 @@ def read_srt(path: Path) -> list[Cue]:
     return cues
 
 
+def _parse_srt_timestamp_strict(text: str) -> float:
+    match = re.fullmatch(r"\s*(\d{2}):(\d{2}):(\d{2})[,.](\d{3})\s*", text)
+    if not match:
+        raise ValueError(f"Invalid SRT timestamp: {text.strip()!r}")
+    hours, minutes, seconds, millis = (int(part) for part in match.groups())
+    if minutes >= 60 or seconds >= 60:
+        raise ValueError(f"Out-of-range SRT timestamp: {text.strip()!r}")
+    return hours * 3600 + minutes * 60 + seconds + millis / 1000.0
+
+
 def validate_srt(path: Path) -> tuple[list[Cue], list[str]]:
     """Parse and validate an external SRT subtitle file before importing it.
 
     Returns ``(cues, warnings)`` and raises ``ValueError`` if the file has no
-    valid cues or contains invalid cue timestamps.
+    valid cues or contains malformed cue blocks or timestamps.
     """
     if not path.is_file():
         raise ValueError(f"Subtitle file not found: {path}")
     raw = path.read_text(encoding="utf-8-sig", errors="replace").strip()
     if not raw:
         raise ValueError(f"Subtitle file is empty: {path}")
-    cues = read_srt(path)
-    if not cues:
+    blocks = [b for b in re.split(r"\r?\n\s*\r?\n", raw) if b.strip()]
+    if not blocks:
         raise ValueError(f"No valid SRT cues found in: {path}")
+    cues: list[Cue] = []
+    for idx, block in enumerate(blocks, start=1):
+        lines = [line.rstrip() for line in block.splitlines() if line.strip()]
+        if len(lines) < 2:
+            raise ValueError(f"Malformed SRT cue #{idx} in {path.name}: incomplete cue block.")
+        timing_index = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing_index is None:
+            raise ValueError(f"Malformed SRT cue #{idx} in {path.name}: missing '-->' timing line.")
+        if timing_index > 1 or (timing_index == 1 and not lines[0].strip().isdigit()):
+            raise ValueError(f"Malformed SRT cue #{idx} in {path.name}: invalid cue header.")
+        start_text, _, end_text = lines[timing_index].partition("-->")
+        # Strip optional WebVTT/SRT positioning settings after the end timestamp.
+        end_token = end_text.strip().split(None, 1)[0] if end_text.strip() else ""
+        try:
+            start_sec = _parse_srt_timestamp_strict(start_text)
+            end_sec = _parse_srt_timestamp_strict(end_token)
+        except ValueError as exc:
+            raise ValueError(f"Invalid cue #{idx} in {path.name}: {exc}") from exc
+        content = lines[timing_index + 1:]
+        if not content:
+            raise ValueError(f"Malformed SRT cue #{idx} in {path.name}: empty subtitle text.")
+        if end_sec <= start_sec:
+            raise ValueError(
+                f"Invalid cue #{idx} in {path.name}: end ({end_sec:.3f}s) <= start ({start_sec:.3f}s)"
+            )
+        cues.append(Cue(start=start_sec, end=end_sec, text="\n".join(content)))
     warnings: list[str] = []
     overlaps = 0
-    for idx, cue in enumerate(cues, start=1):
-        if cue.end <= cue.start:
-            raise ValueError(
-                f"Invalid cue #{idx} in {path.name}: end ({cue.end:.3f}s) <= start ({cue.start:.3f}s)"
-            )
-        if idx > 1 and cue.start < cues[idx - 2].end - 0.01:
+    for idx in range(1, len(cues)):
+        if cues[idx].start < cues[idx - 1].end - 0.01:
             overlaps += 1
     if overlaps:
         warnings.append(f"Imported SRT has {overlaps} overlapping cue(s).")

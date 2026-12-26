@@ -168,35 +168,43 @@ def _edit_codec(out: Path, settings: Settings) -> list[str]:
     return [*_video_codec(out, settings), *_audio_codec(out, settings)]
 
 
-def _extract_ambient(source: VideoInfo, out_wav: Path, duration: float) -> bool:
+def _extract_ambient(
+    source: VideoInfo,
+    out_wav: Path,
+    duration: float,
+    *,
+    cuts: CutList | None = None,
+) -> bool:
     """Extract the source camera/ambient audio as a clean 48 kHz stereo PCM stem."""
     if not source.has_audio:
         return False
-    proc = run(
-        [
-            ffmpeg_bin(),
-            "-hide_banner",
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            source.path,
-            "-map",
-            "0:a:0",
-            "-t",
-            f"{max(0.1, duration):.3f}",
-            "-ar",
-            "48000",
-            "-ac",
-            "2",
-            "-c:a",
-            "pcm_s16le",
-            str(out_wav),
-        ],
-        check=False,
-        timeout=600,
-    )
+    cmd = [
+        ffmpeg_bin(),
+        "-hide_banner",
+        "-nostdin",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        source.path,
+    ]
+    if cuts is not None and cuts.clips:
+        from .audio import source_audio_cut_filters
+
+        filters = source_audio_cut_filters(cuts)
+        cmd.extend(["-filter_complex", ";".join(filters), "-map", "[amb_src]"])
+    else:
+        cmd.extend(["-map", "0:a:0", "-t", f"{max(0.1, duration):.3f}"])
+    cmd.extend([
+        "-ar",
+        "48000",
+        "-ac",
+        "2",
+        "-c:a",
+        "pcm_s16le",
+        str(out_wav),
+    ])
+    proc = run(cmd, check=False, timeout=600)
     return proc.returncode == 0 and out_wav.is_file() and out_wav.stat().st_size > 44
 
 
@@ -651,7 +659,7 @@ def write_edit_bundle(
             shutil.copyfile(bgm, bgm_staged)
         ambient_staged: Path | None = None
         ambient_candidate = staging / "ambient.wav"
-        if source.has_audio and _extract_ambient(source, ambient_candidate, source.duration):
+        if source.has_audio and _extract_ambient(source, ambient_candidate, source.duration, cuts=cuts):
             ambient_staged = ambient_candidate
 
         segment_files: list[tuple[NarrationSegment, Path, Path]] = []
