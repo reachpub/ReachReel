@@ -1281,7 +1281,34 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
               : item.status === "failed" ? L("失败", "Failed")
                 : item.status === "running" ? (stageLabel(item.stage) + pctLabel)
                   : L("排队中", "Queued");
-        card.append(left, el("span", badgeCls, badgeText));
+        const rightGroup = el("div", "ai-row");
+        rightGroup.append(el("span", badgeCls, badgeText));
+        if (item.id && (item.status === "queued" || item.status === "running")) {
+          const cancelBtn = el("button", "btn compact", item.status === "queued" ? L("移出队列", "Remove") : L("取消", "Cancel"));
+          cancelBtn.type = "button";
+          cancelBtn.onclick = async (e) => {
+            e.stopPropagation();
+            try {
+              await api(`/api/jobs/${encodeURIComponent(item.id)}/cancel`, {
+                method: "POST",
+                body: {},
+              });
+              if (item.status === "queued") {
+                batchItems = batchItems.filter((x) => x.id !== item.id);
+              } else {
+                item.status = "canceled";
+              }
+              showToast?.(item.status === "queued" ? L("已移出队列", "Removed from queue") : L("已请求取消", "Cancellation requested"));
+              render();
+            } catch (err) {
+              statusMsg = err.message || String(err);
+              statusTone = "error";
+              render();
+            }
+          };
+          rightGroup.append(cancelBtn);
+        }
+        card.append(left, rightGroup);
         if (item.id && (item.id === (batchSelectedId || batchItems.find((i) => i.status === "running")?.id))) {
           card.style.borderColor = "#6b7cff";
         }
