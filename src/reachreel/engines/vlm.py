@@ -342,7 +342,9 @@ class OllamaClient:
         if native:
             options = {"temperature": temperature, "num_predict": max_tokens}
             if vision_native:
-                options["num_ctx"] = 32768 if image_count >= 6 else 16384
+                # Keep one constant num_ctx across 1-image and 7-image VLM calls so
+                # Ollama never unloads and restarts llama-server between requests.
+                options["num_ctx"] = 32768
             elif compact:
                 options["num_ctx"] = 16384
             payload = {
