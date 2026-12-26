@@ -1822,7 +1822,8 @@ def generate_script(
                 for key, segment in catalog.items()
             }
         story = plan_story(
-            client, story_catalog, by_id, language=content_language, brief=brief, focus=plan.focus,
+            client, story_catalog, by_id, language=content_language, brief=brief,
+            focus=f"{profile.subject} | {plan.focus}" if profile is not None and profile.subject.strip() else plan.focus,
             style=resolved_style + "\n" + style_guidance + "\n" + editorial,
             duration=duration, budget=target_chars, suggested=min_segments,
         )
@@ -1835,6 +1836,7 @@ def generate_script(
             editable = [s for s in valid if not s.action_evidence]
             profile_hint = (
                 {
+                    "subject": profile.subject,
                     "genre": profile.genre,
                     "tone": profile.tone,
                     "intent": profile.intent,
