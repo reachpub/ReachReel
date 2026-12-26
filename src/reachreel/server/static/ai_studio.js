@@ -1,4 +1,4 @@
-/* Standalone Script-First AI Creation Workspace (Phase 1: Single Video + live analysis + inline edit). */
+/* Standalone Script-First AI Creation Workspace: Single Video, Batch Production, Analyze Only. */
 window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, openBatch, openCatalog }) {
   const root = document.getElementById("ai-studio");
   if (!root) return null;
@@ -12,11 +12,14 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return String(m).padStart(2, "0") + ":" + String(r).padStart(2, "0");
   };
 
-  let pickedFile = null;
-  let briefDraft = "";
+  let intent = "single"; // "single" | "batch" | "analyze"
   let busy = false;
   let statusMsg = "";
   let statusTone = "";
+
+  // Single video state
+  let pickedFile = null;
+  let briefDraft = "";
   let previewMode = "auto";
   let showProjects = false;
   let jobsCache = [];
@@ -24,11 +27,30 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   let chatInput = "";
   let chatProposal = null;
   let lastJobKey = "";
-  let activeSegId = null;
 
-  function clearRoot() {
-    root.textContent = "";
-  }
+  // Batch state
+  let batchFiles = [];
+  let batchBrief = "";
+  let batchReview = false; // Batch defaults to full-auto; user can switch to "review first"
+  let batchItems = []; // { id, name, status, stage, complete, has_final, error }
+  let batchSelectedId = "";
+  let batchPollTimer = null;
+
+  // Analyze-only (Catalog) state
+  let catFiles = [];
+  let catName = "";
+  let catBasic = false;
+  let catCollections = [];
+  let catKey = "";
+  let catRevision = "";
+  let catItems = [];
+  let catSummary = "";
+  let catScanState = "";
+  let catQuery = "";
+  let catOrient = "all";
+  let catSelected = new Set();
+  let catPreviewIdx = -1;
+  let catPollTimer = null;
 
   function el(tag, cls, text) {
     const n = document.createElement(tag);
@@ -42,7 +64,34 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return studio && studio.dataset.mode === "ai" && studio.dataset.aiShell === "on";
   }
 
+  function stopTimers() {
+    if (batchPollTimer) {
+      clearTimeout(batchPollTimer);
+      batchPollTimer = null;
+    }
+    if (catPollTimer) {
+      clearTimeout(catPollTimer);
+      catPollTimer = null;
+    }
+  }
+
+  function randomHex32() {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
   function phaseOf(job) {
+    if (intent === "batch") {
+      if (!batchItems.length) return "import";
+      const running = batchItems.some((i) => ["running", "queued"].includes(i.status));
+      return running ? "running" : "done";
+    }
+    if (intent === "analyze") {
+      if (["running", "queued"].includes(catScanState)) return "scanning";
+      if (catItems.length) return "results";
+      return "import";
+    }
     if (!job) return "import";
     const running = job.runtime_state === "running" || job.runtime_state === "queued";
     const pending = job.status?.pending_stages || [];
@@ -85,6 +134,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
   }
 
+  // ---------- Single Video Actions ----------
+
   async function uploadSingle(file) {
     if (!file || busy) return;
     busy = true;
@@ -92,10 +143,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     statusTone = "";
     render();
     try {
-      const query = new URLSearchParams({
-        filename: file.name,
-        review: "1", // Single video ALWAYS pauses at Script & Subtitles for review/editing.
-      });
+      const query = new URLSearchParams({ filename: file.name, review: "1" });
       const headers = { "X-ReachReel-Token": state.token || "" };
       if (file.type) headers["Content-Type"] = file.type;
       if (briefDraft.trim()) headers["X-ReachReel-Brief"] = encodeURIComponent(briefDraft.trim());
@@ -110,7 +158,6 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       chatProposal = null;
       statusMsg = "";
       await loadJob(data.id);
-      render();
     } catch (err) {
       statusMsg = err.message || String(err);
       statusTone = "error";
@@ -129,7 +176,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         body: { text },
       });
       segDrafts.delete(segId);
-      statusMsg = L("已保存修改，点击「重新生成视频」更新成片", "Saved. Click Rebuild video to update output.");
+      statusMsg = L("已保存修改，点击「重新生成视频」更新成片", "Saved. Click Rebuild Video to update output.");
       statusTone = "ok";
       if (res.job) await loadJob(jobId, { keepSelection: true, automatic: true });
     } catch (err) {
@@ -167,12 +214,11 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
   }
 
-  async function cancelJob(job) {
-    if (!job) return;
+  async function cancelJob(jobId, runId) {
     try {
-      await api(`/api/jobs/${encodeURIComponent(job.id)}/cancel`, {
+      await api(`/api/jobs/${encodeURIComponent(jobId)}/cancel`, {
         method: "POST",
-        body: { run_id: job.active_run_id },
+        body: { run_id: runId },
       });
       showToast?.(L("已请求取消", "Cancellation requested"));
     } catch (err) {
@@ -234,63 +280,339 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
   }
 
+  // ---------- Batch Actions ----------
+
+  async function refreshBatchQueue() {
+    if (!batchItems.length) return;
+    try {
+      const res = await api("/api/jobs");
+      const byId = new Map((res.jobs || []).map((j) => [j.id, j]));
+      let stillRunning = false;
+      batchItems = batchItems.map((item) => {
+        const card = byId.get(item.id);
+        if (!card) return item;
+        const st = card.runtime_state === "running" || card.runtime_state === "queued"
+          ? card.runtime_state
+          : card.complete
+            ? "done"
+            : card.status === "failed"
+              ? "failed"
+              : card.pending_stages?.[0] === "tts"
+                ? "review"
+                : "idle";
+        if (st === "running" || st === "queued") stillRunning = true;
+        return {
+          ...item,
+          status: st,
+          stage: card.active_stage || "",
+          complete: Boolean(card.complete),
+          has_final: Boolean(card.has_final),
+        };
+      });
+      render();
+      if (stillRunning && intent === "batch" && isActive()) {
+        batchPollTimer = setTimeout(refreshBatchQueue, 2500);
+      }
+    } catch {
+      // keep existing display
+    }
+  }
+
+  async function startBatch() {
+    if (!batchFiles.length || busy) return;
+    busy = true;
+    statusMsg = L(`正在上传 ${batchFiles.length} 条视频…`, `Uploading ${batchFiles.length} videos…`);
+    statusTone = "";
+    const batchId = randomHex32();
+    const created = [];
+    render();
+    try {
+      for (const file of batchFiles) {
+        const query = new URLSearchParams({
+          filename: file.name,
+          batch: batchId,
+          review: batchReview ? "1" : "0",
+        });
+        const headers = { "X-ReachReel-Token": state.token || "" };
+        if (file.type) headers["Content-Type"] = file.type;
+        if (batchBrief.trim()) headers["X-ReachReel-Brief"] = encodeURIComponent(batchBrief.trim());
+        const resp = await fetch("/api/jobs?" + query, { method: "POST", headers, body: file });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) {
+          created.push({ id: "", name: file.name, status: "failed", stage: "", error: data.message || resp.statusText });
+        } else {
+          created.push({ id: data.id, name: file.name, status: "queued", stage: "", error: "" });
+        }
+      }
+      batchItems = created;
+      batchFiles = [];
+      batchSelectedId = created.find((i) => i.id)?.id || "";
+      statusMsg = L("批量队列已启动", "Batch queue started");
+      statusTone = "ok";
+      batchPollTimer = setTimeout(refreshBatchQueue, 1500);
+    } catch (err) {
+      statusMsg = err.message || String(err);
+      statusTone = "error";
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  // ---------- Analyze-Only (Catalog) Actions ----------
+
+  async function loadCollections() {
+    try {
+      const res = await api("/api/catalogs");
+      catCollections = Array.isArray(res.collections) ? res.collections : [];
+    } catch {
+      catCollections = [];
+    }
+  }
+
+  async function loadCatalogItems(key) {
+    if (!key) return;
+    const plan = await api(`/api/catalogs/${encodeURIComponent(key)}/plan`, {
+      method: "POST",
+      body: {
+        controls: {
+          theme: "", preset: "all", quality: "all", orientation: "all",
+          speech: "any", no_people: false, dedup: false, limit: 0,
+          mode: "separate", basic: catBasic, review: true, brief: "",
+        },
+        selection: [],
+        include_items: true,
+      },
+    });
+    catRevision = plan.revision || "";
+    catItems = Array.isArray(plan.items) ? plan.items : [];
+    catSummary = plan.summary || "";
+    catPreviewIdx = catItems.length ? 0 : -1;
+  }
+
+  async function pollCatalog() {
+    if (!catKey || intent !== "analyze" || !isActive()) return;
+    try {
+      const info = await api(`/api/catalogs/${encodeURIComponent(catKey)}`);
+      catScanState = info.scan?.status || "";
+      if (info.indexed && !["running", "queued"].includes(catScanState)) {
+        await loadCatalogItems(catKey);
+        statusMsg = L(`分析完成：共 ${catItems.length} 条素材`, `Analysis complete: ${catItems.length} clips`);
+        statusTone = "ok";
+        render();
+        return;
+      }
+      if (catScanState === "failed" || catScanState === "canceled") {
+        statusMsg = L("分析未完成，可重新开始", "Analysis stopped.");
+        statusTone = "error";
+        render();
+        return;
+      }
+      render();
+      catPollTimer = setTimeout(pollCatalog, 2000);
+    } catch (err) {
+      statusMsg = err.message || String(err);
+      statusTone = "error";
+      render();
+    }
+  }
+
+  async function startCatalogScan() {
+    if (!catFiles.length || busy) return;
+    busy = true;
+    statusMsg = L(`正在上传 ${catFiles.length} 个视频并创建分析任务…`, `Uploading ${catFiles.length} videos for analysis…`);
+    statusTone = "";
+    catItems = [];
+    catSelected.clear();
+    catPreviewIdx = -1;
+    render();
+    try {
+      const label = catName.trim() || L(`分析任务 ${new Date().toLocaleTimeString()}`, `Analysis ${new Date().toLocaleTimeString()}`);
+      const created = await api("/api/catalogs", { method: "POST", body: { name: label } });
+      catKey = created.id;
+      for (let i = 0; i < catFiles.length; i++) {
+        const file = catFiles[i];
+        const query = new URLSearchParams({ filename: file.name, folder: String(i + 1) });
+        const headers = { "X-ReachReel-Token": state.token || "" };
+        if (file.type) headers["Content-Type"] = file.type;
+        const resp = await fetch(`/api/catalogs/${encodeURIComponent(catKey)}/files?` + query, {
+          method: "POST",
+          headers,
+          body: file,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || data.error) throw new Error(data.message || data.error || resp.statusText);
+      }
+      await api(`/api/catalogs/${encodeURIComponent(catKey)}/scan`, {
+        method: "POST",
+        body: { basic: catBasic },
+      });
+      catFiles = [];
+      catScanState = "running";
+      statusMsg = L("正在分析每个视频的标题、描述与快照…", "Analyzing titles, descriptions, and snapshots…");
+      await loadCollections();
+      catPollTimer = setTimeout(pollCatalog, 1500);
+    } catch (err) {
+      statusMsg = err.message || String(err);
+      statusTone = "error";
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  function exportCatalogJson() {
+    if (!catItems.length) return;
+    const blob = new Blob(
+      [JSON.stringify({ summary: catSummary, items: catItems }, null, 2)],
+      { type: "application/json;charset=utf-8" },
+    );
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `reachreel-analysis-${catKey.slice(0, 8) || "report"}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  async function produceSelectedFromCatalog() {
+    const picked = Array.from(catSelected);
+    if (!catKey || !picked.length || busy) return;
+    busy = true;
+    try {
+      const controls = {
+        theme: "", preset: "all", quality: "all", orientation: "all",
+        speech: "any", no_people: false, dedup: false, limit: 0,
+        mode: "separate", basic: catBasic, review: true, brief: "",
+      };
+      const plan = await api(`/api/catalogs/${encodeURIComponent(catKey)}/plan`, {
+        method: "POST",
+        body: { controls, selection: picked, revision: catRevision },
+      });
+      const res = await api(`/api/catalogs/${encodeURIComponent(catKey)}/produce`, {
+        method: "POST",
+        body: {
+          controls,
+          selection: plan.selection,
+          revision: plan.revision,
+          confirmation: plan.confirmation,
+        },
+      });
+      const jobIds = res.jobs || [];
+      if (jobIds.length === 1) {
+        intent = "single";
+        await loadJob(jobIds[0]);
+      } else if (jobIds.length > 1) {
+        intent = "batch";
+        batchItems = jobIds.map((id, i) => ({ id, name: catItems[picked[i]]?.name || id, status: "queued", stage: "" }));
+        batchSelectedId = jobIds[0];
+        batchPollTimer = setTimeout(refreshBatchQueue, 1500);
+      }
+      statusMsg = L("已转入制作队列", "Sent to production queue");
+      statusTone = "ok";
+    } catch (err) {
+      statusMsg = err.message || String(err);
+      statusTone = "error";
+    } finally {
+      busy = false;
+      render();
+    }
+  }
+
+  // ---------- Rendering ----------
+
   function renderHeader(job, phase) {
     const bar = el("div", "ai-bar");
     const intents = el("div", "ai-intents");
-    const singleBtn = el("button", "", L("单视频", "Single"));
-    singleBtn.type = "button";
-    singleBtn.setAttribute("aria-pressed", "true");
-    singleBtn.onclick = () => {
-      showProjects = false;
-      render();
-    };
-    const batchBtn = el("button", "", L("批量出片", "Batch"));
-    batchBtn.type = "button";
-    batchBtn.setAttribute("aria-pressed", "false");
-    batchBtn.onclick = () => openBatch?.();
-    const catBtn = el("button", "", L("只做分析", "Analyze Only"));
-    catBtn.type = "button";
-    catBtn.setAttribute("aria-pressed", "false");
-    catBtn.onclick = () => openCatalog?.();
-    intents.append(singleBtn, batchBtn, catBtn);
+    const tabs = [
+      ["single", L("单视频", "Single")],
+      ["batch", L("批量出片", "Batch")],
+      ["analyze", L("只做分析", "Analyze Only")],
+    ];
+    for (const [key, label] of tabs) {
+      const btn = el("button", "", label);
+      btn.type = "button";
+      btn.setAttribute("aria-pressed", String(intent === key));
+      btn.onclick = async () => {
+        stopTimers();
+        intent = key;
+        statusMsg = "";
+        showProjects = false;
+        if (key === "analyze") await loadCollections();
+        if (key === "batch" && batchItems.some((i) => ["running", "queued"].includes(i.status))) {
+          batchPollTimer = setTimeout(refreshBatchQueue, 1000);
+        }
+        render();
+      };
+      intents.append(btn);
+    }
 
     const steps = el("div", "ai-steps");
-    const defs = [
-      ["import", L("1. 导入", "1. Import")],
-      ["analyze", L("2. 画面理解", "2. Understand")],
-      ["review", L("3. 旁白与字幕", "3. Script & Subs")],
-      ["done", L("4. 成片", "4. Export")],
-    ];
-    const order = { import: 0, analyze: 1, review: 2, render: 3, done: 3 };
+    const defs =
+      intent === "batch"
+        ? [
+            ["import", L("1. 导入列表", "1. Queue")],
+            ["running", L("2. 批量处理", "2. Processing")],
+            ["done", L("3. 完成", "3. Results")],
+          ]
+        : intent === "analyze"
+          ? [
+              ["import", L("1. 选择素材", "1. Add Clips")],
+              ["scanning", L("2. 实时分析", "2. Analyzing")],
+              ["results", L("3. 分析卡片", "3. Cards")],
+            ]
+          : [
+              ["import", L("1. 导入", "1. Import")],
+              ["analyze", L("2. 画面理解", "2. Understand")],
+              ["review", L("3. 旁白与字幕", "3. Script & Subs")],
+              ["done", L("4. 成片", "4. Export")],
+            ];
+    const order =
+      intent === "batch"
+        ? { import: 0, running: 1, done: 2 }
+        : intent === "analyze"
+          ? { import: 0, scanning: 1, results: 2 }
+          : { import: 0, analyze: 1, review: 2, render: 3, done: 3 };
     const cur = order[phase] ?? 0;
     defs.forEach(([, label], idx) => {
       const cls = "ai-step" + (idx < cur ? " done" : idx === cur ? " active" : "");
       steps.append(el("span", cls, (idx < cur ? "✓ " : "") + label));
     });
 
-    const rightBtns = el("div", "ai-actions");
-    rightBtns.style.display = "flex";
-    rightBtns.style.gap = "8px";
-    const newBtn = el("button", "ai-projects-btn", L("新建视频", "New video"));
-    newBtn.type = "button";
-    newBtn.onclick = () => {
-      showProjects = false;
-      pickedFile = null;
-      state.job = null;
-      state.jobId = "";
-      segDrafts.clear();
-      chatProposal = null;
-      statusMsg = "";
-      render();
-    };
-    const listBtn = el("button", "ai-projects-btn", L("项目列表", "Projects"));
-    listBtn.type = "button";
-    listBtn.onclick = async () => {
-      showProjects = !showProjects;
-      if (showProjects) await refreshJobs();
-      render();
-    };
-    rightBtns.append(newBtn, listBtn);
+    const rightBtns = el("div", "ai-row");
+    if (intent === "single") {
+      const newBtn = el("button", "ai-projects-btn", L("新建视频", "New video"));
+      newBtn.type = "button";
+      newBtn.onclick = () => {
+        showProjects = false;
+        pickedFile = null;
+        state.job = null;
+        state.jobId = "";
+        segDrafts.clear();
+        chatProposal = null;
+        statusMsg = "";
+        render();
+      };
+      const listBtn = el("button", "ai-projects-btn", L("项目列表", "Projects"));
+      listBtn.type = "button";
+      listBtn.onclick = async () => {
+        showProjects = !showProjects;
+        if (showProjects) await refreshJobs();
+        render();
+      };
+      rightBtns.append(newBtn, listBtn);
+    } else if (intent === "analyze") {
+      const advBtn = el("button", "ai-projects-btn", L("高级素材库", "Full Library"));
+      advBtn.type = "button";
+      advBtn.onclick = () => openCatalog?.();
+      rightBtns.append(advBtn);
+    } else if (intent === "batch") {
+      const advBtn = el("button", "ai-projects-btn", L("旧版批量页", "Classic Batch"));
+      advBtn.type = "button";
+      advBtn.onclick = () => openBatch?.();
+      rightBtns.append(advBtn);
+    }
+
     bar.append(intents, steps, rightBtns);
     return bar;
   }
@@ -347,7 +669,6 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     };
     briefCard.append(ta);
     scroll.append(briefCard);
-
     if (statusMsg) scroll.append(el("p", "ai-status-line " + statusTone, statusMsg));
 
     const footer = el("div", "ai-left-footer");
@@ -363,9 +684,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     const scroll = el("div", "ai-left-scroll");
     scroll.append(el("h3", "ai-section-title", L("最近项目", "Recent projects")));
     const list = el("div", "ai-project-list");
-    if (!jobsCache.length) {
-      list.append(el("p", "ai-muted", L("暂无项目", "No projects yet")));
-    }
+    if (!jobsCache.length) list.append(el("p", "ai-muted", L("暂无项目", "No projects yet")));
     for (const card of jobsCache) {
       const row = el("div", "ai-project-item");
       const info = el("div");
@@ -388,11 +707,15 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   function renderAnalysisFeed(job) {
     const scroll = el("div", "ai-left-scroll");
     const stage = state.stage || job.active_stage || "vlm";
-    const titleText =
-      stage === "script"
-        ? L("正在根据画面撰写旁白…", "Writing narration from scenes…")
-        : L("正在实时分析视频画面…", "Analyzing video scenes…");
-    scroll.append(el("h3", "ai-section-title", titleText));
+    scroll.append(
+      el(
+        "h3",
+        "ai-section-title",
+        stage === "script"
+          ? L("正在根据画面撰写旁白…", "Writing narration from scenes…")
+          : L("正在实时分析视频画面…", "Analyzing video scenes…"),
+      ),
+    );
     const prog = el("progress", "ai-progress");
     if (state.progress?.total) {
       prog.max = state.progress.total;
@@ -423,20 +746,8 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
           card.append(img);
         }
         const copy = el("div");
-        copy.append(
-          el(
-            "div",
-            "ai-feed-meta",
-            `#${item.id} · ${fmt(item.start)}${item.end ? " – " + fmt(item.end) : ""}`,
-          ),
-        );
-        copy.append(
-          el(
-            "div",
-            "ai-feed-summary",
-            item.summary || L("等待画面描述…", "Waiting for scene description…"),
-          ),
-        );
+        copy.append(el("div", "ai-feed-meta", `#${item.id} · ${fmt(item.start)}${item.end ? " – " + fmt(item.end) : ""}`));
+        copy.append(el("div", "ai-feed-summary", item.summary || L("等待画面描述…", "Waiting for scene description…")));
         card.append(copy);
         card.onclick = () => seekPreview(item.start);
         scroll.append(card);
@@ -446,7 +757,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     const footer = el("div", "ai-left-footer");
     const cancel = el("button", "btn danger", L("取消", "Cancel"));
     cancel.type = "button";
-    cancel.onclick = () => cancelJob(job);
+    cancel.onclick = () => cancelJob(job.id, job.active_run_id);
     footer.append(cancel);
     return { scroll, footer };
   }
@@ -457,18 +768,15 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     const running = job.runtime_state === "running" || job.runtime_state === "queued";
     const waitingReview = !running && pending[0] === "tts";
 
-    const head = el("h3", "ai-section-title");
-    head.append(
+    scroll.append(
       el(
-        "span",
-        "",
+        "h3",
+        "ai-section-title",
         waitingReview
           ? L("旁白与字幕已生成（请确认或直接修改）", "Script & Subtitles ready (review or edit inline)")
           : L("旁白与字幕（随时点击修改）", "Script & Subtitles (always editable)"),
       ),
     );
-    scroll.append(head);
-
     if (running) {
       const prog = el("progress", "ai-progress");
       if (state.progress?.total) {
@@ -501,10 +809,7 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       }
       const timeBtn = el("button", "ai-seg-time", `#${seg.id} · ${fmt(seg.start)}`);
       timeBtn.type = "button";
-      timeBtn.onclick = () => {
-        activeSegId = seg.id;
-        seekPreview(seg.start);
-      };
+      timeBtn.onclick = () => seekPreview(seg.start);
       sHead.append(timeBtn);
       card.append(sHead);
 
@@ -590,17 +895,18 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     footer.append(chatBox);
 
     const ctaRow = el("div", "ai-cta-row");
-    const rightActions = el("div", "ai-actions");
+    const rightActions = el("div", "ai-row");
     if (running) {
       const cBtn = el("button", "btn danger", L("取消任务", "Cancel"));
       cBtn.type = "button";
-      cBtn.onclick = () => cancelJob(job);
+      cBtn.onclick = () => cancelJob(job.id, job.active_run_id);
       rightActions.append(cBtn);
     } else if (pending.length) {
-      const label = waitingReview
-        ? L("确认并生成视频", "Approve & Generate Video")
-        : L("重新生成视频", "Rebuild Video");
-      const genBtn = el("button", "btn primary", label);
+      const genBtn = el(
+        "button",
+        "btn primary",
+        waitingReview ? L("确认并生成视频", "Approve & Generate Video") : L("重新生成视频", "Rebuild Video"),
+      );
       genBtn.type = "button";
       genBtn.disabled = busy;
       genBtn.onclick = () => runPendingStages(job);
@@ -624,47 +930,374 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     return { scroll, footer };
   }
 
+  function renderBatchLeft() {
+    const scroll = el("div", "ai-left-scroll");
+    const drop = el("label", "ai-drop");
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "video/*";
+    input.multiple = true;
+    input.hidden = true;
+    input.onchange = () => {
+      if (input.files?.length) {
+        batchFiles = Array.from(input.files);
+        render();
+      }
+    };
+    drop.append(input);
+    drop.append(
+      el(
+        "strong",
+        "",
+        batchFiles.length
+          ? L(`已选 ${batchFiles.length} 条视频`, `${batchFiles.length} videos selected`)
+          : L("选择多条视频进行批量出片", "Select multiple videos for batch production"),
+      ),
+    );
+    drop.append(el("p", "ai-muted", L("适合一次处理多条素材，队列自动串行完成。", "Processes clips sequentially with live status.")));
+    scroll.append(drop);
+
+    const opt = el("div", "ai-card");
+    const row = el("div", "ai-row");
+    row.style.justifyContent = "space-between";
+    row.append(el("strong", "", L("执行模式", "Run mode")));
+    const pills = el("div", "ai-mode-pills");
+    const autoBtn = el("button", "", L("直接出片", "Full auto"));
+    autoBtn.type = "button";
+    autoBtn.setAttribute("aria-pressed", String(!batchReview));
+    autoBtn.onclick = () => { batchReview = false; render(); };
+    const revBtn = el("button", "", L("先生成文案待审", "Script review first"));
+    revBtn.type = "button";
+    revBtn.setAttribute("aria-pressed", String(batchReview));
+    revBtn.onclick = () => { batchReview = true; render(); };
+    pills.append(autoBtn, revBtn);
+    row.append(pills);
+    opt.append(row);
+
+    const ta = el("textarea", "ai-brief");
+    ta.style.marginTop = "10px";
+    ta.placeholder = L("统一创作要求（可选）", "Shared creative brief (optional)");
+    ta.value = batchBrief;
+    ta.oninput = () => { batchBrief = ta.value; };
+    opt.append(ta);
+    scroll.append(opt);
+
+    if (batchItems.length) {
+      scroll.append(el("h3", "ai-section-title", L(`处理队列（${batchItems.length}）`, `Queue (${batchItems.length})`)));
+      const list = el("div", "ai-project-list");
+      for (const item of batchItems) {
+        const card = el("div", "ai-project-item");
+        const left = el("div");
+        left.append(el("strong", "", item.name));
+        if (item.error) left.append(el("p", "ai-status-line error", item.error));
+        const badgeCls =
+          item.status === "done" ? "ai-badge ok" : item.status === "failed" ? "ai-badge err" : "ai-badge busy";
+        const badgeText =
+          item.status === "done" ? L("已完成", "Done")
+            : item.status === "review" ? L("待审阅", "Review")
+              : item.status === "failed" ? L("失败", "Failed")
+                : item.status === "running" ? (item.stage || L("处理中", "Running"))
+                  : L("排队中", "Queued");
+        card.append(left, el("span", badgeCls, badgeText));
+        card.onclick = async () => {
+          if (!item.id) return;
+          batchSelectedId = item.id;
+          intent = "single";
+          await loadJob(item.id);
+          render();
+        };
+        list.append(card);
+      }
+      scroll.append(list);
+    }
+
+    if (statusMsg) scroll.append(el("p", "ai-status-line " + statusTone, statusMsg));
+
+    const footer = el("div", "ai-left-footer");
+    const cta = el("div", "ai-cta-row");
+    const refresh = el("button", "btn", L("刷新队列", "Refresh"));
+    refresh.type = "button";
+    refresh.hidden = !batchItems.length;
+    refresh.onclick = () => refreshBatchQueue();
+    const start = el("button", "btn primary", busy ? L("正在上传…", "Uploading…") : L("开始批量出片", "Start Batch"));
+    start.type = "button";
+    start.disabled = !batchFiles.length || busy;
+    start.onclick = () => startBatch();
+    cta.append(refresh, start);
+    footer.append(cta);
+    return { scroll, footer };
+  }
+
+  function filteredCatalogItems() {
+    const q = catQuery.trim().toLowerCase();
+    return catItems.filter((item) => {
+      if (catOrient === "h" && !(item.width >= item.height)) return false;
+      if (catOrient === "v" && !(item.height > item.width)) return false;
+      if (!q) return true;
+      const hay = `${item.title || ""} ${item.description || ""} ${item.name || ""} ${(item.tags || []).join(" ")}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function renderAnalyzeLeft() {
+    const scroll = el("div", "ai-left-scroll");
+    if (catCollections.length) {
+      const savedRow = el("div", "ai-row");
+      const sel = el("select", "ai-select");
+      sel.style.flex = "1";
+      const blank = document.createElement("option");
+      blank.value = "";
+      blank.textContent = L("选择已保存的分析结果…", "Open saved analysis…");
+      sel.append(blank);
+      for (const col of catCollections) {
+        const opt = document.createElement("option");
+        opt.value = col.id;
+        opt.textContent = col.name;
+        opt.selected = col.id === catKey;
+        sel.append(opt);
+      }
+      sel.onchange = async () => {
+        catKey = sel.value;
+        catSelected.clear();
+        if (catKey) {
+          await loadCatalogItems(catKey).catch((err) => {
+            statusMsg = err.message;
+            statusTone = "error";
+          });
+        } else {
+          catItems = [];
+        }
+        render();
+      };
+      savedRow.append(sel);
+      scroll.append(savedRow);
+    }
+
+    const drop = el("label", "ai-drop");
+    drop.style.padding = "22px 18px";
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "video/*";
+    input.multiple = true;
+    input.hidden = true;
+    input.onchange = () => {
+      if (input.files?.length) {
+        catFiles = Array.from(input.files);
+        render();
+      }
+    };
+    drop.append(input);
+    drop.append(
+      el(
+        "strong",
+        "",
+        catFiles.length
+          ? L(`已选 ${catFiles.length} 条视频待分析`, `${catFiles.length} videos ready to analyze`)
+          : L("选择一堆视频，只做分析不出片", "Select videos to analyze only (no rendering)"),
+      ),
+    );
+    drop.append(el("p", "ai-muted", L("自动生成每个视频的标题、描述、标签和关键帧快照。", "Generates title, description, tags, and snapshots for every clip.")));
+    scroll.append(drop);
+
+    const optRow = el("div", "ai-row");
+    const nameInput = el("input", "ai-input");
+    nameInput.placeholder = L("集合名称（可选）", "Collection name (optional)");
+    nameInput.value = catName;
+    nameInput.oninput = () => { catName = nameInput.value; };
+    const modeSel = el("select", "ai-select");
+    const optSem = document.createElement("option");
+    optSem.value = "semantic";
+    optSem.textContent = L("语义分析（标题+描述+快照）", "AI Semantic (title+desc+snapshots)");
+    const optBasic = document.createElement("option");
+    optBasic.value = "basic";
+    optBasic.textContent = L("快速技术信息+快照", "Fast metadata + snapshots");
+    modeSel.append(optSem, optBasic);
+    modeSel.value = catBasic ? "basic" : "semantic";
+    modeSel.onchange = () => { catBasic = modeSel.value === "basic"; };
+    optRow.append(nameInput, modeSel);
+    scroll.append(optRow);
+
+    if (["running", "queued"].includes(catScanState)) {
+      scroll.append(el("p", "ai-status-line", L("正在分析视频集合…", "Analyzing clips…")));
+      scroll.append(el("progress", "ai-progress"));
+    }
+
+    if (catItems.length) {
+      const filterRow = el("div", "ai-row");
+      const qInput = el("input", "ai-input");
+      qInput.type = "search";
+      qInput.placeholder = L("搜索标题、描述或标签…", "Filter by title, description, or tag…");
+      qInput.value = catQuery;
+      qInput.oninput = () => { catQuery = qInput.value; render(); };
+      const oriSel = el("select", "ai-select");
+      [["all", L("全部画幅", "All")], ["h", L("横屏", "Landscape")], ["v", L("竖屏", "Portrait")]].forEach(([v, txt]) => {
+        const o = document.createElement("option");
+        o.value = v;
+        o.textContent = txt;
+        o.selected = catOrient === v;
+        oriSel.append(o);
+      });
+      oriSel.onchange = () => { catOrient = oriSel.value; render(); };
+      filterRow.append(qInput, oriSel);
+      scroll.append(filterRow);
+
+      const shown = filteredCatalogItems();
+      scroll.append(el("h3", "ai-section-title", L(`分析结果（${shown.length} / ${catItems.length}）`, `Results (${shown.length} / ${catItems.length})`)));
+      const grid = el("div", "ai-card-grid");
+      for (const item of shown) {
+        const isSel = catSelected.has(item.id);
+        const card = el("div", "ai-clip-card" + (isSel ? " selected" : ""));
+        if (item.thumbnail) {
+          const img = el("img", "ai-clip-thumb");
+          img.src = authedUrl(`/api/catalogs/${encodeURIComponent(catKey)}/preview/${item.thumbnail}`);
+          img.alt = "";
+          card.append(img);
+        }
+        const body = el("div", "ai-clip-body");
+        const top = el("div", "ai-row");
+        top.style.justifyContent = "space-between";
+        top.append(el("div", "ai-clip-title", item.title || item.name));
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = isSel;
+        cb.onclick = (e) => {
+          e.stopPropagation();
+          if (cb.checked) catSelected.add(item.id);
+          else catSelected.delete(item.id);
+          render();
+        };
+        top.append(cb);
+        body.append(top);
+        body.append(el("div", "ai-clip-desc", item.description || item.name));
+        const meta = el("div", "ai-tags");
+        meta.append(el("span", "ai-badge", fmt(item.duration)));
+        if (item.width && item.height) meta.append(el("span", "ai-badge", `${item.width}×${item.height}`));
+        for (const tag of (item.tags || []).slice(0, 3)) {
+          meta.append(el("span", "ai-badge", tag));
+        }
+        body.append(meta);
+        card.append(body);
+        card.onclick = () => {
+          catPreviewIdx = item.id;
+          render();
+        };
+        grid.append(card);
+      }
+      scroll.append(grid);
+    }
+
+    if (statusMsg) scroll.append(el("p", "ai-status-line " + statusTone, statusMsg));
+
+    const footer = el("div", "ai-left-footer");
+    const row = el("div", "ai-cta-row");
+    const leftBtns = el("div", "ai-row");
+    if (catItems.length) {
+      const exp = el("button", "btn", L("导出分析 JSON", "Export JSON"));
+      exp.type = "button";
+      exp.onclick = () => exportCatalogJson();
+      leftBtns.append(exp);
+    }
+    const rightBtns = el("div", "ai-row");
+    if (catSelected.size) {
+      const prod = el("button", "btn primary", L(`选中 ${catSelected.size} 条去出片`, `Produce ${catSelected.size} selected`));
+      prod.type = "button";
+      prod.disabled = busy;
+      prod.onclick = () => produceSelectedFromCatalog();
+      rightBtns.append(prod);
+    }
+    const scanBtn = el("button", "btn" + (catSelected.size ? "" : " primary"), L("开始分析", "Start Analysis"));
+    scanBtn.type = "button";
+    scanBtn.disabled = !catFiles.length || busy;
+    scanBtn.onclick = () => startCatalogScan();
+    rightBtns.append(scanBtn);
+    row.append(leftBtns, rightBtns);
+    footer.append(row);
+    return { scroll, footer };
+  }
+
   function renderRight(job, phase) {
     const right = el("div", "ai-right");
     const head = el("div", "ai-preview-head");
+    const stage = el("div", "ai-preview-stage");
+
+    if (intent === "analyze") {
+      const item = catItems.find((i) => i.id === catPreviewIdx);
+      if (item) {
+        head.append(el("strong", "", item.title || item.name));
+        head.append(el("span", "ai-muted", `${fmt(item.duration)} · ${item.width}×${item.height}`));
+        const video = document.createElement("video");
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.src = authedUrl(`/api/catalogs/${encodeURIComponent(catKey)}/preview/${catRevision}/${item.id}/video`);
+        stage.append(video);
+        right.append(head, stage);
+        if (item.keyframes?.length) {
+          const strip = el("div", "ai-keyframe-strip");
+          for (const kf of item.keyframes) {
+            const img = el("img");
+            img.src = authedUrl(`/api/catalogs/${encodeURIComponent(catKey)}/preview/${kf.path}`);
+            img.title = fmt(kf.time);
+            strip.append(img);
+          }
+          right.append(strip);
+        }
+        if (item.description) right.append(el("p", "ai-muted", item.description));
+      } else {
+        head.append(el("span", "ai-muted", L("素材预览", "Clip preview")));
+        stage.append(el("div", "ai-empty-preview", L("分析完成后，点击任意卡片即可预览视频与全部快照。", "Click any analyzed card to preview the clip and snapshots.")));
+        right.append(head, stage);
+      }
+      return right;
+    }
+
+    if (intent === "batch") {
+      const activeItem = batchItems.find((i) => i.id === batchSelectedId) || batchItems[0];
+      head.append(el("span", "ai-muted", activeItem ? activeItem.name : L("批量预览", "Batch preview")));
+      stage.append(
+        el(
+          "div",
+          "ai-empty-preview",
+          activeItem
+            ? L("点击左侧队列中的任意视频可进入单视频审阅与预览。", "Click any item in the queue to open its preview and script.")
+            : L("上传多条视频后，这里展示处理队列预览。", "Add multiple videos to start batch production."),
+        ),
+      );
+      right.append(head, stage);
+      return right;
+    }
+
     const toggles = el("div", "ai-intents");
     if (job) {
       const srcBtn = el("button", "", L("原片预览", "Source"));
       srcBtn.type = "button";
       const finalActive = previewMode === "final" || (previewMode === "auto" && job.has_final && !(job.status?.pending_stages || []).length);
       srcBtn.setAttribute("aria-pressed", String(!finalActive));
-      srcBtn.onclick = () => {
-        previewMode = "source";
-        render();
-      };
+      srcBtn.onclick = () => { previewMode = "source"; render(); };
       const finBtn = el("button", "", L("成片预览", "Output"));
       finBtn.type = "button";
       finBtn.disabled = !job.has_final;
       finBtn.setAttribute("aria-pressed", String(finalActive));
-      finBtn.onclick = () => {
-        previewMode = "final";
-        render();
-      };
+      finBtn.onclick = () => { previewMode = "final"; render(); };
       toggles.append(srcBtn, finBtn);
     }
     head.append(toggles);
     if (job?.video?.name) head.append(el("span", "ai-muted", job.video.name));
     right.append(head);
 
-    const stage = el("div", "ai-preview-stage");
     if (phase === "analyze" && state.stage === "vlm" && job?.analysis_frames?.length) {
-      const activeFrame =
-        job.analysis_frames.find((f) => f.id === state.focusScene) || job.analysis_frames.at(-1);
+      const activeFrame = job.analysis_frames.find((f) => f.id === state.focusScene) || job.analysis_frames.at(-1);
       const img = el("img");
       img.src = authedUrl(activeFrame.url);
       img.alt = "";
       stage.append(img);
-      const banner = el(
-        "div",
-        "ai-analysis-banner",
-        `#${activeFrame.id} · ${fmt(activeFrame.start)} — ${activeFrame.summary || L("正在理解画面…", "Analyzing scene…")}`,
+      stage.append(
+        el(
+          "div",
+          "ai-analysis-banner",
+          `#${activeFrame.id} · ${fmt(activeFrame.start)} — ${activeFrame.summary || L("正在理解画面…", "Analyzing scene…")}`,
+        ),
       );
-      stage.append(banner);
     } else if (job) {
       const src = effectivePreviewUrl(job);
       if (src) {
@@ -707,20 +1340,24 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     const key = job ? `${job.id}:${job.active_run_id || ""}` : "";
     if (key !== lastJobKey) {
       lastJobKey = key;
-      activeSegId = null;
     }
     const phase = phaseOf(job);
-    clearRoot();
+    root.textContent = "";
     root.append(renderHeader(job, phase));
     const body = el("div", "ai-body");
     const left = el("div", "ai-left");
-    const content = showProjects
-      ? renderProjectsLeft()
-      : !job
-        ? renderImportLeft()
-        : phase === "analyze"
-          ? renderAnalysisFeed(job)
-          : renderScriptWorkspace(job);
+    const content =
+      intent === "batch"
+        ? renderBatchLeft()
+        : intent === "analyze"
+          ? renderAnalyzeLeft()
+          : showProjects
+            ? renderProjectsLeft()
+            : !job
+              ? renderImportLeft()
+              : phase === "analyze"
+                ? renderAnalysisFeed(job)
+                : renderScriptWorkspace(job);
     left.append(content.scroll, content.footer);
     body.append(left, renderRight(job, phase));
     root.append(body);

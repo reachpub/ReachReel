@@ -455,3 +455,155 @@
   text-align: center;
   padding: 24px;
 }
+
+.ai-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ai-input {
+  flex: 1;
+  min-width: 140px;
+  border-radius: 8px;
+  border: 1px solid #2f3b56;
+  background: #0c121e;
+  color: #eef2ff;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.ai-select {
+  border-radius: 8px;
+  border: 1px solid #2f3b56;
+  background: #0c121e;
+  color: #eef2ff;
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.ai-mode-pills {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: #0a0f18;
+  border: 1px solid #263047;
+}
+
+.ai-mode-pills button {
+  border: 0;
+  background: transparent;
+  color: #9aa7c2;
+  padding: 5px 12px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.ai-mode-pills button[aria-pressed="true"] {
+  background: #5b6cf9;
+  color: #fff;
+}
+
+.ai-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  background: #1d2740;
+  color: #a9b8d8;
+}
+
+.ai-badge.ok {
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+
+.ai-badge.busy {
+  background: rgba(91, 108, 249, 0.22);
+  color: #c7d2fe;
+}
+
+.ai-badge.err {
+  background: rgba(244, 63, 94, 0.18);
+  color: #fda4af;
+}
+
+.ai-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 12px;
+}
+
+.ai-clip-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #28344f;
+  border-radius: 11px;
+  background: #141c2e;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color 0.15s;
+}
+
+.ai-clip-card:hover,
+.ai-clip-card.selected {
+  border-color: #6b7cff;
+}
+
+.ai-clip-thumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #090d15;
+}
+
+.ai-clip-body {
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ai-clip-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #edf2ff;
+  line-height: 1.35;
+}
+
+.ai-clip-desc {
+  font-size: 12.5px;
+  color: #9aa8c4;
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.ai-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.ai-keyframe-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-top: 8px;
+  flex: none;
+}
+
+.ai-keyframe-strip img {
+  width: 96px;
+  height: 56px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid #25304a;
+  flex: none;
+}
