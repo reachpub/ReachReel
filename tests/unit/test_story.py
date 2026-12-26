@@ -366,3 +366,64 @@ class StoryTest(unittest.TestCase):
             [s.text for s in result],
             ["Steam rises above the basin.", "Ahead, visitors stroll along the wooden boardwalk."],
         )
+
+    def test_director_brief_flows_into_draft_and_polish_and_review_uses_context_check(self):
+        scenes = [
+            Scene(1, 0.0, 8.0, summary="Fiery sunset clouds glow over the dark ocean."),
+            Scene(2, 8.0, 16.0, summary="Deep orange light reflects across the water."),
+            Scene(3, 16.0, 24.0, summary="No identifiable person or object."),
+        ]
+        outline_reply = json.dumps({
+            "thesis": "A striking ocean sunset filled with glowing clouds.",
+            "mood": "warm and awestruck",
+            "chapters": [{
+                "title": "Glowing horizon",
+                "abstract": "Focus on the vivid sunset clouds and water reflection.",
+                "mood": "awestruck",
+                "start_window": "1",
+                "end_window": "2",
+            }],
+            "drop_windows": ["3"],
+            "windows": {
+                "1": {"anchor": "1:1", "purpose": "Open on the glowing sunset clouds"},
+                "2": {"anchor": "2:1", "purpose": "Show the orange reflection on the ocean"},
+                "3": {"anchor": "skip", "purpose": "Skip empty filler frame"},
+            },
+        })
+        self.client.chat.side_effect = [
+            '{"count":3,"direction":"","avoid":""}',
+            outline_reply,
+            json.dumps({
+                "1": {"pick": "1:1", "spoken": ""},
+                "2": {"pick": "2:1", "spoken": ""},
+                "3": {"pick": "skip", "spoken": ""},
+            }),
+            json.dumps({
+                "1": "What a sunset sky glowing over the dark sea!",
+                "2": "That deep orange light mirrors across the water.",
+            }),
+            '{"1":{"issue":"","ok":true},"2":{"issue":"","ok":true}}',
+            '[{"id":1,"supported":true},{"id":2,"supported":true}]',
+        ]
+        result = generate_script(
+            scenes, duration=24.0, client=self.client, style="", brief="Sunset over the sea.",
+            profile=VideoProfile(genre="scenery", subject="sunset clouds over the ocean", narration_strategy="observe"),
+            content_language="en", cps=14,
+        )
+        self.assertEqual(len(result), 2)
+        draft_payload = json.loads(self.client.chat.call_args_list[2].args[0][1]["content"])
+        self.assertEqual(draft_payload["story_brief"]["thesis"], "A striking ocean sunset filled with glowing clouds.")
+        self.assertEqual(draft_payload["story_brief"]["drop_windows"], ["3"])
+        polish_payload = json.loads(self.client.chat.call_args_list[3].args[0][1]["content"])
+        self.assertEqual(polish_payload["story_brief"]["chapters"][0]["title"], "Glowing horizon")
+        # Confirm _review_story_wording uses contextual paraphrase check, not strict action check.
+        verify_prompt = self.client.chat.call_args_list[5].args[0][0]["content"]
+        self.assertNotIn("action paraphrase", verify_prompt)
+
+    def test_deep_action_phases_defaults_off_and_respects_env(self):
+        from reachreel.engines.vlm import _deep_action_phases_enabled
+
+        with patch.dict("os.environ", {}, clear=False):
+            self.assertFalse(_deep_action_phases_enabled())
+        with patch.dict("os.environ", {"REACHREEL_DEEP_ACTION_PHASES": "1"}, clear=False):
+            self.assertTrue(_deep_action_phases_enabled())

@@ -1150,7 +1150,7 @@ def _review_story_wording(
             reject(f"review_issue({entry['issue'].strip()[:80]})", segments[int(i) - 1])
         else:
             reject(f"review_rejected(verdict={entry!r})", segments[int(i) - 1])
-    verified = _verify_fact_pairs(client, set(pairs.values()), language, instruction="script.paraphrase_check")
+    verified = _verify_fact_pairs(client, set(pairs.values()), language, instruction="script.context_paraphrase_check")
     accepted = []
     for i, pair in pairs.items():
         if pair in verified:
@@ -1821,11 +1821,13 @@ def generate_script(
                 )
                 for key, segment in catalog.items()
             }
+        story_brief: dict = {}
         story = plan_story(
             client, story_catalog, by_id, language=content_language, brief=brief,
             focus=f"{profile.subject} | {plan.focus}" if profile is not None and profile.subject.strip() else plan.focus,
             style=resolved_style + "\n" + style_guidance + "\n" + editorial,
             duration=duration, budget=target_chars, suggested=min_segments,
+            story_brief_out=story_brief,
         )
         if story is not None:
             originals = [replace(story_catalog[line.evidence_id], id=i) for i, line in enumerate(story, 1)]
@@ -1866,7 +1868,7 @@ def generate_script(
                 if copied >= 2 or (len(editable) <= 2 and copied >= 1):
                     alternate = polish_story(
                         client, content_language, brief, editable,
-                        profile_hint=profile_hint, max_chars=line_caps,
+                        profile_hint=profile_hint, story_brief=story_brief or None, max_chars=line_caps,
                     )
                     LOG.info("Requested whole-story wording for %d copied observations (got %d)",
                              copied, len(alternate))
@@ -1912,7 +1914,7 @@ def generate_script(
                     retry_words = polish_story(
                         client, content_language, brief, retry_sources,
                         feedback={s.id: rejections[s.id] for s in retry_sources},
-                        profile_hint=profile_hint, max_chars=line_caps,
+                        profile_hint=profile_hint, story_brief=story_brief or None, max_chars=line_caps,
                     )
                     retry_candidates = []
                     for original in retry_sources:

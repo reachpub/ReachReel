@@ -79,43 +79,96 @@ def _object(properties: dict) -> dict:
 
 def _outline(
     client: OllamaClient, language: str, context: dict, groups: list[dict[str, str]],
-) -> dict[str, dict[str, str]]:
-    """Build a bounded, source-linked plan shared across draft calls."""
+) -> tuple[dict[str, dict[str, str]], dict]:
+    """Build a bounded 3-level director brief (thesis, chapters, passage anchors).
+
+    Accepts either the structured ARC-Chapter-style envelope
+    ``{thesis, mood, chapters, drop_windows, windows}`` or a legacy flat
+    ``{window_id: {anchor, purpose}}`` mapping for backward compatibility.
+    """
     windows = {str(i): {k: v[:120] for k, v in group.items()} for i, group in enumerate(groups, 1)}
     # Retain coverage of every passage even when the catalog is dense.
     if sum(len(v.encode()) for group in windows.values() for v in group.values()) > 18000:
         windows = {i: {k: group[k][:60] for k in list(group)[:5]} for i, group in windows.items()}
-    schema = _object({i: _object({
+    window_schema = _object({i: _object({
         "anchor": {"type": "string", "enum": [*group, "skip"]},
         "purpose": {"type": "string", "maxLength": 100},
     }) for i, group in windows.items()})
+    chapter_schema = _object({
+        "title": {"type": "string", "maxLength": 60},
+        "abstract": {"type": "string", "maxLength": 160},
+        "mood": {"type": "string", "maxLength": 60},
+        "start_window": {"type": "string", "enum": list(windows)},
+        "end_window": {"type": "string", "enum": list(windows)},
+    })
+    schema = _object({
+        "thesis": {"type": "string", "maxLength": 200},
+        "mood": {"type": "string", "maxLength": 80},
+        "chapters": {"type": "array", "items": chapter_schema, "maxItems": 4},
+        "drop_windows": {"type": "array", "items": {"type": "string", "enum": list(windows)}},
+        "windows": window_schema,
+    })
     try:
         raw = client.chat([
             {"role": "system", "content": load_prompt(language, "story_outline")},
             {"role": "user", "content": json.dumps({**context, "windows": windows}, ensure_ascii=False)},
-        ], temperature=0, max_tokens=2400, response_schema=schema, retries=1)
+        ], temperature=0, max_tokens=2800, response_schema=schema, retries=1)
         result = json.loads(raw)
-        if not isinstance(result, dict) or result.keys() != windows.keys():
-            return {}
+        if not isinstance(result, dict):
+            return {}, {}
+        brief: dict = {}
+        raw_windows = result
+        if isinstance(result.get("windows"), dict):
+            raw_windows = result["windows"]
+            thesis = str(result.get("thesis") or "").strip()[:200]
+            mood = str(result.get("mood") or "").strip()[:80]
+            chapters = []
+            for ch in result.get("chapters") or []:
+                if (isinstance(ch, dict) and isinstance(ch.get("title"), str)
+                        and isinstance(ch.get("abstract"), str)
+                        and ch.get("start_window") in windows
+                        and ch.get("end_window") in windows):
+                    chapters.append({
+                        "title": ch["title"].strip()[:60],
+                        "abstract": ch["abstract"].strip()[:160],
+                        "mood": str(ch.get("mood") or "").strip()[:60],
+                        "start_window": ch["start_window"],
+                        "end_window": ch["end_window"],
+                    })
+            drop_windows = [
+                w for w in (result.get("drop_windows") or [])
+                if isinstance(w, str) and w in windows
+            ]
+            if thesis:
+                brief["thesis"] = thesis
+            if mood:
+                brief["mood"] = mood
+            if chapters:
+                brief["chapters"] = chapters
+            if drop_windows:
+                brief["drop_windows"] = list(dict.fromkeys(drop_windows))
+        if raw_windows.keys() != windows.keys():
+            return {}, {}
         plan = {}
         for i, options in windows.items():
-            entry = result[i]
+            entry = raw_windows[i]
             if not isinstance(entry, dict) or not isinstance(entry.get("purpose"), str):
-                return {}
+                return {}, {}
             anchor = entry.get("anchor")
             if not isinstance(anchor, str) or anchor not in [*options, "skip"]:
-                return {}
+                return {}, {}
             plan[i] = {"anchor": anchor, "purpose": entry["purpose"][:100]}
-        return plan
+        return plan, brief
     except (OllamaError, ValueError, RecursionError):
         LOG.warning("Whole-story planning unavailable, continuing with local windows")
-        return {}
+        return {}, {}
 
 
 def polish_story(
     client: OllamaClient, language: str, brief: str, lines: list[NarrationSegment], *,
     feedback: dict[int, str] | None = None,
     profile_hint: dict[str, str] | None = None,
+    story_brief: dict | None = None,
     max_chars: dict[int, int] | None = None,
 ) -> dict[int, str]:
     """Request one editorial pass when the writer copied most of the observations."""
@@ -123,6 +176,8 @@ def polish_story(
     if not facts:
         return {}
     payload: dict = {"brief": brief, "facts": facts}
+    if story_brief:
+        payload["story_brief"] = story_brief
     if max_chars:
         payload["max_chars"] = {str(k): int(v) for k, v in max_chars.items() if str(k) in facts and v > 0}
     if profile_hint:
@@ -148,6 +203,7 @@ def polish_story(
 def plan_story(
     client: OllamaClient, catalog: dict[str, NarrationSegment], scenes: dict[int, Scene], *,
     language: str, brief: str, focus: str, style: str, duration: float, budget: int, suggested: int,
+    story_brief_out: dict | None = None,
 ) -> list[StoryLine] | None:
     """Return None on unusable model output, keeping explicit silence distinct."""
     available = len({s.scene_ids[0] for s in catalog.values()})
@@ -208,10 +264,17 @@ def plan_story(
                                          for v in topical.values())):
                 groups[i] = topical
     if count >= 3:
-        outline = _outline(client, language, {**context, "count": count}, groups)
+        outline, story_brief = _outline(client, language, {**context, "count": count}, groups)
         if outline:
             context["outline"] = outline
             LOG.info("Narration outline linked %d passages", len(outline))
+        if story_brief:
+            context["story_brief"] = story_brief
+            if story_brief_out is not None:
+                story_brief_out.update(story_brief)
+            LOG.info("Director brief thesis=%r chapters=%d drop=%s",
+                     story_brief.get("thesis", ""), len(story_brief.get("chapters", [])),
+                     story_brief.get("drop_windows", []))
     completed = 0
     LOG.info("Narration story plan: %d beats across %d eligible scenes", count, available)
     lines: list[StoryLine] = []

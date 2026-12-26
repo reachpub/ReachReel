@@ -2858,6 +2858,10 @@ def _confirm_action_phases(
     return phrase, visual.witnesses, verified, visual.identity
 
 
+def _deep_action_phases_enabled() -> bool:
+    return os.environ.get("REACHREEL_DEEP_ACTION_PHASES", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _recover_action_phases(
     client: OllamaClient, scene: Scene, entities: list[SceneEntity], events: list[EntityEventCandidate],
     visibility: SubjectVisibility | None, sample_frames: FrameSampler, crop_frame: FrameCropper | None, language: str,
@@ -2950,7 +2954,10 @@ def _iter_actor_phase_reviews(
             if action_visibility_gap({**gap, "end": following["time"]}, visibility):
                 break
             context_end = following["time"]
-        for index in range(0, max(1, len(samples) - 4), 8):
+        max_batches = 8 if _deep_action_phases_enabled() else 1
+        for batch_index, index in enumerate(range(0, max(1, len(samples) - 4), 8)):
+            if batch_index >= max_batches:
+                break
             batch = samples[index:index + _PHASE_BATCH_SIZE]
             if len(batch) < 5 or (sheet := _action_phase_sheet(batch)) is None:
                 continue
@@ -4278,7 +4285,7 @@ def _analyze_shot(
 
     frame_facts = _verified_frame_facts(client, candidates, scene, evidence, content_language)
     if not timed_actions and sample_frames is not None:
-        if not cut_candidates:
+        if not cut_candidates and (visibility is not None or _deep_action_phases_enabled()):
             timed_actions = _recover_action_phases(client, scene, entities, entity_events, visibility,
                                                   sample_frames, crop_frame, content_language, evidence=evidence)
         if not frame_facts and visibility is not None:
