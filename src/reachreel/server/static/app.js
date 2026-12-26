@@ -3381,20 +3381,32 @@
         state.job.cuts && state.job.cuts.clips
           ? state.job.cuts.clips.map((c) => ({ start: c.start, end: c.end }))
           : [{ start: 0, end: srcDur }];
+      const isSourcePreview = !(state.previewMode === "final" && state.job.has_final);
       let cursor = 0;
       const nextClips = [];
       let splitDone = false;
       for (const c of clips) {
         const dur = c.end - c.start;
-        if (!splitDone && playT > cursor + 0.15 && playT < cursor + dur - 0.15) {
-          const splitSrc = Number((c.start + (playT - cursor)).toFixed(3));
-          nextClips.push({ start: c.start, end: splitSrc });
-          nextClips.push({ start: splitSrc, end: c.end });
-          splitDone = true;
+        if (isSourcePreview) {
+          if (!splitDone && playT > c.start + 0.15 && playT < c.end - 0.15) {
+            const splitSrc = Number(playT.toFixed(3));
+            nextClips.push({ start: c.start, end: splitSrc });
+            nextClips.push({ start: splitSrc, end: c.end });
+            splitDone = true;
+          } else {
+            nextClips.push(c);
+          }
         } else {
-          nextClips.push(c);
+          if (!splitDone && playT > cursor + 0.15 && playT < cursor + dur - 0.15) {
+            const splitSrc = Number((c.start + (playT - cursor)).toFixed(3));
+            nextClips.push({ start: c.start, end: splitSrc });
+            nextClips.push({ start: splitSrc, end: c.end });
+            splitDone = true;
+          } else {
+            nextClips.push(c);
+          }
+          cursor += dur;
         }
-        cursor += dur;
       }
       if (!splitDone) {
         showToast("Move playhead inside a clip to split.");

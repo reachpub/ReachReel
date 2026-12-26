@@ -89,6 +89,20 @@ class ConfigFileEditingTests(unittest.TestCase):
 
 
 class ConfigCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from reachreel.i18n import current_language, set_language
+
+        self._prev_lang = current_language()
+        set_language("en")
+        self._env_patch = patch.dict("os.environ", {"REACHREEL_UI_LANGUAGE": "en"})
+        self._env_patch.start()
+
+    def tearDown(self) -> None:
+        from reachreel.i18n import set_language
+
+        self._env_patch.stop()
+        set_language(self._prev_lang)
+
     def _run(self, *argv: str) -> str:
         buffer = io.StringIO()
         with redirect_stdout(buffer):

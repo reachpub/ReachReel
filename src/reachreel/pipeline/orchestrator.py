@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import secrets
 import shlex
 import shutil
 import time
@@ -968,7 +969,20 @@ class Pipeline:
                 )
         self.bgm_disabled = chosen is None
         self.bgm_source = chosen
-        self.bgm_metadata = bgm_metadata(chosen) if chosen else None
+        saved_manifest = _read_dict_json(self.manifest_path)
+        saved_meta = saved_manifest.get("bgm_metadata")
+        saved_source = saved_manifest.get("bgm_source")
+        if chosen:
+            same_as_saved = False
+            if isinstance(saved_source, str) and saved_source:
+                with suppress(OSError):
+                    same_as_saved = Path(saved_source).expanduser().resolve() == chosen.resolve()
+            if same_as_saved and isinstance(saved_meta, dict) and saved_meta:
+                self.bgm_metadata = dict(saved_meta)
+            else:
+                self.bgm_metadata = bgm_metadata(chosen)
+        else:
+            self.bgm_metadata = None
         if chosen:
             if chosen.resolve() != self.bgm_path.resolve():
                 prepare_bgm_loop(chosen, duration, self.bgm_path)
@@ -1048,6 +1062,12 @@ class Pipeline:
         timeline_segments: list[NarrationSegment] | None = None
         if narration_mode == "segments" and self.timeline_path.is_file():
             timeline_segments = _load_segments(read_json(self.timeline_path, {}) or {})
+        manifest_data = _read_dict_json(self.manifest_path)
+        export_bgm = (
+            None
+            if manifest_data.get("no_bgm") is True
+            else (self.bgm_path if self.bgm_path.is_file() else None)
+        )
         write_edit_bundle(
             destination,
             source=self.load_video(),
@@ -1056,7 +1076,7 @@ class Pipeline:
             mix=self.mix_path if self.mix_path.is_file() else None,
             settings=self.settings,
             video_format=video_format,
-            bgm=self.bgm_path if self.bgm_path.is_file() else None,
+            bgm=export_bgm,
             scenes=scenes_list,
             cuts=self.load_cuts(),
             segments=timeline_segments,
@@ -1443,8 +1463,16 @@ class Pipeline:
             self.imports_dir.mkdir(parents=True, exist_ok=True)
             by_id = {seg.id: seg for seg in segments}
             for seg_id, path in segment_audio:
-                dst_wav = self.imports_dir / f"seg_{seg_id:03d}.wav"
-                duration = normalize_audio_wav(path.expanduser().resolve(), dst_wav, channels=1, sample_rate=48000)
+                staged_wav = self.imports_dir / f".tmp_seg_{seg_id:03d}_{secrets.token_hex(6)}.wav"
+                try:
+                    duration = normalize_audio_wav(
+                        path.expanduser().resolve(), staged_wav, channels=1, sample_rate=48000,
+                    )
+                    digest = sha1_file(staged_wav)[:12]
+                    dst_wav = self.imports_dir / f"seg_{seg_id:03d}_{digest}.wav"
+                    staged_wav.replace(dst_wav)
+                finally:
+                    staged_wav.unlink(missing_ok=True)
                 by_id[seg_id].audio_override = f"imports/{dst_wav.name}"
                 by_id[seg_id].duration = duration
 
@@ -3484,6 +3512,29 @@ def _witness_labels(segment: NarrationSegment, original: dict[int, Scene], retai
     return labels
 
 
+def _split_md_table_row(inner: str) -> list[str]:
+    """Split a Markdown table row on unescaped ``|`` delimiters."""
+    cells: list[str] = []
+    buf: list[str] = []
+    escaped = False
+    for ch in inner:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+            continue
+        if ch == "\\":
+            buf.append(ch)
+            escaped = True
+            continue
+        if ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            continue
+        buf.append(ch)
+    cells.append("".join(buf).strip())
+    return cells
+
+
 def _parse_script_md_updates(path: Path) -> dict[int, str]:
     """Extract ``segment_id -> text`` rows from a ``script.md`` review table."""
     updates: dict[int, str] = {}
@@ -3491,7 +3542,7 @@ def _parse_script_md_updates(path: Path) -> dict[int, str]:
         stripped = line.strip()
         if not stripped.startswith("|") or not stripped.endswith("|"):
             continue
-        cells = [cell.strip() for cell in stripped[1:-1].split("|")]
+        cells = _split_md_table_row(stripped[1:-1])
         if len(cells) < 5:
             continue
         if not cells[0].isdigit():

@@ -8,7 +8,7 @@ the work directory.
 from __future__ import annotations
 
 import hashlib
-import shutil
+from contextlib import suppress
 from pathlib import Path
 
 from platformdirs import user_cache_dir
@@ -70,10 +70,60 @@ def tts_cache_path(root: Path, key: str) -> Path:
     return tts_cache_dir(root) / f"{key}.wav"
 
 
+_OWNED_CACHE_LAYOUT: tuple[tuple[str, str], ...] = (
+    ("vlm", ".json"),
+    ("tts", ".wav"),
+)
+
+
+def validate_cache_root(root: Path) -> Path:
+    """Ensure ``root`` is a safe directory target for cache inspection or cleanup."""
+    if root.is_symlink():
+        raise ValueError(f"Refusing to operate on symlink cache directory: {root}")
+    if root.exists() and not root.is_dir():
+        raise ValueError(f"Configured cache path is not a directory: {root}")
+    resolved = root.expanduser().resolve()
+    if resolved == resolved.parent:
+        raise ValueError(f"Refusing to operate on filesystem root as cache directory: {resolved}")
+    try:
+        home = Path.home().resolve()
+    except RuntimeError:
+        home = None
+    if home is not None and resolved == home:
+        raise ValueError(f"Refusing to operate on home directory as cache directory: {resolved}")
+    return resolved
+
+
+def _owned_cache_files(root: Path) -> list[Path]:
+    """Return only ReachReel-owned cache files inside ``root``."""
+    resolved = validate_cache_root(root)
+    if not resolved.exists():
+        return []
+    files: list[Path] = []
+    for subdir_name, suffix in _OWNED_CACHE_LAYOUT:
+        subdir = resolved / subdir_name
+        if not subdir.exists() or subdir.is_symlink() or not subdir.is_dir():
+            continue
+        try:
+            entries = sorted(subdir.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            if entry.suffix.lower() != suffix:
+                continue
+            try:
+                if not entry.resolve().is_relative_to(resolved):
+                    continue
+            except OSError:
+                continue
+            files.append(entry)
+    return files
+
+
 def cache_stats(root: Path) -> dict[str, int]:
-    if not root.exists():
-        return {"files": 0, "bytes": 0}
-    files = [path for path in root.rglob("*") if path.is_file()]
+    files = _owned_cache_files(root)
     total = 0
     for path in files:
         try:
@@ -84,12 +134,28 @@ def cache_stats(root: Path) -> dict[str, int]:
 
 
 def clean_cache(root: Path) -> dict[str, int]:
-    stats = cache_stats(root)
-    if root.is_file():
-        root.unlink()
-    elif root.exists():
-        shutil.rmtree(root)
-    return stats
+    resolved = validate_cache_root(root)
+    if not resolved.exists():
+        return {"files": 0, "bytes": 0}
+    files = _owned_cache_files(resolved)
+    total = 0
+    removed = 0
+    for path in files:
+        try:
+            size = path.stat().st_size
+            path.unlink()
+            total += size
+            removed += 1
+        except OSError:
+            continue
+    for subdir_name, _ in _OWNED_CACHE_LAYOUT:
+        subdir = resolved / subdir_name
+        if subdir.exists() and not subdir.is_symlink() and subdir.is_dir():
+            with suppress(OSError):
+                subdir.rmdir()
+    with suppress(OSError):
+        resolved.rmdir()
+    return {"files": removed, "bytes": total}
 
 
 def format_bytes(size: int) -> str:

@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Restrict `cache clean` and `cache info` to ReachReel-owned cache files (`vlm/*.json`, `tts/*.wav`) and validate the cache root so unrelated files in shared directories are never deleted.
+- Fix Studio job initialization crash on narrated jobs by separating the localized gain label from `#seg-gain-val`, align mix loudness to `loudness`, guard async job switches, convert split coordinates by preview mode, and localize historical/live logs with keyboard-accessible timeline selection.
+- Route Studio `PUT /api/jobs/{id}/settings` through the governed `reel.internal.update_settings` capability under the workdir write lock (409 on contention, 400 on invalid keys), use shared `continuation_stages()` for pending/strict QA scheduling, normalize `profile` and `vlm` in `JobRunner`, and close spawn-time cancellation/shutdown races.
+- Preserve immutable content-hashed imported segment recordings for undo/fingerprinting, persist pending settings on partial `--only` runs, inherit absolute `tts_ref_audio` on resume, prevent compounding timeline speedups above `max_speedup`, reject malformed `cuts.json` and SRT inputs, preserve escaped pipes in Markdown script imports, keep trailing subtitle words and character limits, retain trailing unclosed freeze intervals, escape apostrophes in subtitle render paths, trim exported ambient audio to cuts, preserve imported BGM attribution through mixing, and omit disabled BGM on export.
+- Cache and restore travel arcs in the shared VLM cache, validate Ollama response envelopes, reject zero-image travel analysis with `vlm.no_frames`, support `SayEngine` in `preview_voice()`, match exact model tags in `doctor`, and harden TOML config editing for commented headers, `[tts]` aliases, and `ollama_url` validation.
+- Prevent double-counting repeated key-action labels in `scripts/analyze_benchmark.py`, resolve Homebrew `ffmpeg-full` prefix after installation in `install.sh`, and check both directions for empty changelog sections in `scripts/check_changelog.py`.
+
+## [0.12.0] - 2026-12-24
+
 ### Added
 
 - Add a genre-agnostic diagnostic story review loop (`motion_verified` scope plus `{"issue", "ok"}` verdicts) with one-shot targeted retry feedback, align polish/filter/retry thresholds to 60 s videos, reuse VLM scene analysis when editing `--video-context`, unload local Ollama models between stages, and recommend `qwen3.5:9b` for 24 GB and 32 GB Apple silicon Macs in `reachreel doctor`.
@@ -73,9 +84,8 @@
 ### Fixed
 
 - Studio workers now honor the desktop host’s bytecode policy so processing a video preserves the macOS app signature.
-
 - Studio displays voice cloning and voice detail errors in their respective forms.
-
+- Install the declared lightweight runtime dependencies in CI so subtitle translation tests can run.
 - Name the target language in the translation prompts and reject detected language mismatches before replacing an exported SRT.
 - Keep Studio audio previews, file selections and export results with the correct project. Encode media links for names containing URL punctuation and allow sign-in when browser storage is blocked.
 - Keep the voice library and standalone video checks usable after a saved narrator is removed. Avoid repeating analysis for a storage path change and preserve damaged job manifests on join retries.

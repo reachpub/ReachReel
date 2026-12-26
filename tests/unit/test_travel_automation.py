@@ -125,7 +125,8 @@ class TravelArcVlmTest(unittest.TestCase):
             ],
         }
         client = _FakeArcClient(reply)
-        with patch("reachreel.engines.vlm._encode_frames_content", return_value=[]):
+        fake_encoded = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
+        with patch("reachreel.engines.vlm._encode_frames_content", return_value=fake_encoded):
             arc, results = analyze_travel_arc(client, scenes, content_language="zh")  # type: ignore[arg-type]
         self.assertEqual(client.calls, 1)
         assert arc is not None and results is not None
@@ -150,9 +151,10 @@ class TravelArcVlmTest(unittest.TestCase):
         }
         fake_client = _FakeArcClient(reply)
         arc_out: dict = {}
+        fake_encoded = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
         with (
             patch("reachreel.engines.vlm.OllamaClient", return_value=fake_client),
-            patch("reachreel.engines.vlm._encode_frames_content", return_value=[]),
+            patch("reachreel.engines.vlm._encode_frames_content", return_value=fake_encoded),
         ):
             flags = analyze_scenes(
                 scenes,
@@ -550,7 +552,8 @@ class TravelCurationAndIsolationTest(unittest.TestCase):
             ],
         }
         client = _FakeArcClient(reply)
-        with patch("reachreel.engines.vlm._encode_frames_content", return_value=[]):
+        fake_encoded = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,AA=="}}]
+        with patch("reachreel.engines.vlm._encode_frames_content", return_value=fake_encoded):
             arc, results = analyze_travel_arc(client, scenes, content_language="zh")  # type: ignore[arg-type]
         self.assertEqual(client.calls, 1)
         assert arc is not None and results is not None

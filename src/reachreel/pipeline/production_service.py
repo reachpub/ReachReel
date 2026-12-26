@@ -30,7 +30,7 @@ from .context import (
     validate_job_paths,
 )
 from .diagnostics import workdir_status
-from .job_settings import editable_changes, explicit_job_fields
+from .job_settings import explicit_job_fields
 from .orchestrator import (
     STAGE_ORDER,
     Pipeline,
@@ -501,11 +501,20 @@ def run_make(inputs: Mapping[str, Any], *, preview_only: bool) -> dict[str, Any]
             )
         return {"ok": True, **plan}
 
-    # Explicit make requests can set options for later stages, e.g. --only probe --height.
-    changes = set()
+    # Explicit make requests can set options for later stages, e.g. --only probe --voice-speed 1.5.
+    changes: set[str] = set()
     if manifest and (only or inputs.get("review_script")):
-        fields = explicit_job_fields(inputs.get("config_path"), overrides)
-        changes = editable_changes(manifest, {key: getattr(settings, key) for key in fields})
+        resolved_cfg = resolve_config_path(inputs.get("config_path"), use_installed=False)
+        explicit_fields: set[str] | None = None
+        if resolved_cfg is None:
+            explicit_fields = set(Settings.environment_values())
+            explicit_fields.update(effective_overrides(overrides).keys())
+        changes = settings_changed_stages(settings, manifest, explicit_fields)
+        changes.discard("qa")
+        if no_bgm and not manifest.get("no_bgm"):
+            changes.add("mix")
+        if timing and subtitle_engine(timing) != (manifest.get("subtitle_engine") or "mlx-whisper"):
+            changes.add("subtitles")
     with contextlib.redirect_stdout(sys.stderr):
         out = pipeline.run(
             asr_engine=asr_engine,

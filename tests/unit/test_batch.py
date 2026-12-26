@@ -92,10 +92,15 @@ class BatchPlanningTest(unittest.TestCase):
     def test_saved_selection_rejects_an_entry_that_escapes_the_source_root(self) -> None:
         selection = self.root / "catalog" / "selections" / "shortlist.json"
         selection.parent.mkdir(parents=True)
+        (self.root / "catalog" / "catalog.json").write_text(
+            json.dumps({"schema_version": 1, "source_dir": str(self.source), "items": []}),
+            encoding="utf-8",
+        )
         selection.write_text(json.dumps({
             "schema_version": 1,
             "name": "shortlist",
             "created_at": "example",
+            "source_dir": str(self.source),
             "filters": {},
             "items": [{
                 "relative_path": "../external.mp4",
@@ -105,10 +110,19 @@ class BatchPlanningTest(unittest.TestCase):
             }],
         }), encoding="utf-8")
 
-        with redirect_stdout(io.StringIO()):
+        from contextlib import redirect_stderr
+
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with redirect_stdout(out_buf), redirect_stderr(err_buf):
             result = main(["make", str(selection), "--workspace", str(self.output), "--format", "json"])
 
         self.assertNotEqual(result, 0)
+        combined = (out_buf.getvalue() + "\n" + err_buf.getvalue()).lower()
+        self.assertTrue(
+            "escape" in combined or "outside" in combined or "external.mp4" in combined or "path" in combined,
+            f"Expected path-escape rejection message, got: {combined!r}",
+        )
         self.assertFalse(self.output.exists())
 
     def test_user_config_lives_outside_the_code_checkout(self) -> None:

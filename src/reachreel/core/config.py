@@ -206,30 +206,6 @@ class Settings:
                 data = tomllib.load(fh)
         valid = {f.name for f in fields(cls) if f.init}
         configured: dict[str, Any] = {}
-        tts_aliases = {
-            "engine": "tts_engine",
-            "language": "tts_language",
-            "voice": "voice",
-            "kokoro_model": "kokoro_model",
-            "qwen3_model": "qwen3_model",
-            "indextts_model": "indextts_model",
-            "voice_profile": "voice_profile",
-            "voice_polish": "voice_polish",
-            "say_voice": "say_voice",
-            "speed": "tts_speed",
-            "instruct": "tts_instruct",
-            "ref_audio": "tts_ref_audio",
-            "ref_text": "tts_ref_text",
-            "temperature": "tts_temperature",
-            "top_p": "tts_top_p",
-            "top_k": "tts_top_k",
-            "repetition_penalty": "tts_repetition_penalty",
-            "seed": "tts_seed",
-            "chunk_pause": "tts_chunk_pause_seconds",
-            "chunk_pause_seconds": "tts_chunk_pause_seconds",
-            "pitch": "tts_pitch",
-            "volume": "tts_volume",
-        }
         for key, value in data.items():
             if key == "qa" and isinstance(value, dict):
                 # [qa] table: freeze_min_seconds -> qa_freeze_min_seconds
@@ -240,7 +216,7 @@ class Settings:
             elif key == "tts" and isinstance(value, dict):
                 # Optional [tts] table alias: speed -> tts_speed, etc.
                 for sub_key, sub_value in value.items():
-                    attr = tts_aliases.get(sub_key, sub_key)
+                    attr = _TTS_TABLE_ALIASES.get(sub_key, sub_key)
                     if attr in valid and sub_value is not None:
                         configured[attr] = sub_value
             elif key in valid and value is not None:
@@ -261,10 +237,11 @@ class Settings:
                 value = public_ollama_url(value)
             if key not in valid or value is None:
                 continue
-            # Saved music paths are production inputs. Older relative values lack
-            # the original working directory, so only inherit absolute paths.
+            # Saved music and reference-voice paths are production inputs. Older
+            # relative values lack the original working directory, so only inherit
+            # absolute paths.
             if key not in _PATH_SETTINGS or (
-                key in _BGM_PATH_SETTINGS and Path(str(value)).is_absolute()
+                key in (*_BGM_PATH_SETTINGS, "tts_ref_audio") and Path(str(value)).is_absolute()
             ):
                 setattr(settings, key, value)
         settings.content_language = normalize_content_language(settings.content_language)
@@ -791,6 +768,10 @@ def parse_setting_value(name: str, raw: str) -> Any:
             return float(text)
         except ValueError as exc:
             raise ValueError("a number") from exc
+    if field_name == "ollama_url":
+        if public_ollama_url(text) is None:
+            raise ValueError("a valid http:// or https:// URL")
+        return text
     return text
 
 
@@ -809,14 +790,104 @@ def read_config_file(path: Path) -> dict[str, Any]:
         return tomllib.load(handle)
 
 
+_TTS_TABLE_ALIASES: dict[str, str] = {
+    "engine": "tts_engine",
+    "language": "tts_language",
+    "voice": "voice",
+    "kokoro_model": "kokoro_model",
+    "qwen3_model": "qwen3_model",
+    "indextts_model": "indextts_model",
+    "voice_profile": "voice_profile",
+    "voice_polish": "voice_polish",
+    "say_voice": "say_voice",
+    "speed": "tts_speed",
+    "instruct": "tts_instruct",
+    "ref_audio": "tts_ref_audio",
+    "ref_text": "tts_ref_text",
+    "temperature": "tts_temperature",
+    "top_p": "tts_top_p",
+    "top_k": "tts_top_k",
+    "repetition_penalty": "tts_repetition_penalty",
+    "seed": "tts_seed",
+    "chunk_pause": "tts_chunk_pause_seconds",
+    "chunk_pause_seconds": "tts_chunk_pause_seconds",
+    "pitch": "tts_pitch",
+    "volume": "tts_volume",
+}
+
+
+def _tts_alias_keys(field_name: str) -> tuple[str, ...]:
+    """Return all ``[tts]`` table keys that map to ``field_name``."""
+    keys = [alias for alias, target in _TTS_TABLE_ALIASES.items() if target == field_name]
+    if field_name not in keys and field_name in _TTS_TABLE_ALIASES.values():
+        keys.append(field_name)
+    return tuple(keys)
+
+
+def _is_table_header(line: str, table: str) -> bool:
+    stripped = line.strip()
+    if not stripped.startswith("["):
+        return False
+    code = stripped.split("#", 1)[0].strip()
+    return code == f"[{table}]"
+
+
+def _is_any_table_header(line: str) -> bool:
+    stripped = line.lstrip()
+    if not stripped.startswith("["):
+        return False
+    code = stripped.split("#", 1)[0].strip()
+    return code.startswith("[") and code.endswith("]")
+
+
+def _line_key(line: str) -> str:
+    stripped = line.lstrip()
+    if not stripped or stripped.startswith("#") or "=" not in stripped:
+        return ""
+    return stripped.split("=", 1)[0].strip()
+
+
+def _drop_empty_table(lines: list[str], table: str) -> None:
+    start, end = _section_span(lines, table)
+    if start >= 0 and not any(_line_key(line) for line in lines[start + 1:end]):
+        del lines[start:end]
+        while lines and not lines[-1].strip():
+            lines.pop()
+
+
+def _remove_tts_aliases(lines: list[str], field_name: str) -> bool:
+    alias_keys = set(_tts_alias_keys(field_name))
+    if not alias_keys:
+        return False
+    start, end = _section_span(lines, "tts")
+    if start < 0:
+        return False
+    removed = False
+    for index in range(end - 1, start, -1):
+        if _line_key(lines[index]) in alias_keys:
+            del lines[index]
+            removed = True
+    if removed:
+        _drop_empty_table(lines, "tts")
+    return removed
+
+
+def _atomic_write_toml(path: Path, lines: list[str]) -> None:
+    from .util import atomic_write_text
+
+    rendered = "\n".join(lines).rstrip("\n") + "\n" if lines else ""
+    if rendered:
+        tomllib.loads(rendered)
+    atomic_write_text(path, rendered)
+
+
 def _section_span(lines: list[str], table: str) -> tuple[int, int]:
     """Return the ``[start, end)`` line span of a table's body."""
-    header = f"[{table}]"
     for index, line in enumerate(lines):
-        if line.strip() == header:
+        if _is_table_header(line, table):
             end = len(lines)
             for offset in range(index + 1, len(lines)):
-                if lines[offset].lstrip().startswith("["):
+                if _is_any_table_header(lines[offset]):
                     end = offset
                     break
             return index, end
@@ -838,23 +909,23 @@ def write_config_setting(path: Path, field_name: str, value: Any) -> None:
             lines.extend([f"[{table}]", new_line])
         else:
             for index in range(start + 1, end):
-                if lines[index].split("=", 1)[0].strip() == key:
+                if _line_key(lines[index]) == key:
                     lines[index] = new_line
                     break
             else:
                 lines.insert(end, new_line)
     else:
+        _remove_tts_aliases(lines, field_name)
         first_section = next(
-            (index for index, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines)
+            (index for index, line in enumerate(lines) if _is_any_table_header(line)), len(lines)
         )
         for index in range(first_section):
-            if lines[index].split("=", 1)[0].strip() == key:
+            if _line_key(lines[index]) == key:
                 lines[index] = new_line
                 break
         else:
             lines.insert(first_section, new_line)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+    _atomic_write_toml(path, lines)
 
 
 def remove_config_setting(path: Path, field_name: str) -> bool:
@@ -864,27 +935,28 @@ def remove_config_setting(path: Path, field_name: str) -> bool:
     table = field_table(field_name)
     key = field_key(field_name)
     lines = path.read_text(encoding="utf-8").splitlines()
+    removed = False
     if table:
         start, end = _section_span(lines, table)
-        span = range(start + 1, end) if start >= 0 else range(0)
+        if start >= 0:
+            for index in range(end - 1, start, -1):
+                if _line_key(lines[index]) == key:
+                    del lines[index]
+                    removed = True
+            if removed:
+                _drop_empty_table(lines, table)
     else:
+        removed = _remove_tts_aliases(lines, field_name)
         first_section = next(
-            (index for index, line in enumerate(lines) if line.lstrip().startswith("[")), len(lines)
+            (index for index, line in enumerate(lines) if _is_any_table_header(line)), len(lines)
         )
-        span = range(first_section)
-    for index in span:
-        if lines[index].split("=", 1)[0].strip() == key:
-            del lines[index]
-            if table:
-                # An empty table is noise; drop the header when its last key goes.
-                start, end = _section_span(lines, table)
-                if start >= 0 and not any("=" in line for line in lines[start + 1:end]):
-                    del lines[start:end]
-                    while lines and not lines[-1].strip():
-                        lines.pop()
-            path.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
-            return True
-    return False
+        for index in range(first_section - 1, -1, -1):
+            if _line_key(lines[index]) == key:
+                del lines[index]
+                removed = True
+    if removed:
+        _atomic_write_toml(path, lines)
+    return removed
 
 
 def starter_config(

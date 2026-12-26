@@ -7,7 +7,7 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-from ..core.util import atomic_write_json, read_json
+from ..core.util import atomic_write_json
 from .models import Scene, action_source_range, action_visibility_gap, frame_return_evidence_end
 
 CUTS_SCHEMA_VERSION = 1
@@ -377,9 +377,15 @@ def load_cuts(path: Path) -> CutList | None:
     """Load and validate ``cuts.json`` if it exists; return ``None`` if absent."""
     if not path.is_file():
         return None
-    data = read_json(path, None)
-    if data is None:
-        return None
+    import json
+
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"Malformed cuts file {path.name}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise TypeError(f"Malformed cuts file {path.name}: expected a JSON object.")
     return CutList.from_dict(data)
 
 

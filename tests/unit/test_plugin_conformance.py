@@ -98,16 +98,27 @@ class PluginConformanceTest(unittest.TestCase):
                     )
 
     def test_create_runtime_does_not_import_heavy_ml_modules(self) -> None:
-        # Check relative to a fresh runtime creation; skip only if already loaded by another test.
-        before = set(sys.modules)
-        runtime = create_runtime(include_internal=True)
-        try:
-            newly_loaded = set(sys.modules) - before
-        finally:
-            runtime.close()
+        import json
+        import subprocess
+
+        probe = (
+            "import json, sys; "
+            "from reachreel.capabilities import create_runtime; "
+            "rt = create_runtime(include_internal=True); "
+            "loaded = sorted(sys.modules); "
+            "rt.close(); "
+            "print(json.dumps(loaded))"
+        )
+        proc = subprocess.run(
+            [sys.executable, "-c", probe],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        loaded = json.loads(proc.stdout)
         for mod in _HEAVY_MODULES:
             self.assertFalse(
-                any(name == mod or name.startswith(f"{mod}.") for name in newly_loaded),
+                any(name == mod or name.startswith(f"{mod}.") for name in loaded),
                 f"create_runtime() lazily violated cold-start purity by importing {mod}",
             )
 

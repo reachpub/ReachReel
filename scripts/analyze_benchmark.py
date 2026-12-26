@@ -607,39 +607,53 @@ def score_key_actions(spec, scenes, script):
                     citations.setdefault(key, set()).add(claim)
 
     events = {}
+    parsed_labels = []
     for label in spec["label"]["events"]:
         name, kind, span = label["id"], label["kind"], label["range"]
         phase = label.get("phase")
-        if (name in events or kind not in {"key_pose", "action"} or len(span) != 2
+        if (name in {item[0] for item in parsed_labels} or kind not in {"key_pose", "action"} or len(span) != 2
                 or not all(map(isfinite, span)) or not 0 <= span[0] < span[1]
                 or (phase is not None and (kind != "action" or phase not in {"before", "active", "after"}))):
             raise ValueError(f"Invalid key action label: {label}")
         pattern = re.compile(label["pattern"], re.IGNORECASE)
         subject = re.compile(label.get("subject_pattern", ".*"), re.IGNORECASE)
-        matches = [item for item in observed if item["kind"] == kind and pattern.search(item["text"])
-                   and overlap(span, item["range"]) > 0]
-        attributed = [item for item in matches if subject.search(item["subject"])]
-        verified = [item for item in attributed if phase is None
+        matches = [(idx, item) for idx, item in enumerate(observed) if item["kind"] == kind
+                   and pattern.search(item["text"]) and overlap(span, item["range"]) > 0]
+        attributed = [(idx, item) for idx, item in matches if subject.search(item["subject"])]
+        verified = [(idx, item) for idx, item in attributed if phase is None
                     or span[0] <= item.get("phases", {}).get(phase, -1) <= span[1]]
         review = [item for item in candidates if pattern.search(item["text"]) and overlap(span, item["range"]) > 0]
-        if len(verified) > 1:
-            events[name] = {"status": "ambiguous", "evidence": verified}
-        elif verified:
+        parsed_labels.append((name, kind, phase, label, matches, attributed, verified, review))
+
+    # One observation may support distinct phases of the same action (e.g. before vs after),
+    # but it must not double-count two separate repetition labels sharing the same (kind, phase).
+    shared_claims: dict[tuple[str, str | None, int], int] = {}
+    for _, kind, phase, _, _, _, verified, _ in parsed_labels:
+        for idx, _ in verified:
+            key = (kind, phase, idx)
+            shared_claims[key] = shared_claims.get(key, 0) + 1
+
+    for name, kind, phase, label, matches, attributed, verified, review in parsed_labels:
+        verified_items = [item for _, item in verified]
+        exclusive_verified = [item for idx, item in verified if shared_claims.get((kind, phase, idx), 0) == 1]
+        if len(verified) > 1 or (verified and not exclusive_verified):
+            events[name] = {"status": "ambiguous", "evidence": verified_items}
+        elif exclusive_verified:
             evidence_kind = "frame_fact" if kind == "key_pose" else "action"
             spoken_pattern = re.compile(label.get("narration_pattern", label["pattern"]), re.IGNORECASE)
             cited = False
-            for item in verified:
+            for item in exclusive_verified:
                 claims = citations.get((item["scene_id"], evidence_kind, *item["range"], item["text"]), ())
                 if any(map(spoken_pattern.search, claims)):
                     cited = True
                     break
-            events[name] = {"status": "confirmed", "evidence": verified,
+            events[name] = {"status": "confirmed", "evidence": exclusive_verified,
                             "missing_narration": None if script is None and label.get("narration")
                             else bool(label.get("narration") and not cited)}
         elif attributed:
-            events[name] = {"status": "displaced", "evidence": attributed, "expected_phase": phase}
+            events[name] = {"status": "displaced", "evidence": [item for _, item in attributed], "expected_phase": phase}
         elif matches:
-            events[name] = {"status": "misattributed", "evidence": matches}
+            events[name] = {"status": "misattributed", "evidence": [item for _, item in matches]}
         else:
             events[name] = {"status": "review_only" if review else "missed", "candidates": review}
     return {"events": events, "unsupported_claims": unsupported, "unexpected": observed if not events else []}

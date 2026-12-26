@@ -1259,10 +1259,12 @@ def preview_voice(
     if hasattr(engine, "language"):
         engine.language()
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    return engine.synthesize(
-        sample_text,
-        out_wav,
-        speed=preview_settings.tts_speed,
-        voice=resolved_voice,
-        instruct=preview_settings.tts_instruct,
-    )
+    if getattr(engine, "supports_segment_overrides", not isinstance(engine, SayEngine)):
+        return engine.synthesize(
+            sample_text,
+            out_wav,
+            speed=preview_settings.tts_speed,
+            voice=resolved_voice,
+            instruct=preview_settings.tts_instruct,
+        )
+    return engine.synthesize(sample_text, out_wav, speed=preview_settings.tts_speed)

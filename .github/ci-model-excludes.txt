@@ -1,0 +1,4 @@
+# Model-free tests skip these speech synthesis and transcription dependencies.
+misaki
+mlx-audio
+mlx-whisper

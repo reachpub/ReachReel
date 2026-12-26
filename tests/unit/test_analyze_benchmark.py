@@ -645,6 +645,8 @@ class AnalyzeBenchmarkTests(unittest.TestCase):
                 self.assertIsNotNone(cmd)
             finally:
                 runtime.close()
+            self.assertIn("--config-path", rest)
+            self.assertEqual(Path(rest[rest.index("--config-path") + 1]), Path("bench.toml"))
             if cmd_name == "analyze":
                 idx = rest.index("--workspace")
                 self.assertEqual(Path(rest[idx + 1]), case)

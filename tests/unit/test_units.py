@@ -1970,7 +1970,9 @@ class UnitTests(unittest.TestCase):
                 "volume = 1.15\n",
                 encoding="utf-8",
             )
-            settings = Settings.load(cfg)
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("REACHREEL_")}
+            with patch.dict(os.environ, clean_env, clear=True):
+                settings = Settings.load(cfg)
         self.assertEqual(settings.tts_engine, "qwen3")
         self.assertAlmostEqual(settings.tts_speed, 0.92)
         self.assertEqual(settings.tts_instruct, "轻松聊天感")

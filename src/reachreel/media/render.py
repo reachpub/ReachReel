@@ -21,7 +21,7 @@ LOG = logging.getLogger("reachreel.media.render")
 
 def _escape_filter_path(path: Path) -> str:
     text = str(path.resolve()).replace("\\", "/")
-    text = text.replace(":", "\\:").replace("'", "\\'")
+    text = text.replace(":", "\\:").replace("'", "'\\\\\\''")
     return text
 
 
