@@ -361,7 +361,13 @@ class StudioState:
                 evidence_scenes = [{"id": scene.id, "start": scene.start} for scene in raw_scenes]
                 if active_stage == "vlm":
                     analysis_frames = [
-                        {"id": scene.id, "start": scene.start, "url": urls[0]}
+                        {
+                            "id": scene.id,
+                            "start": scene.start,
+                            "end": scene.end,
+                            "summary": scene.summary,
+                            "url": urls[0],
+                        }
                         for scene in raw_scenes if (urls := frame_urls(scene))
                     ]
                 active_scenes = raw_scenes

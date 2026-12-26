@@ -845,6 +845,22 @@ class StudioServerTest(unittest.TestCase):
         self.assertIsInstance(payload["disk_free_gb"], (int, float))
         self.assertNotIn("Memory", payload["missing"])
 
+    def test_analysis_frames_include_summary_and_end_during_vlm(self) -> None:
+        with patch.object(
+            self.state.runner,
+            "run_snapshot",
+            return_value=("running", "run-vlm-1", "vlm"),
+        ):
+            code, _, raw = self._req("GET", "/api/jobs/demo_job", token=self.token)
+        self.assertEqual(code, 200)
+        detail = json.loads(raw.decode("utf-8"))
+        frames = detail["analysis_frames"]
+        self.assertEqual(len(frames), 1)
+        self.assertEqual(frames[0]["id"], 1)
+        self.assertEqual(frames[0]["start"], 0.0)
+        self.assertEqual(frames[0]["end"], 10.0)
+        self.assertEqual(frames[0]["summary"], "Intro shot")
+
 
 if __name__ == "__main__":
     unittest.main()

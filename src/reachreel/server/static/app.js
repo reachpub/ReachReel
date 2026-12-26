@@ -185,7 +185,7 @@
     cuesDraft: [],
   };
 
-  let projectTools, systemTools, taskCenter, desktop;
+  let projectTools, systemTools, taskCenter, desktop, aiStudio;
   const languagePreference = "reachreel.ui.language";
   const $ = (id) => document.getElementById(id);
 
@@ -361,6 +361,26 @@
           closeSettings: () => systemTools?.close()});
         if (!state.jobs.length && !window.reachreelDesktop?.started) desktop.open();
       }
+      if (!aiStudio && window.bindAiStudio) {
+        aiStudio = window.bindAiStudio({
+          state,
+          api,
+          authedUrl,
+          showToast,
+          loadJob,
+          openBatch: () => {
+            $("studio").dataset.aiShell = "off";
+            aiStudio?.sync();
+            $("quick-batch")?.click();
+          },
+          openCatalog: () => {
+            $("studio").dataset.aiShell = "off";
+            aiStudio?.sync();
+            $("catalog-open")?.click();
+          },
+        });
+      }
+      aiStudio?.sync();
       // Keep explicit project links and live work visible. Let idle desktop sessions start fresh.
       const active = state.jobs.find(job => ["running", "queued"].includes(job.runtime_state));
       if (state.jobs.length && (jobsRes.pinned_job || active || $("studio").dataset.mode === "pro"
@@ -773,6 +793,7 @@
     const hCount = Number(job.history_count || 0);
     $("undo-count").textContent = String(hCount);
     $("undo-btn").disabled = hCount <= 0 || running;
+    aiStudio?.sync();
     if ($("studio").dataset.view !== "start") renderProject(running);
   }
 
@@ -1627,12 +1648,14 @@
   function setMode(mode) {
     const pro = mode === "pro";
     $("studio").dataset.mode = pro ? "pro" : "ai";
+    $("studio").dataset.aiShell = pro ? "off" : "on";
     $("overview-btn").setAttribute?.("aria-pressed", String(!pro));
     $("advanced-btn").setAttribute?.("aria-pressed", String(pro));
     $(pro ? "timeline-ask" : "story-ask").appendChild($("ask-line"));
     $("creation-options").open = pro || $("studio").dataset.options === "open";
     $("cat-more").open = pro;
     showSidebar(pro || batchMode);
+    aiStudio?.sync();
   }
 
   let lastProPanel = "tools";

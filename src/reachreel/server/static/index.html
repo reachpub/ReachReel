@@ -5,8 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>ReachReel Studio</title>
   <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/ai_studio.css" />
 </head>
-<body id="studio" data-view="start" data-mode="ai">
+<body id="studio" data-view="start" data-mode="ai" data-ai-shell="on">
   <div id="auth-modal" class="modal hidden">
     <div class="modal-card">
       <h2 data-i18n="auth_title">Connect to ReachReel Studio</h2>
@@ -49,6 +50,8 @@
       <button id="guide-open" class="btn ghost compact" data-i18n="guide_open" aria-haspopup="dialog"></button>
     </div>
   </header>
+
+  <section id="ai-studio" hidden></section>
 
   <main id="guided" class="guided">
     <nav id="workspaces">
@@ -1048,6 +1051,7 @@
   <script src="/static/rail.js"></script>
   <script src="/static/tasks.js"></script>
   <script src="/static/desktop.js"></script>
+  <script src="/static/ai_studio.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
