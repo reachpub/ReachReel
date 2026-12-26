@@ -39,6 +39,17 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   let batchItems = []; // { id, name, status, stage, complete, has_final, error }
   let batchSelectedId = "";
   let batchPollTimer = null;
+  let localPreviewUrl = "";
+  let localPreviewName = "";
+  let localPreviewFile = null;
+
+  function setLocalPreview(file) {
+    if (localPreviewFile === file) return;
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl);
+    localPreviewFile = file || null;
+    localPreviewUrl = file ? URL.createObjectURL(file) : "";
+    localPreviewName = file ? (file.webkitRelativePath || file.name) : "";
+  }
 
   // Analyze-only (Catalog) state
   let catFiles = []; // { file, checked }
@@ -1052,19 +1063,44 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
     const list = el("div", "ai-project-list");
     list.style.marginTop = "8px";
-    list.style.maxHeight = "180px";
+    list.style.maxHeight = "220px";
     list.style.overflowY = "auto";
-    for (const entry of entries) {
-      const row = document.createElement("label");
-      row.className = "ai-project-item";
-      row.style.justifyContent = "flex-start";
+    entries.forEach((entry, idx) => {
+      const active = localPreviewFile === entry.file;
+      const row = el("div", "ai-project-item");
+      if (active) row.style.borderColor = "#6b7cff";
+      const left = el("div", "ai-row");
+      left.style.flex = "1";
+      left.style.minWidth = "0";
       const cb = document.createElement("input");
       cb.type = "checkbox";
       cb.checked = entry.checked;
-      cb.onchange = () => { entry.checked = cb.checked; onChange(); };
-      row.append(cb, el("span", "", entry.file.webkitRelativePath || entry.file.name));
+      cb.onclick = (e) => {
+        e.stopPropagation();
+        entry.checked = cb.checked;
+        onChange();
+      };
+      const name = el("span", "", entry.file.webkitRelativePath || entry.file.name);
+      name.style.overflow = "hidden";
+      name.style.textOverflow = "ellipsis";
+      name.style.whiteSpace = "nowrap";
+      left.append(cb, name);
+
+      const rm = el("button", "btn compact", L("移除", "Remove"));
+      rm.type = "button";
+      rm.onclick = (e) => {
+        e.stopPropagation();
+        if (localPreviewFile === entry.file) setLocalPreview(null);
+        entries.splice(idx, 1);
+        onChange();
+      };
+      row.onclick = () => {
+        setLocalPreview(entry.file);
+        onChange();
+      };
+      row.append(left, rm);
       list.append(row);
-    }
+    });
     card.append(list);
     return card;
   }
@@ -1380,6 +1416,17 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
 
     if (intent === "analyze") {
       const item = catItems.find((i) => i.id === catPreviewIdx);
+      if (localPreviewUrl && catFiles.some((x) => x.file === localPreviewFile)) {
+        head.append(el("span", "ai-muted", localPreviewName));
+        const video = document.createElement("video");
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.src = localPreviewUrl;
+        stage.append(video);
+        right.append(head, stage);
+        return right;
+      }
       if (item) {
         head.append(el("strong", "", item.title || item.name));
         head.append(el("span", "ai-muted", `${fmt(item.duration)} · ${item.width}×${item.height}`));
@@ -1410,6 +1457,17 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
 
     if (intent === "batch") {
+      if (localPreviewUrl && batchFiles.some((x) => x.file === localPreviewFile)) {
+        head.append(el("span", "ai-muted", localPreviewName));
+        const video = document.createElement("video");
+        video.controls = true;
+        video.playsInline = true;
+        video.preload = "metadata";
+        video.src = localPreviewUrl;
+        stage.append(video);
+        right.append(head, stage);
+        return right;
+      }
       const activeItem = batchItems.find((i) => i.id === batchSelectedId) || batchItems[0];
       head.append(el("span", "ai-muted", activeItem ? activeItem.name : L("批量预览", "Batch preview")));
       stage.append(
