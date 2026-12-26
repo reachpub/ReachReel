@@ -22,27 +22,56 @@ window.bindDesktop = function ({$, tr, state, api, switchImport, closeVoices, cl
     }
     checks.append(item);
   }
-  const light = {vision_model:"qwen3-vl:4b-instruct", llm_model:"qwen3.5:9b"};
   function render() {
     checks.replaceChildren();
-    const {online, models, engine, missing, can_use_system_voice: canSwitch} = current;
+    const {
+      online, models, engine, missing, can_use_system_voice: canSwitch,
+      memory_gb: memoryGb, recommended, disk_free_gb: diskFreeGb,
+      platform_supported: platformOk = true, vision_workers: workers,
+    } = current;
+    const rec = recommended || {
+      tier: "compact", supported: true,
+      vision_model: "qwen3-vl:4b-instruct", llm_model: "qwen3.5:9b",
+      vision_workers: 1, min_disk_gb: 15,
+    };
+    const memSupported = rec.supported !== false;
+    const diskLow = diskFreeGb !== null && diskFreeGb !== undefined && diskFreeGb < rec.min_disk_gb;
+    const hwLabel = memoryGb !== null && memoryGb !== undefined
+      ? memoryGb + " GB RAM" + (diskFreeGb !== null && diskFreeGb !== undefined ? " · " + diskFreeGb + " GB free" : "")
+      : tr("setup_tools_ok");
+    if (!platformOk) {
+      row(tr("setup_hardware"), tr("setup_platform_unsupported"), false);
+    } else if (!memSupported) {
+      row(tr("setup_hardware"), hwLabel + " · " + tr("setup_memory_insufficient"), false);
+    } else if (diskLow) {
+      row(tr("setup_hardware"), hwLabel + " · " + tr("setup_disk_low").replace("{gb}", String(rec.min_disk_gb)), false);
+    } else {
+      row(tr("setup_hardware"), hwLabel + " · " + tr("setup_tier_" + rec.tier), true);
+    }
     row(tr("setup_tools"), missing.join(" · ") || tr("setup_tools_ok"), !missing.length);
     row("Ollama", tr(online ? "setup_local" : "setup_ollama"), online, "setup_open", () => {
       notify({ollama:true});
       status.textContent = tr("setup_recheck");
     });
-    if (current.can_use_light && models.some(model => !model.ready)
-        && models.some(model => model.name !== light[model.key])) {
-      row(tr("setup_light"), tr("setup_light_tip"), false, "setup_use_light",
-        () => save(light, "setup_light_confirm"));
+    const recChanges = {
+      vision_model: rec.vision_model,
+      llm_model: rec.llm_model,
+      vision_workers: String(rec.vision_workers),
+    };
+    const matchesRec = models.every(model => model.name === recChanges[model.key])
+      && String(workers) === String(rec.vision_workers);
+    if (memSupported && current.can_use_light && !matchesRec) {
+      const tip = rec.vision_model + " + " + rec.llm_model + " · workers=" + rec.vision_workers;
+      row(tr("setup_light"), tip, false, "setup_use_light", () => save(recChanges, "setup_light_confirm"));
     }
     for (const model of models) {
-      row(tr("sys_key_" + model.key), model.name, model.ready, online && "sys_download", () => download(model.name));
+      const allowDownload = online && memSupported && platformOk && !diskLow;
+      row(tr("sys_key_" + model.key), model.name, model.ready, allowDownload && "sys_download", () => download(model.name));
     }
     const systemVoice = engine === "say";
     row(tr("setup_voice"), systemVoice ? tr("setup_say") : engine + " · " + tr("setup_voice_tip"),
       systemVoice, canSwitch && "setup_use_say", () => save({tts_engine:"say"}, "setup_say_confirm"));
-    start.disabled = !online || missing.length > 0 || !models.every(model => model.ready);
+    start.disabled = !platformOk || !memSupported || !online || missing.length > 0 || !models.every(model => model.ready);
     $("setup-library").disabled = missing.length > 0;
   }
   async function check() {

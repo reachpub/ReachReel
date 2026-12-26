@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import shutil
 import sys
 from dataclasses import asdict
 from typing import Any, Literal
@@ -10,8 +11,9 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.paths import config_path as default_config_path
-from ..core.util import run
+from ..core.util import platform_supported, run
 from ..i18n import t
+from ..pipeline.diagnostics import detect_memory_gb, recommended_models_for_memory
 from ..pipeline.production_service import configured_video_language
 from ..pipeline.studio_system_service import (
     cache_inventory,
@@ -118,13 +120,25 @@ def system_request(state: Any, action: str, body: dict, language: str) -> dict:
             {"key": key, "name": values[key], "ready": values[key] in names or values[key] + ":latest" in names}
             for key in ("vision_model", "llm_model")
         ]
+        memory_gb = detect_memory_gb()
+        recommended = recommended_models_for_memory(memory_gb)
+        try:
+            disk_free_gb = round(shutil.disk_usage(state.work_root).free / (1024 ** 3), 1)
+        except OSError:
+            disk_free_gb = None
         return {
             "online": online, "models": models,
-            "can_use_light": not any(fields[key]["locked"] for key in ("vision_model", "llm_model")),
+            "memory_gb": memory_gb,
+            "recommended": recommended,
+            "disk_free_gb": disk_free_gb,
+            "platform_supported": platform_supported(),
+            "can_use_light": not any(fields[key]["locked"] for key in ("vision_model", "llm_model", "vision_workers")),
             "engine": values["tts_engine"], "revision": config["revision"],
+            "vision_workers": values["vision_workers"],
             "can_use_system_voice": not (values["voice_profile"] or values["voice"] or fields["tts_engine"]["locked"]),
             "missing": [entry["label"] for key, entry in checks.items()
-                        if entry["required"] and not entry["ok"] and key != "ollama" and not key.startswith("model.")],
+                        if entry["required"] and not entry["ok"]
+                        and key not in {"ollama", "memory"} and not key.startswith("model.")],
         }
     if action == "models" and not body:
         return ollama_models(state.config_path)

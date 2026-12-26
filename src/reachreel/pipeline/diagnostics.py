@@ -443,10 +443,40 @@ def detect_memory_gb() -> int | None:
 def recommended_models_for_memory(memory_gb: int | None) -> dict[str, Any]:
     """Recommend local Ollama models and vision concurrency by system RAM tier."""
     if memory_gb is None or memory_gb >= 48:
-        return {"tier": "high", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3:30b-instruct", "vision_workers": 2}
-    if memory_gb >= 28:
-        return {"tier": "medium", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3.5:9b", "vision_workers": 1}
-    return {"tier": "compact", "vision_model": "qwen3-vl:8b-instruct", "llm_model": "qwen3.5:9b", "vision_workers": 1}
+        return {
+            "tier": "high",
+            "supported": True,
+            "vision_model": "qwen3-vl:8b-instruct",
+            "llm_model": "qwen3:30b-instruct",
+            "vision_workers": 2,
+            "min_disk_gb": 30,
+        }
+    if memory_gb >= 24:
+        return {
+            "tier": "medium",
+            "supported": True,
+            "vision_model": "qwen3-vl:8b-instruct",
+            "llm_model": "qwen3.5:9b",
+            "vision_workers": 1,
+            "min_disk_gb": 20,
+        }
+    if memory_gb >= 16:
+        return {
+            "tier": "compact",
+            "supported": True,
+            "vision_model": "qwen3-vl:4b-instruct",
+            "llm_model": "qwen3.5:9b",
+            "vision_workers": 1,
+            "min_disk_gb": 15,
+        }
+    return {
+        "tier": "insufficient",
+        "supported": False,
+        "vision_model": "qwen3-vl:4b-instruct",
+        "llm_model": "qwen3.5:9b",
+        "vision_workers": 1,
+        "min_disk_gb": 15,
+    }
 
 
 def doctor_report(settings: Settings) -> dict[str, Any]:
@@ -675,16 +705,26 @@ def doctor_report(settings: Settings) -> dict[str, Any]:
     if memory_gb is not None:
         rec = recommended_models_for_memory(memory_gb)
         heavy_llm = any(tag in settings.llm_model.lower() for tag in (":30b", ":32b", ":70b", ":72b"))
-        fits = not (memory_gb < 48 and heavy_llm)
+        heavy_vlm = any(tag in settings.vision_model.lower() for tag in (":8b", ":30b", ":32b", ":70b", ":72b"))
+        fits = bool(rec["supported"]) and not (memory_gb < 48 and heavy_llm) and not (memory_gb < 24 and heavy_vlm)
+        if not rec["supported"]:
+            detail = t("doctor.memory_insufficient", memory_gb=memory_gb)
+        elif fits:
+            detail = t("doctor.memory_ok", memory_gb=memory_gb, llm=settings.llm_model)
+        else:
+            detail = t(
+                "doctor.memory_tight",
+                memory_gb=memory_gb,
+                llm=settings.llm_model,
+                recommended=rec["llm_model"],
+            )
         add(
             "memory",
             t("doctor.memory"),
-            t("doctor.memory_ok", memory_gb=memory_gb, llm=settings.llm_model)
-            if fits
-            else t("doctor.memory_tight", memory_gb=memory_gb, llm=settings.llm_model, recommended=rec["llm_model"]),
+            detail,
             fits,
-            required=False,
-            hint="" if fits else f"ollama pull {rec['llm_model']}",
+            required=not rec["supported"],
+            hint="" if (fits or not rec["supported"]) else f"ollama pull {rec['llm_model']}",
         )
 
     bgm = settings.resolved_bgm_dir()

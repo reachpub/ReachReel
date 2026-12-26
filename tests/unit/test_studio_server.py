@@ -822,6 +822,29 @@ class StudioServerTest(unittest.TestCase):
         self.assertEqual(segs[1]["start"], 10.0)
         self.assertIsNone(segs[1]["audio_url"])
 
+    def test_setup_returns_hardware_tier_and_disk_space(self) -> None:
+        self.state.desktop = True
+        fake_doctor = {
+            "ok": False,
+            "checks": [
+                {"id": "ollama", "label": "Ollama", "ok": False, "required": True, "status": "missing"},
+                {"id": "memory", "label": "Memory", "ok": False, "required": True, "status": "missing"},
+            ],
+        }
+        with (
+            patch.object(self.state, "call_capability", return_value=fake_doctor),
+            patch("reachreel.server.system_tools.detect_memory_gb", return_value=8),
+            patch("reachreel.server.system_tools.local_endpoint", return_value=None),
+        ):
+            code, _, raw = self._req("POST", "/api/system/setup", body={}, token=self.token)
+        self.assertEqual(code, 200)
+        payload = json.loads(raw.decode("utf-8"))
+        self.assertEqual(payload["memory_gb"], 8)
+        self.assertEqual(payload["recommended"]["tier"], "insufficient")
+        self.assertFalse(payload["recommended"]["supported"])
+        self.assertIsInstance(payload["disk_free_gb"], (int, float))
+        self.assertNotIn("Memory", payload["missing"])
+
 
 if __name__ == "__main__":
     unittest.main()
