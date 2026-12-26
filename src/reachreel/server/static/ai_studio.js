@@ -228,6 +228,27 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
     }
   }
 
+  function formatProposalLines(plan) {
+    if (!plan) return [];
+    if (plan.kind === "produce") {
+      return [L(`将从「${plan.start || "tts"}」步骤重新生成视频`, `Will rebuild video starting from "${plan.start || "tts"}"`)];
+    }
+    const parts = plan.kind === "combined" ? [plan.lines, plan.settings].filter(Boolean) : [plan];
+    const rows = [];
+    for (const part of parts) {
+      const after = part?.after || {};
+      const before = part?.before || {};
+      for (const [key, val] of Object.entries(after)) {
+        if (part.kind === "lines") {
+          rows.push(`#${key}：${before[key] ?? ""}  →  ${val}`);
+        } else {
+          rows.push(`${key}：${before[key] ?? ""}  →  ${val}`);
+        }
+      }
+    }
+    return rows;
+  }
+
   async function sendChat(job) {
     const msg = chatInput.trim();
     if (!job || !msg || busy) return;
@@ -240,12 +261,20 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
         method: "POST",
         body: { message: msg, ui_language: state.lang || "zh-CN" },
       });
-      chatProposal = res.proposal || res;
-      if (chatProposal && chatProposal.reply && !chatProposal.action && !(chatProposal.changes?.lines?.length)) {
-        statusMsg = chatProposal.reply;
-        chatProposal = null;
-      } else {
+      if (res.proposal) {
+        chatProposal = { plan: res.proposal, stages: res.stages || [], reply: res.reply || "" };
         statusMsg = "";
+      } else if (res.action) {
+        chatProposal = null;
+        statusMsg = L(
+          `建议执行操作「${res.action}」${res.direction ? "：" + res.direction : ""}（可切换到「编辑工作台」→「制作工具」继续）`,
+          `Suggested action "${res.action}"${res.direction ? ": " + res.direction : ""} (open Workbench → Tools to run)`,
+        );
+        statusTone = "ok";
+      } else {
+        chatProposal = null;
+        statusMsg = res.reply || L("这次没有生成可应用的改动，请换个更具体的说法试试。", "No concrete edits proposed. Try asking for a more specific change.");
+        statusTone = "";
       }
     } catch (err) {
       statusMsg = err.message || String(err);
@@ -257,19 +286,45 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
   }
 
   async function applyProposal(job) {
-    if (!job || !chatProposal || busy) return;
+    if (!job || !chatProposal?.plan || busy) return;
+    const plan = chatProposal.plan;
+    const base = `/api/jobs/${encodeURIComponent(job.id)}`;
     busy = true;
+    statusMsg = L("正在应用修改并重新生成视频…", "Applying changes and rebuilding video…");
+    statusTone = "";
+    render();
     try {
-      await api(`/api/jobs/${encodeURIComponent(job.id)}/chat/apply`, {
-        method: "POST",
-        body: {
-          plan: chatProposal.plan || chatProposal,
-          produce: true,
-          ui_language: state.lang || "zh-CN",
-        },
-      });
+      if (plan.kind === "produce") {
+        await api(base + "/stages", {
+          method: "POST",
+          body: { stages: "produce", start: plan.start, revision: plan.revision, asr: "mlx-whisper" },
+        });
+      } else {
+        const lines = plan.kind === "lines" ? plan : plan.lines;
+        const settings = plan.kind === "settings" ? plan : plan.settings;
+        if (lines) {
+          await api(base + "/revise-narration", {
+            method: "POST",
+            body: {
+              before: lines.before,
+              after: lines.after,
+              ...(settings ? { changes: settings.after, expected: settings.expected } : {}),
+            },
+          });
+        } else if (settings) {
+          await api(base + "/settings", {
+            method: "PUT",
+            body: { ...settings.after, _expected: settings.expected },
+          });
+        }
+        await api(base + "/stages", {
+          method: "POST",
+          body: { stages: "pending", asr: "mlx-whisper" },
+        });
+      }
       chatProposal = null;
       chatInput = "";
+      statusMsg = "";
       await loadJob(job.id, { keepSelection: true, automatic: true });
     } catch (err) {
       statusMsg = err.message || String(err);
@@ -861,10 +916,15 @@ window.bindAiStudio = function ({ state, api, authedUrl, showToast, loadJob, ope
       scroll.append(det);
     }
 
-    if (chatProposal) {
+    if (chatProposal?.plan) {
       const box = el("div", "ai-proposal");
       box.append(el("strong", "", L("AI 修改预览", "AI edit preview")));
-      box.append(el("p", "ai-muted", chatProposal.reply || JSON.stringify(chatProposal.changes || {})));
+      const lines = formatProposalLines(chatProposal.plan);
+      if (lines.length) {
+        for (const line of lines) box.append(el("p", "ai-muted", line));
+      } else {
+        box.append(el("p", "ai-muted", chatProposal.reply || L("没有检测到具体变更内容", "No concrete edits detected")));
+      }
       const row = el("div", "ai-seg-actions");
       const dropBtn = el("button", "btn compact", L("放弃", "Discard"));
       dropBtn.type = "button";
