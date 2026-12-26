@@ -2,6 +2,17 @@
 
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- Restrict `cache clean` and `cache info` to ReachReel-owned cache files (`vlm/*.json`, `tts/*.wav`) and validate the cache root so unrelated files in shared directories are never deleted.
+- Fix Studio job initialization crash on narrated jobs by separating the localized gain label from `#seg-gain-val`, align mix loudness to `loudness`, guard async job switches, convert split coordinates by preview mode, and localize historical/live logs with keyboard-accessible timeline selection.
+- Route Studio `PUT /api/jobs/{id}/settings` through the governed `reel.internal.update_settings` capability under the workdir write lock (409 on contention, 400 on invalid keys), use shared `continuation_stages()` for pending/strict QA scheduling, normalize `profile` and `vlm` in `JobRunner`, and close spawn-time cancellation/shutdown races.
+- Preserve immutable content-hashed imported segment recordings for undo/fingerprinting, persist pending settings on partial `--only` runs, inherit absolute `tts_ref_audio` on resume, prevent compounding timeline speedups above `max_speedup`, reject malformed `cuts.json` and SRT inputs, preserve escaped pipes in Markdown script imports, keep trailing subtitle words and character limits, retain trailing unclosed freeze intervals, escape apostrophes in subtitle render paths, trim exported ambient audio to cuts, preserve imported BGM attribution through mixing, and omit disabled BGM on export.
+- Cache and restore travel arcs in the shared VLM cache, validate Ollama response envelopes, reject zero-image travel analysis with `vlm.no_frames`, support `SayEngine` in `preview_voice()`, match exact model tags in `doctor`, and harden TOML config editing for commented headers, `[tts]` aliases, and `ollama_url` validation.
+- Prevent double-counting repeated key-action labels in `scripts/analyze_benchmark.py`, resolve Homebrew `ffmpeg-full` prefix after installation in `install.sh`, and check both directions for empty changelog sections in `scripts/check_changelog.py`.
+
 ## [0.12.0] - 2026-12-24
 
 ### Added

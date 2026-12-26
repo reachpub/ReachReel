@@ -23,8 +23,8 @@ from apcore_kit.core import ModuleError
 from .. import __version__
 from ..capabilities import create_runtime
 from ..capabilities.errors import HTTP_STATUS_CODES
-from ..core.config import STYLE_PRESETS, normalize_quality, normalize_subtitle_render
-from ..core.util import atomic_write_json, host_platform, read_json
+from ..core.config import STYLE_PRESETS
+from ..core.util import host_platform, read_json
 from ..domain.cuts import load_cuts
 from ..domain.models import Cue
 from ..engines.tts import (
@@ -40,8 +40,9 @@ from ..media.edit_export import NARRATION_MODES
 from ..media.scenes import load_scenes, project_source_scenes
 from ..media.subtitles import read_srt, write_srt
 from ..pipeline.context import HostContext, use_host_context
+from ..pipeline.job_settings import editable_changes, studio_overrides
 from ..pipeline.orchestrator import EDIT_FORMATS, _load_segments
-from ..pipeline.stage_inputs import LEGACY_RENDER_NAME, resolve_rendered_output
+from ..pipeline.stage_inputs import LEGACY_RENDER_NAME, continuation_stages, resolve_rendered_output
 from .runner import JobRunner, expand_stage_dependencies
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -58,31 +59,6 @@ _PREVIEW_ROOT_FILES = {
 _IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
-_EDITABLE_GLOBAL_SETTINGS: dict[str, tuple[type, str]] = {
-    "subtitle_size": (int, "render"),
-    "subtitle_max_chars": (int, "subtitles"),
-    "subtitle_preset": (str, "render"),
-    "subtitle_render": (str, "render"),
-    "subtitle_outline": (float, "render"),
-    "subtitle_box_padding": (float, "render"),
-    "subtitle_margin_v": (int, "render"),
-    "subtitle_margin_left": (int, "render"),
-    "subtitle_margin_right": (int, "render"),
-    "burn_subtitles": (bool, "render"),
-    "bgm_volume": (float, "mix"),
-    "bgm_duck_db": (float, "mix"),
-    "bgm_fade_seconds": (float, "mix"),
-    "ambient_volume": (float, "mix"),
-    "ambient_duck_db": (float, "mix"),
-    "loudness": (float, "mix"),
-    "output_height": (int, "render"),
-    "output_fps": (float, "render"),
-    "quality": (str, "render"),
-}
-
-
-_VALID_SUBTITLE_PRESETS = {"", "douyin", "reels", "shorts", "landscape"}
-
 
 def _safe_upload_name(raw: str) -> str:
     """Sanitize an uploaded filename into a single safe path segment."""
@@ -93,39 +69,6 @@ def _safe_upload_name(raw: str) -> str:
     if not cleaned or cleaned in {".", ".."}:
         return "upload.bin"
     return cleaned
-
-
-def _validate_global_setting(key: str, val: Any) -> Any:
-    """Validate bounds for global settings edited from the studio UI."""
-    if key == "subtitle_size" and not (12 <= val <= 200):
-        raise ValueError("subtitle_size must be between 12 and 200.")
-    if key == "subtitle_max_chars" and not (0 <= val <= 120):
-        raise ValueError("subtitle_max_chars must be between 0 and 120.")
-    if key == "subtitle_preset":
-        val = val.strip().lower()
-        if val not in _VALID_SUBTITLE_PRESETS:
-            raise ValueError(f"Unsupported subtitle_preset: {val!r}")
-    if key == "subtitle_render":
-        val = normalize_subtitle_render(val, strict=True)
-    if key in {"subtitle_outline", "subtitle_box_padding"} and not (0.0 <= val <= 50.0):
-        raise ValueError(f"{key} must be between 0 and 50.")
-    if key in {"subtitle_margin_v", "subtitle_margin_left", "subtitle_margin_right"} and not (0 <= val <= 800):
-        raise ValueError(f"{key} must be between 0 and 800.")
-    if key in {"bgm_volume", "ambient_volume"} and not (0.0 <= val <= 2.0):
-        raise ValueError(f"{key} must be between 0.0 and 2.0.")
-    if key in {"bgm_duck_db", "ambient_duck_db"} and not (-48.0 <= val <= 0.0):
-        raise ValueError(f"{key} must be between -48.0 and 0.0 dB.")
-    if key == "bgm_fade_seconds" and not (0.0 <= val <= 30.0):
-        raise ValueError("bgm_fade_seconds must be between 0 and 30.")
-    if key == "loudness" and not (-36.0 <= val <= -3.0):
-        raise ValueError("loudness must be between -36.0 and -3.0.")
-    if key == "output_height" and not (0 <= val <= 4320):
-        raise ValueError("output_height must be between 0 and 4320.")
-    if key == "output_fps" and not (0.0 <= val <= 120.0):
-        raise ValueError("output_fps must be between 0 and 120.")
-    if key == "quality":
-        val = normalize_quality(val)
-    return val
 
 
 def _read_dict(path: Path) -> dict[str, Any]:
@@ -831,49 +774,23 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
 
                 if sub == "settings":
                     try:
-                        manifest = _read_dict(workdir / "manifest.json")
-                        snapshot = dict(manifest.get("settings_snapshot") or {})
-                        render_settings = dict(manifest.get("render_settings") or {})
-                        artifact_inputs = dict(manifest.get("artifact_inputs") or {})
-                        touched_stages: set[str] = set()
-                        updated: dict[str, Any] = {}
-                        for key, raw_val in body.items():
-                            spec = _EDITABLE_GLOBAL_SETTINGS.get(key)
-                            if spec is None:
-                                continue
-                            expected_type, owner_stage = spec
-                            if expected_type is bool:
-                                val = bool(raw_val)
-                            elif expected_type is int:
-                                val = int(raw_val)
-                            elif expected_type is float:
-                                val = float(raw_val)
-                            else:
-                                val = str(raw_val)
-                            val = _validate_global_setting(key, val)
-                            snapshot[key] = val
-                            if key in render_settings or owner_stage == "render":
-                                render_settings[key] = val
-                            updated[key] = val
-                            touched_stages.add(owner_stage)
-                        if not updated:
-                            raise ValueError("No supported global settings were provided.")
-                        manifest["settings_snapshot"] = snapshot
-                        if render_settings:
-                            manifest["render_settings"] = render_settings
-                        stamp = secrets.token_hex(6)
-                        for st in touched_stages:
-                            existing_st = dict(artifact_inputs.get(st) or {})
-                            existing_st["studio_settings_rev"] = stamp
-                            artifact_inputs[st] = existing_st
-                        manifest["artifact_inputs"] = artifact_inputs
-                        atomic_write_json(workdir / "manifest.json", manifest)
+                        expected = body.get("expected") if isinstance(body.get("changes"), dict) else None
+                        changes = body["changes"] if isinstance(body.get("changes"), dict) else body
+                        req: dict[str, Any] = {"workdir": str(workdir), "changes": changes}
+                        if expected is not None:
+                            req["expected"] = expected
+                        if state.config_path is not None:
+                            req["config_path"] = str(state.config_path)
+                        res = state.call_capability("reel.internal.update_settings", req)
+                    except ModuleError as exc:
+                        self._send_module_error(exc, "settings_failed")
+                        return
                     except (OSError, TypeError, ValueError) as exc:
                         self._send_error_json(HTTPStatus.BAD_REQUEST, "settings_failed", str(exc))
                         return
                     self._send_json(
                         HTTPStatus.OK,
-                        {"ok": True, "updated": updated, "job": state.job_detail(job_id, workdir)},
+                        {"ok": True, "updated": res.get("updated", {}), "job": state.job_detail(job_id, workdir)},
                     )
                     return
 
@@ -1043,10 +960,14 @@ def _make_handler(state: StudioState) -> type[BaseHTTPRequestHandler]:
                         raise ValueError(f"Unsupported ASR mode: {asr_engine}")
                     if raw_stages is None or raw_stages == "pending":
                         status = state.call_capability("reel.job.status", {"workdir": str(workdir)})
-                        stages = [
-                            s for s in (status.get("pending_stages") or [])
-                            if not (no_qa and s == "qa")
-                        ]
+                        manifest = _read_dict(workdir / "manifest.json")
+                        changed = editable_changes(manifest, studio_overrides(state.config_path))
+                        stages = continuation_stages(
+                            status,
+                            changed,
+                            qa=not no_qa,
+                            strict=qa_strict,
+                        )
                     elif isinstance(raw_stages, list):
                         stages = expand_stage_dependencies(
                             [str(s) for s in raw_stages],

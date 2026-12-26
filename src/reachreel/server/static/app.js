@@ -65,6 +65,13 @@
       status_pending: "Pending",
       status_running: "Running",
       no_jobs: "No jobs found in output/",
+      log_stage_start: "Stage start",
+      log_stage_end: "Stage end",
+      log_job_end: "Job",
+      log_job_queued: "Job queued",
+      log_job_start: "Job started",
+      log_ok: "ok",
+      log_failed: "failed",
     },
     "zh-CN": {
       auth_title: "连接到 ReachReel 微调台",
@@ -128,6 +135,13 @@
       status_pending: "待重跑",
       status_running: "执行中",
       no_jobs: "工作目录中暂无任务",
+      log_stage_start: "阶段开始",
+      log_stage_end: "阶段结束",
+      log_job_end: "任务",
+      log_job_queued: "任务已入队",
+      log_job_start: "任务开始",
+      log_ok: "成功",
+      log_failed: "失败",
     },
   };
 
@@ -144,6 +158,9 @@
     pxPerSec: 18,
     eventSource: null,
     cuesDraft: [],
+    events: [],
+    loadSeq: 0,
+    loadingJob: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -309,16 +326,57 @@
     }
   }
 
+  function setEditingEnabled(enabled) {
+    const controls = [
+      "seg-save-btn",
+      "seg-audition-btn",
+      "seg-upload-audio-btn",
+      "seg-clear-audio-btn",
+      "save-sub-style-btn",
+      "save-cues-btn",
+      "save-mix-btn",
+      "import-dryrun-btn",
+      "import-run-btn",
+      "export-btn",
+      "apply-btn",
+      "undo-btn",
+      "split-cut-btn",
+      "delete-cut-btn",
+      "reset-cuts-btn",
+    ];
+    controls.forEach((id) => {
+      const el = $(id);
+      if (el) el.disabled = !enabled;
+    });
+  }
+
   async function loadJob(jobId, { keepSelection = false } = {}) {
-    state.jobId = jobId;
-    $("job-select").value = jobId;
-    const detail = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-    setJobDetail(detail, { keepSelection });
-    connectEvents(jobId);
+    const reqSeq = ++state.loadSeq;
+    state.loadingJob = true;
+    setEditingEnabled(false);
+    if (state.eventSource) {
+      state.eventSource.close();
+      state.eventSource = null;
+    }
+    try {
+      const detail = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
+      if (reqSeq !== state.loadSeq) return;
+      state.jobId = jobId;
+      $("job-select").value = jobId;
+      setJobDetail(detail, { keepSelection });
+      connectEvents(jobId);
+    } finally {
+      if (reqSeq === state.loadSeq) {
+        state.loadingJob = false;
+        setEditingEnabled(true);
+        if (state.job) renderStatusPills();
+      }
+    }
   }
 
   function setJobDetail(detail, { keepSelection = true } = {}) {
     state.job = detail;
+    state.events = Array.isArray(detail.events) ? detail.events.slice() : [];
     state.cuesDraft = (detail.subtitles || []).map((c) => ({ ...c }));
     if (!keepSelection) {
       state.selectedSegId = detail.segments && detail.segments.length ? detail.segments[0].id : null;
@@ -477,16 +535,32 @@
       const clipDur = Math.max(0.05, clip.end - clip.start);
       const el = document.createElement("div");
       el.className = "cut-block" + (state.selectedCutIndex === idx ? " selected" : "");
+      el.tabIndex = 0;
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-label", `Clip ${idx + 1} ${clip.start.toFixed(1)} to ${clip.end.toFixed(1)}s`);
       el.style.left = `${cursor * state.pxPerSec}px`;
       el.style.width = `${Math.max(24, clipDur * state.pxPerSec - 2)}px`;
       el.textContent = `#${idx + 1} [${clip.start.toFixed(1)}-${clip.end.toFixed(1)}s]`;
       el.title = `Source ${clip.start.toFixed(2)}s -> ${clip.end.toFixed(2)}s`;
       const seekAt = cursor;
-      el.addEventListener("click", () => {
+      const selectCut = () => {
         state.selectedCutIndex = idx;
         $("delete-cut-btn").disabled = clips.length <= 1;
         seekVideo(seekAt);
         renderTimeline();
+      };
+      el.addEventListener("click", selectCut);
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectCut();
+        } else if (e.key === "ArrowRight" && el.nextElementSibling) {
+          e.preventDefault();
+          el.nextElementSibling.focus();
+        } else if (e.key === "ArrowLeft" && el.previousElementSibling) {
+          e.preventDefault();
+          el.previousElementSibling.focus();
+        }
       });
       cutsLane.appendChild(el);
       cursor += clipDur;
@@ -499,6 +573,9 @@
       const scDur = Math.max(0.3, sc.end - sc.start);
       const el = document.createElement("div");
       el.className = "scene-block";
+      el.tabIndex = 0;
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-label", `Scene ${sc.id}`);
       el.style.left = `${sc.start * state.pxPerSec}px`;
       el.style.width = `${Math.max(28, scDur * state.pxPerSec - 2)}px`;
       if (sc.frame_urls && sc.frame_urls.length) {
@@ -512,6 +589,18 @@
       cap.textContent = `S${sc.id} ${sc.summary || ""}`;
       el.appendChild(cap);
       el.addEventListener("click", () => seekVideo(sc.start));
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          seekVideo(sc.start);
+        } else if (e.key === "ArrowRight" && el.nextElementSibling) {
+          e.preventDefault();
+          el.nextElementSibling.focus();
+        } else if (e.key === "ArrowLeft" && el.previousElementSibling) {
+          e.preventDefault();
+          el.previousElementSibling.focus();
+        }
+      });
       scenesLane.appendChild(el);
     }
 
@@ -526,6 +615,9 @@
         (seg.id === state.selectedSegId ? " selected" : "") +
         (seg.start_override !== null && seg.start_override !== undefined ? " locked" : "") +
         (!seg.enabled ? " disabled" : "");
+      el.tabIndex = 0;
+      el.setAttribute("role", "button");
+      el.setAttribute("aria-label", `Segment ${seg.id}`);
       el.style.left = `${start * state.pxPerSec}px`;
       el.style.width = `${Math.max(40, segDur * state.pxPerSec)}px`;
 
@@ -536,6 +628,22 @@
 
       el.innerHTML = `<div class="seg-top"><span>#${seg.id} ${start.toFixed(1)}s</span><span>${badges.join(" ")}</span></div><div class="seg-preview"></div>`;
       el.querySelector(".seg-preview").textContent = seg.text || "";
+
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          state.selectedSegId = seg.id;
+          seekVideo(start);
+          renderTimeline();
+          renderSegmentInspector();
+        } else if (e.key === "ArrowRight" && el.nextElementSibling) {
+          e.preventDefault();
+          el.nextElementSibling.focus();
+        } else if (e.key === "ArrowLeft" && el.previousElementSibling) {
+          e.preventDefault();
+          el.previousElementSibling.focus();
+        }
+      });
 
       attachSegmentDrag(el, seg, start);
       segsLane.appendChild(el);
@@ -551,6 +659,7 @@
     let newStart = initialStart;
 
     el.addEventListener("pointerdown", (e) => {
+      if (state.loadingJob) return;
       dragging = true;
       moved = false;
       startX = e.clientX;
@@ -691,7 +800,7 @@
     $("set-bgm-vol").value = s.bgm_volume ?? 0.2;
     $("set-bgm-duck").value = s.bgm_duck_db ?? -16;
     $("set-amb-vol").value = s.ambient_volume ?? 0.16;
-    $("set-lufs").value = s.target_lufs ?? -14;
+    $("set-lufs").value = s.loudness ?? -14;
   }
 
   function renderQAInspector() {
@@ -753,17 +862,24 @@
     }
   }
 
+  function formatEventLine(ev) {
+    if (ev.type === "log") return `[${ev.stage || "job"}] ${ev.msg || ""}`;
+    if (ev.type === "stage_start") return `=== ${tr("log_stage_start")}: ${ev.stage} ===`;
+    if (ev.type === "stage_end") {
+      const outcome = ev.ok ? tr("log_ok") : tr("log_failed");
+      return `=== ${tr("log_stage_end")}: ${ev.stage} (${outcome}, ${ev.elapsed}s) ===`;
+    }
+    if (ev.type === "job_queued") return `*** ${tr("log_job_queued")}: ${(ev.stages || []).join(", ")} ***`;
+    if (ev.type === "job_start") return `*** ${tr("log_job_start")}: ${(ev.stages || []).join(", ")} ***`;
+    if (ev.type === "job_end") return `*** ${tr("log_job_end")} ${ev.status} (${ev.elapsed || 0}s) ${ev.error || ""} ***`;
+    return `[${ev.type}] ${JSON.stringify(ev)}`;
+  }
+
   function renderLogs(events) {
     const box = $("log-console");
     const lines = events
       .filter((ev) => ev.type !== "heartbeat")
-      .map((ev) => {
-        if (ev.type === "log") return `[${ev.stage || "job"}] ${ev.msg || ""}`;
-        if (ev.type === "stage_start") return `=== Stage start: ${ev.stage} ===`;
-        if (ev.type === "stage_end") return `=== Stage end: ${ev.stage} (ok=${ev.ok}, ${ev.elapsed}s) ===`;
-        if (ev.type === "job_end") return `*** Job ${ev.status} (${ev.elapsed || 0}s) ${ev.error || ""} ***`;
-        return `[${ev.type}] ${JSON.stringify(ev)}`;
-      });
+      .map((ev) => formatEventLine(ev));
     box.textContent = lines.join("\n");
     box.scrollTop = box.scrollHeight;
   }
@@ -783,17 +899,12 @@
 
     const handleEvent = (rawEv) => {
       try {
+        if (state.jobId !== jobId) return;
         const ev = JSON.parse(rawEv.data);
         if (ev.type === "heartbeat") return;
+        state.events.push(ev);
         const box = $("log-console");
-        const line =
-          ev.type === "log"
-            ? `[${ev.stage || "job"}] ${ev.msg || ""}`
-            : ev.type === "stage_start"
-            ? `=== Stage start: ${ev.stage} ===`
-            : ev.type === "stage_end"
-            ? `=== Stage end: ${ev.stage} (ok=${ev.ok}, ${ev.elapsed}s) ===`
-            : `*** ${ev.type}: ${ev.status || ""} ${ev.error || ""} ***`;
+        const line = formatEventLine(ev);
         box.textContent = (box.textContent ? box.textContent + "\n" : "") + line;
         box.scrollTop = box.scrollHeight;
 
@@ -842,6 +953,7 @@
       state.lang = state.lang === "zh-CN" ? "en" : "zh-CN";
       applyI18n();
       renderStatusPills();
+      renderLogs(state.events);
     });
 
     $("job-select").addEventListener("change", (e) => {
@@ -898,27 +1010,39 @@
 
     // Cut controls
     $("split-cut-btn").addEventListener("click", async () => {
-      if (!state.job) return;
+      if (!state.job || state.loadingJob) return;
       const playT = $("video-player").currentTime || 0;
       const srcDur = Number((state.job.video && state.job.video.duration) || 0);
       const clips =
         state.job.cuts && state.job.cuts.clips
           ? state.job.cuts.clips.map((c) => ({ start: c.start, end: c.end }))
           : [{ start: 0, end: srcDur }];
+      const isSourcePreview = !(state.previewMode === "final" && state.job.has_final);
       let cursor = 0;
       const nextClips = [];
       let splitDone = false;
       for (const c of clips) {
         const dur = c.end - c.start;
-        if (!splitDone && playT > cursor + 0.15 && playT < cursor + dur - 0.15) {
-          const splitSrc = Number((c.start + (playT - cursor)).toFixed(3));
-          nextClips.push({ start: c.start, end: splitSrc });
-          nextClips.push({ start: splitSrc, end: c.end });
-          splitDone = true;
+        if (isSourcePreview) {
+          if (!splitDone && playT > c.start + 0.15 && playT < c.end - 0.15) {
+            const splitSrc = Number(playT.toFixed(3));
+            nextClips.push({ start: c.start, end: splitSrc });
+            nextClips.push({ start: splitSrc, end: c.end });
+            splitDone = true;
+          } else {
+            nextClips.push(c);
+          }
         } else {
-          nextClips.push(c);
+          if (!splitDone && playT > cursor + 0.15 && playT < cursor + dur - 0.15) {
+            const splitSrc = Number((c.start + (playT - cursor)).toFixed(3));
+            nextClips.push({ start: c.start, end: splitSrc });
+            nextClips.push({ start: splitSrc, end: c.end });
+            splitDone = true;
+          } else {
+            nextClips.push(c);
+          }
+          cursor += dur;
         }
-        cursor += dur;
       }
       if (!splitDone) {
         showToast("Move playhead inside a clip to split.");
@@ -1109,7 +1233,7 @@
     });
 
     $("save-mix-btn").addEventListener("click", async () => {
-      if (!state.jobId) return;
+      if (!state.jobId || state.loadingJob) return;
       try {
         const res = await api(`/api/jobs/${encodeURIComponent(state.jobId)}/settings`, {
           method: "PUT",
@@ -1117,7 +1241,7 @@
             bgm_volume: parseFloat($("set-bgm-vol").value),
             bgm_duck_db: parseFloat($("set-bgm-duck").value),
             ambient_volume: parseFloat($("set-amb-vol").value),
-            target_lufs: parseFloat($("set-lufs").value),
+            loudness: parseFloat($("set-lufs").value),
           },
         });
         setJobDetail(res.job, { keepSelection: true });

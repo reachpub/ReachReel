@@ -2,6 +2,17 @@
 
 # 变更记录
 
+## [Unreleased]
+
+### 修复
+
+- 限制 `cache clean` 与 `cache info` 仅作用于 ReachReel 自有的缓存文件（`vlm/*.json`、`tts/*.wav`），并校验缓存根目录，避免误删共享目录中的无关用户文件。
+- 修复 Studio 打开包含旁白的任务时因本地化覆盖 `#seg-gain-val` 导致的初始化崩溃；混音接口改用规范字段 `loudness`；为异步任务切换加防竞态保护；按原片/成片预览模式换算切分坐标；为时间轴增加键盘导航并支持历史与实时日志语言切换。
+- 将 Studio 的 `PUT /api/jobs/{id}/settings` 统一接入带工作目录写锁的 `reel.internal.update_settings` 能力（锁冲突返回 409，非法键返回 400）；待跑与严格 QA 调度改用共享 `continuation_stages()`；`JobRunner` 归一化 `profile` 与 `vlm` 阶段并修复子进程启动期间的取消/停机竞态。
+- 为导入的单段录音使用内容哈希不可变文件名以保证撤销与指纹准确；部分执行（`--only`）保留后续阶段的待重跑设置标记；续跑继承绝对路径 `tts_ref_audio`；防止时间轴自动加速叠加超过 `max_speedup`；拒绝损坏的 `cuts.json` 与非法 SRT；保留 Markdown 导入中的转义竖线；确保字幕时间分配不丢词且不超行字数上限；静帧检测补全末尾未闭合区间；修复字幕渲染路径中单引号转义；编辑导出按裁剪列表裁剪环境音；混音保留已导入 BGM 的目录署名元数据，禁用 BGM 时导出不再附带旧音轨。
+- 共享 VLM 缓存持久化并恢复旅行全片弧线；校验 Ollama 响应信封避免 `IndexError`；拒绝 0 张解码图片的旅行分析并上报 `vlm.no_frames`；修复 `SayEngine` 音色试听；`doctor` 精确匹配显式模型标签；加固带行尾注释表头、`[tts]` 别名和 `ollama_url` 校验的 TOML 配置编辑。
+- 修复 `scripts/analyze_benchmark.py` 同相位重复标签的双重计数问题；修复 `install.sh` 安装 `ffmpeg-full` 后检查过期 Homebrew 路径的问题；补齐 `scripts/check_changelog.py` 双向空节检查。
+
 ## [0.12.0] - 2026-12-24
 
 ### 新增

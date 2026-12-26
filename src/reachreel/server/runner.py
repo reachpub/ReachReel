@@ -31,6 +31,7 @@ STAGE_DOWNSTREAM: dict[str, tuple[str, ...]] = {
 
 
 STAGE_CAPABILITIES: dict[str, str] = {
+    "profile": "reel.stage.analyze",
     "vlm": "reel.stage.analyze",
     "script": "reel.stage.script",
     "tts": "reel.stage.voiceover",
@@ -39,6 +40,23 @@ STAGE_CAPABILITIES: dict[str, str] = {
     "render": "reel.stage.render",
     "qa": "reel.stage.check_video",
 }
+
+
+def _normalize_studio_stages(stages: list[str]) -> list[str]:
+    """Collapse ``profile`` and ``vlm`` into one ``vlm`` analysis capability run."""
+    normalized: list[str] = []
+    seen_analyze = False
+    for stage in stages:
+        if stage == "probe":
+            continue
+        if stage in {"profile", "vlm"}:
+            if not seen_analyze:
+                normalized.append("vlm")
+                seen_analyze = True
+            continue
+        if stage not in normalized:
+            normalized.append(stage)
+    return normalized
 
 
 def expand_stage_dependencies(
@@ -81,6 +99,7 @@ class JobRunner:
         self._active_proc: subprocess.Popen[str] | None = None
         self._canceled_jobs: set[str] = set()
         self._subscribers: dict[str, list[queue.Queue[dict[str, Any]]]] = {}
+        self._seq_by_path: dict[Path, int] = {}
         self._stopped = False
         self._worker = threading.Thread(
             target=self._loop,
@@ -125,6 +144,10 @@ class JobRunner:
     def stop(self) -> None:
         with self._lock:
             self._stopped = True
+            if self._active_job_id is not None:
+                self._canceled_jobs.add(self._active_job_id)
+            for jid in self._pending_ids:
+                self._canceled_jobs.add(jid)
             proc = self._active_proc
         self._terminate_proc(proc)
         self._queue.put(None)
@@ -158,7 +181,8 @@ class JobRunner:
         config_path: Path | None = None,
     ) -> dict[str, Any]:
         """Queue a stage run for ``job_id`` if not already active/queued."""
-        if not stages:
+        normalized_stages = _normalize_studio_stages(list(stages))
+        if not normalized_stages:
             return {
                 "queued": False,
                 "job_id": job_id,
@@ -168,13 +192,15 @@ class JobRunner:
         item = _QueuedRun(
             job_id=job_id,
             workdir=workdir.resolve(),
-            stages=list(stages),
+            stages=normalized_stages,
             asr_engine=asr_engine,
             no_qa=no_qa,
             qa_strict=qa_strict,
             config_path=config_path,
         )
         with self._lock:
+            if self._stopped:
+                raise RuntimeError("Job runner has been stopped.")
             if self._active_job_id == job_id or job_id in self._pending_ids:
                 raise RuntimeError(f"Job {job_id} is already running or queued.")
             self._canceled_jobs.discard(job_id)
@@ -182,13 +208,13 @@ class JobRunner:
         self._emit(
             workdir,
             job_id,
-            {"type": "job_queued", "job": job_id, "stages": list(stages)},
+            {"type": "job_queued", "job": job_id, "stages": list(normalized_stages)},
         )
         self._queue.put(item)
         return {
             "queued": True,
             "job_id": job_id,
-            "stages": list(stages),
+            "stages": list(normalized_stages),
             "state": self.job_state(job_id),
         }
 
@@ -197,7 +223,7 @@ class JobRunner:
         canceled = False
         with self._lock:
             self._canceled_jobs.add(job_id)
-            if self._active_job_id == job_id and self._active_proc is not None:
+            if self._active_job_id == job_id:
                 proc = self._active_proc
                 canceled = True
             elif job_id in self._pending_ids:
@@ -254,7 +280,14 @@ class JobRunner:
                     subs.remove(sub_q)
 
     def _next_seq(self, path: Path) -> int:
+        resolved = path.resolve()
+        cached = self._seq_by_path.get(resolved)
+        if cached is not None:
+            next_val = cached + 1
+            self._seq_by_path[resolved] = next_val
+            return next_val
         if not path.is_file():
+            self._seq_by_path[resolved] = 1
             return 1
         last_seq = 0
         try:
@@ -268,8 +301,11 @@ class JobRunner:
                 except ValueError:
                     continue
         except OSError:
+            self._seq_by_path[resolved] = 1
             return 1
-        return last_seq + 1
+        next_val = last_seq + 1
+        self._seq_by_path[resolved] = next_val
+        return next_val
 
     def _emit(self, workdir: Path, job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         events_path = workdir / "events.jsonl"
@@ -300,7 +336,7 @@ class JobRunner:
         if capability_id is None:
             raise ValueError(f"Unsupported stage for studio execution: {stage}")
         inputs: dict[str, Any] = {}
-        if stage == "vlm":
+        if stage in {"profile", "vlm"}:
             inputs["source"] = str(item.workdir)
         else:
             inputs["workdir"] = str(item.workdir)
@@ -325,14 +361,20 @@ class JobRunner:
             if item is None:
                 return
             canceled_before_start = False
+            stopped_before_start = False
             with self._lock:
                 if item.job_id in self._pending_ids:
                     self._pending_ids.remove(item.job_id)
-                if item.job_id in self._canceled_jobs:
+                if self._stopped:
+                    self._canceled_jobs.discard(item.job_id)
+                    stopped_before_start = True
+                elif item.job_id in self._canceled_jobs:
                     self._canceled_jobs.discard(item.job_id)
                     canceled_before_start = True
                 else:
                     self._active_job_id = item.job_id
+            if stopped_before_start:
+                return
             if canceled_before_start:
                 self._emit(
                     item.workdir,
@@ -351,11 +393,9 @@ class JobRunner:
             error_msg: str | None = None
             exit_code = 0
 
-            for stage in item.stages:
-                if stage == "probe":
-                    continue
+            for stage in _normalize_studio_stages(item.stages):
                 with self._lock:
-                    if item.job_id in self._canceled_jobs:
+                    if self._stopped or item.job_id in self._canceled_jobs:
                         status = "canceled"
                         break
                 stage_start = time.time()
@@ -383,28 +423,37 @@ class JobRunner:
                         with suppress(BrokenPipeError, OSError):
                             proc.stdin.write(req_payload)
                             proc.stdin.close()
+                    abort_after_spawn = False
                     with self._lock:
-                        self._active_proc = proc
-                    tail: list[str] = []
-                    assert proc.stdout is not None
-                    for raw_line in proc.stdout:
-                        line = raw_line.rstrip()
-                        if not line:
-                            continue
-                        tail.append(line)
-                        if len(tail) > 20:
-                            tail.pop(0)
-                        self._emit(
-                            item.workdir,
-                            item.job_id,
-                            {
-                                "type": "log",
-                                "job": item.job_id,
-                                "stage": stage,
-                                "msg": line,
-                            },
-                        )
-                    rc = proc.wait()
+                        if self._stopped or item.job_id in self._canceled_jobs:
+                            abort_after_spawn = True
+                        else:
+                            self._active_proc = proc
+                    if abort_after_spawn:
+                        self._terminate_proc(proc)
+                        rc = proc.poll() if proc.poll() is not None else 1
+                        tail = []
+                    else:
+                        tail = []
+                        assert proc.stdout is not None
+                        for raw_line in proc.stdout:
+                            line = raw_line.rstrip()
+                            if not line:
+                                continue
+                            tail.append(line)
+                            if len(tail) > 20:
+                                tail.pop(0)
+                            self._emit(
+                                item.workdir,
+                                item.job_id,
+                                {
+                                    "type": "log",
+                                    "job": item.job_id,
+                                    "stage": stage,
+                                    "msg": line,
+                                },
+                            )
+                        rc = proc.wait()
                 except Exception as exc:  # noqa: BLE001 - isolate worker exceptions
                     rc = 1
                     tail = [str(exc)]

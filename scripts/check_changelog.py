@@ -141,6 +141,11 @@ def compare(en_path: Path, zh_path: Path, *, strict: bool = False) -> list[str]:
                     f"{title} / {section}: {en_count} bullet(s) in {en_path.name} "
                     f"but none in {zh_path.name}"
                 )
+            elif zh_count and not en_count:
+                problems.append(
+                    f"{title} / {section}: {zh_count} bullet(s) in {zh_path.name} "
+                    f"but none in {en_path.name}"
+                )
             elif strict and en_count != zh_count:
                 # A long English bullet may become two Chinese ones and vice
                 # versa, so the counts only gate releases (--strict).

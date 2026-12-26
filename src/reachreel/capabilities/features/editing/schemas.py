@@ -1,7 +1,7 @@
 """Pydantic v2 schemas for the editing feature plugin."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field
 
@@ -87,6 +87,14 @@ class AuditionSegmentInput(ConfigOptionMixin):
     workdir: str = Field(description="Path to an existing ReachReel job work directory.")
     segment_id: int = Field(description="Narration segment ID to synthesize.")
     force: bool = Field(default=False, description="Bypass TTS cache for this audition.")
+
+
+class UpdateSettingsInput(ConfigOptionMixin):
+    workdir: str = Field(description="Path to an existing ReachReel job work directory.")
+    changes: dict[str, Any] = Field(description="Editable job settings patch to apply.")
+    expected: dict[str, Any] | None = Field(
+        default=None, description="Optional optimistic-concurrency snapshot of previous values.",
+    )
 
 
 class EditingOutput(ReachReelOutput):

@@ -37,13 +37,17 @@ from .stage_inputs import affected_stages, continuation_stages
 
 
 def update_settings(
-    workdir: Path, changes: Mapping[str, Any], *, expected: Mapping[str, Any] | None = None,
+    workdir: Path,
+    changes: Mapping[str, Any],
+    *,
+    expected: Mapping[str, Any] | None = None,
+    config_path: str | Path | None = None,
 ) -> dict[str, Any]:
     """Apply a strict settings patch and invalidate the affected stage inputs."""
     if not changes or not changes.keys() <= EDITABLE_SETTING_NAMES:
         raise ValueError(t("studio_settings.unsupported"))
     updated = {key: validate_setting(key, value) for key, value in changes.items()}
-    configured = studio_overrides()
+    configured = studio_overrides(config_path)
     for key in updated.keys() & configured.keys():
         if updated[key] != configured[key]:
             raise ValueError(t("studio_settings.configured", field=key))
@@ -137,6 +141,47 @@ def apply_pending_stages(
     return summary, int(summary["exit_code"])
 
 
+def update_settings_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
+    """Update editable job settings through the governed workdir write lock."""
+    workdir = Path(inputs["workdir"]).expanduser().resolve()
+    changes = inputs.get("changes")
+    if not isinstance(changes, Mapping):
+        raise TypeError(t("studio_settings.unsupported"))
+    expected = inputs.get("expected")
+    if expected is not None and not isinstance(expected, Mapping):
+        raise ValueError(t("studio_settings.invalid", field="expected"))
+    return update_settings(
+        workdir,
+        changes,
+        expected=expected,
+        config_path=inputs.get("config_path"),
+    )
+
+
+def _finalize_edit_result(
+    result: dict[str, Any],
+    workdir: Path,
+    inputs: Mapping[str, Any],
+    *,
+    update_video: bool,
+) -> dict[str, Any]:
+    """Apply pending stages after an edit/import/undo and propagate outcome."""
+    if update_video:
+        run_result, exit_code = apply_pending_stages(
+            workdir,
+            config_path=inputs.get("config_path"),
+            subtitle_timing=inputs.get("subtitle_timing"),
+            skip_video_check=bool(inputs.get("skip_video_check")),
+            fail_on_warning=bool(inputs.get("fail_on_warning")),
+        )
+        result["apply"] = run_result
+        result["exit_code"] = exit_code
+        result["ok"] = exit_code == 0
+    else:
+        result.setdefault("ok", True)
+    return result
+
+
 def edit_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     """Edit narration segments, delivery overrides, or video cuts in a job."""
     preview_only = bool(inputs.get("preview_only"))
@@ -177,20 +222,7 @@ def edit_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
         undo=False,
         dry_run=preview_only,
     )
-    if update_video:
-        run_result, exit_code = apply_pending_stages(
-            workdir,
-            config_path=inputs.get("config_path"),
-            subtitle_timing=inputs.get("subtitle_timing"),
-            skip_video_check=bool(inputs.get("skip_video_check")),
-            fail_on_warning=bool(inputs.get("fail_on_warning")),
-        )
-        result["apply"] = run_result
-        result["exit_code"] = exit_code
-        result["ok"] = exit_code == 0
-    else:
-        result.setdefault("ok", True)
-    return result
+    return _finalize_edit_result(result, workdir, inputs, update_video=update_video)
 
 
 def suggest_cuts_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -229,20 +261,7 @@ def import_artifacts_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
         timeline_file=Path(inputs["timeline_path"]).expanduser() if inputs.get("timeline_path") else None,
         dry_run=preview_only,
     )
-    if update_video:
-        run_result, exit_code = apply_pending_stages(
-            workdir,
-            config_path=inputs.get("config_path"),
-            subtitle_timing=inputs.get("subtitle_timing"),
-            skip_video_check=bool(inputs.get("skip_video_check")),
-            fail_on_warning=bool(inputs.get("fail_on_warning")),
-        )
-        result["apply"] = run_result
-        result["exit_code"] = exit_code
-        result["ok"] = exit_code == 0
-    else:
-        result.setdefault("ok", True)
-    return result
+    return _finalize_edit_result(result, workdir, inputs, update_video=update_video)
 
 
 def undo_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
@@ -256,20 +275,7 @@ def undo_job(inputs: Mapping[str, Any]) -> dict[str, Any]:
     )
     pipeline = Pipeline(video, settings, expected_manifest=manifest, workdir=workdir, resume=True, force=False, create_dir=False)
     result = pipeline.undo_last_edit(dry_run=preview_only)
-    if update_video:
-        run_result, exit_code = apply_pending_stages(
-            workdir,
-            config_path=inputs.get("config_path"),
-            subtitle_timing=inputs.get("subtitle_timing"),
-            skip_video_check=bool(inputs.get("skip_video_check")),
-            fail_on_warning=bool(inputs.get("fail_on_warning")),
-        )
-        result["apply"] = run_result
-        result["exit_code"] = exit_code
-        result["ok"] = exit_code == 0
-    else:
-        result.setdefault("ok", True)
-    return result
+    return _finalize_edit_result(result, workdir, inputs, update_video=update_video)
 
 
 def audition_segment_job(inputs: Mapping[str, Any]) -> dict[str, Any]:

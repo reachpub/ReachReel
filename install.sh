@@ -346,15 +346,21 @@ ensure_ffmpeg() {
   # Homebrew is optional: use it only when the user already has it.
   link_homebrew
   if command -v brew >/dev/null 2>&1; then
-    local keg_ffmpeg="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
-    if [[ ! -x "$keg_ffmpeg" ]]; then
-      keg_ffmpeg="/usr/local/opt/ffmpeg-full/bin/ffmpeg"
-    fi
     if run_with_spinner "$(msg 'Installing ffmpeg-full via Homebrew (this may take a few minutes)' '正在通过 Homebrew 安装 ffmpeg-full（可能需要几分钟）')" \
-      brew install ffmpeg-full \
-      && ffmpeg_has_subtitles "$keg_ffmpeg" \
-      && [[ -x "$(dirname "$keg_ffmpeg")/ffprobe" ]]; then
-      return 0
+      brew install ffmpeg-full; then
+      local keg_prefix=""
+      keg_prefix="$(brew --prefix ffmpeg-full 2>/dev/null || true)"
+      local keg_ffmpeg="${keg_prefix:+${keg_prefix}/bin/ffmpeg}"
+      if [[ -z "$keg_ffmpeg" || ! -x "$keg_ffmpeg" ]]; then
+        if [[ -x "/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg" ]]; then
+          keg_ffmpeg="/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg"
+        elif [[ -x "/usr/local/opt/ffmpeg-full/bin/ffmpeg" ]]; then
+          keg_ffmpeg="/usr/local/opt/ffmpeg-full/bin/ffmpeg"
+        fi
+      fi
+      if [[ -n "$keg_ffmpeg" ]] && ffmpeg_has_subtitles "$keg_ffmpeg" && [[ -x "$(dirname "$keg_ffmpeg")/ffprobe" ]]; then
+        return 0
+      fi
     fi
     warn "$(msg \
       'Homebrew could not provide ffmpeg-full; downloading the verified build instead.' \

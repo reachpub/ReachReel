@@ -8,6 +8,7 @@ from .modules import (
     ImportArtifactsModule,
     SuggestCutsModule,
     UndoModule,
+    UpdateSettingsModule,
 )
 from .renderers import render_edit, render_import, render_suggest_cuts, render_undo
 
@@ -23,6 +24,7 @@ class EditingPlugin:
         host.register_module("reel.job.undo", UndoModule(), renderer=render_undo)
         if host.include_internal:
             host.register_module("reel.internal.audition_segment", AuditionSegmentModule())
+            host.register_module("reel.internal.update_settings", UpdateSettingsModule())
 
 
 plugin = EditingPlugin()

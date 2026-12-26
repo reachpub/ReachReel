@@ -13,6 +13,7 @@ from .schemas import (
     ImportArtifactsInput,
     SuggestCutsInput,
     UndoInput,
+    UpdateSettingsInput,
 )
 
 
@@ -119,5 +120,32 @@ class AuditionSegmentModule:
 
         try:
             return audition_segment_job(inputs)
+        except Exception as exc:
+            raise translate_exception(exc) from exc
+
+
+class UpdateSettingsModule:
+    input_schema = UpdateSettingsInput
+    output_schema = EditingOutput
+    native_inputs = True
+    description = "Update editable global settings for a ReachReel job under the workdir write lock."
+    annotations = ModuleAnnotations(
+        readonly=False, destructive=False, idempotent=True, open_world=False, discoverable=False,
+    )
+    tags: ClassVar[list[str]] = ["plugin:editing", "internal", "local"]
+    metadata: ClassVar[dict[str, Any]] = {"display": {"cli": {"group": "", "alias": "update-settings"}}}
+    examples: ClassVar[list[ModuleExample]] = [
+        ModuleExample(
+            title="Update job loudness",
+            inputs={"workdir": "/path/to/job", "changes": {"loudness": -14.0}},
+            output={"ok": True},
+        )
+    ]
+
+    def execute(self, inputs: dict[str, Any], context: Context[Any]) -> dict[str, Any]:
+        from reachreel.pipeline.edit_service import update_settings_job
+
+        try:
+            return update_settings_job(inputs)
         except Exception as exc:
             raise translate_exception(exc) from exc

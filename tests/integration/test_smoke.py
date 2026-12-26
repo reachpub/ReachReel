@@ -84,17 +84,18 @@ def _pick_say_voice() -> str | None:
 class StageSmokeTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
+        voice = _pick_say_voice()
+        if voice is None:
+            raise unittest.SkipTest("no macOS `say` voice is installed")
+        cls.voice = voice
         cls.tmp = Path(tempfile.mkdtemp(prefix="reachreel-smoke-"))
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
         # Exercise non-ASCII and whitespace paths end to end.
         fixture_dir = cls.tmp / "测试 素材"
         fixture_dir.mkdir(parents=True, exist_ok=True)
         cls.video = fixture_dir / "测试 素材 6s.mp4"
         cls.workdir = cls.tmp / "工作 目录"
         cls.config = cls.tmp / "配置 文件.toml"
-        voice = _pick_say_voice()
-        if voice is None:
-            raise unittest.SkipTest("no macOS `say` voice is installed")
-        cls.voice = voice
 
         run(
             [
